@@ -6,6 +6,7 @@
 #include <lexbor/dom/interfaces/character_data.h>
 #include <lexbor/dom/interfaces/element.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 
@@ -183,7 +184,7 @@ static void sheets(parser_t *p,lxb_dom_node_t *n,unsigned depth) {
     }
 }
 static int equal(web_style_t a,web_style_t b) {
-    return a.color==b.color && a.background==b.background && a.scale==b.scale && a.align==b.align && a.event_node==b.event_node &&
+    return a.color==b.color && a.background==b.background && a.scale==b.scale && a.align==b.align && a.whitespace==b.whitespace && a.decoration==b.decoration && a.event_node==b.event_node &&
         ((!a.href && !b.href) || (a.href && b.href && !strcmp(a.href,b.href)));
 }
 static web_block_t *append(parser_t *p,const char *text,size_t n,web_style_t style) {
@@ -199,7 +200,7 @@ static web_block_t *append(parser_t *p,const char *text,size_t n,web_style_t sty
         page->blocks=b; page->capacity=cap;
     }
     web_block_t b={.text=strndup(text,n),.href=style.href?strdup(style.href):NULL,
-        .color=style.color,.scale=style.scale,.align=style.align,.background=style.background,.break_before=p->pending_break,.event_node=style.event_node};
+        .color=style.color,.scale=style.scale,.align=style.align,.background=style.background,.break_before=p->pending_break,.event_node=style.event_node,.whitespace=style.whitespace,.decoration=style.decoration};
     if(!b.text || (style.href && !b.href)) {
         free(b.text); free(b.href); p->failed=1; return NULL;
     }
@@ -220,6 +221,16 @@ static void text(parser_t *p,const char *s,size_t n,web_style_t style) {
     if(!equal(p->style,style)) { flush(p); p->style=style; }
     for(size_t i=0;i<n && !p->failed && !p->page->truncated;) {
         unsigned char c=(unsigned char)s[i];
+        if(style.whitespace!=WEB_SPACE_NORMAL&&(c=='\n'||c=='\r')){
+            if(c=='\r'&&i+1<n&&s[i+1]=='\n')i++;
+            p->space=0;if(p->n+2>=sizeof(p->text))flush(p);
+            p->text[p->n++]='\n';i++;continue;
+        }
+        if(style.whitespace==WEB_SPACE_PRESERVE&&(c==' '||c=='\t'||c=='\f')){
+            p->space=0;unsigned count=c=='\t'?4:1;
+            if(p->n+count+1>=sizeof(p->text))flush(p);
+            while(count--)p->text[p->n++]=' ';i++;continue;
+        }
         if(c==' ' || c=='\r' || c=='\n' || c=='\t' || c=='\f') {
             if(p->n || (p->page->count && !p->pending_break)) p->space=1;
             i++; continue;
@@ -242,6 +253,8 @@ static int block(uintptr_t t) {
     case LXB_TAG_UL: case LXB_TAG_OL: case LXB_TAG_BR: case LXB_TAG_HR:
     case LXB_TAG_TR: case LXB_TAG_HEADER: case LXB_TAG_FOOTER: case LXB_TAG_NAV:
     case LXB_TAG_MAIN: case LXB_TAG_TABLE: case LXB_TAG_FORM:
+    case LXB_TAG_ASIDE: case LXB_TAG_FIGURE: case LXB_TAG_FIGCAPTION:
+    case LXB_TAG_DETAILS: case LXB_TAG_SUMMARY: case LXB_TAG_ADDRESS: case LXB_TAG_DL: case LXB_TAG_DT: case LXB_TAG_DD:
     case LXB_TAG_THEAD: case LXB_TAG_TBODY: case LXB_TAG_TFOOT: case LXB_TAG_CAPTION: return 1;
     default: return 0;
     }
@@ -392,6 +405,20 @@ static void generated(parser_t *p,lxb_dom_node_t *n,web_style_t inherited,int af
     text(p,content,strlen(content),style);
     if(style.display==WEB_DISPLAY_BLOCK)linebreak(p,1);
 }
+static void html_defaults(uintptr_t tag,web_style_t *s){
+    if(tag==LXB_TAG_PRE)s->whitespace=WEB_SPACE_PRESERVE;
+    if(tag==LXB_TAG_U||tag==LXB_TAG_INS||tag==LXB_TAG_A)s->decoration|=WEB_DECOR_UNDERLINE;
+    if(tag==LXB_TAG_S||tag==LXB_TAG_DEL||tag==LXB_TAG_STRIKE)s->decoration|=WEB_DECOR_STRIKE;
+    if(tag==LXB_TAG_HR){s->box.height=1;s->background=0xb0b0b0;}
+}
+static void list_marker(parser_t *p,lxb_dom_node_t *n,web_style_t style){
+    if(n->parent&&n->parent->local_name==LXB_TAG_OL){
+        int ordinal=1;unsigned visited=0;
+        for(lxb_dom_node_t *s=n->prev;s&&visited++<4096;s=s->prev)
+            if(s->type==LXB_DOM_NODE_TYPE_ELEMENT&&s->local_name==LXB_TAG_LI)ordinal++;
+        char buf[32];int k=snprintf(buf,sizeof(buf),"%d. ",ordinal);if(k>0)text(p,buf,(size_t)k,style);
+    }else text(p,"- ",2,style);
+}
 static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth) {
     if(depth>64) { p->page->truncated=1; return; }
     for(;n && !p->failed && !p->page->truncated;n=n->next) {
@@ -407,6 +434,8 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
         if(lxb_dom_element_has_attribute(lxb_dom_interface_element(n),(const lxb_char_t *)"hidden",6)) continue;
         web_style_t inner=style; inner.display=WEB_DISPLAY_DEFAULT; inner.box=(web_box_style_t){0};
         if(p->page->document && p->page->document->script) inner.event_node=n;
+        html_defaults(tag,&inner);
+        if(tag==LXB_TAG_NOSCRIPT&&p->page->document&&p->page->document->script)continue;
         if(tag==LXB_TAG_H1 || tag==LXB_TAG_H2) inner.scale=2;
         if(tag==LXB_TAG_TH) inner.align=WEB_ALIGN_CENTER;
         if(tag==LXB_TAG_TD || tag==LXB_TAG_TH) {
@@ -451,20 +480,24 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
             free(href);
             continue;
         }
-        int boxed=inner.box.position || inner.box.radius || inner.box.gradient || inner.box.shadow || inner.box.mode || inner.box.width || inner.box.height || inner.box.has_max_width || inner.box.auto_margin || inner.box.border ||
+        int boxed=inner.box.position || inner.box.radius || inner.box.gradient || inner.box.shadow || inner.box.mode || inner.box.width || inner.box.height || inner.box.min_height || inner.box.has_max_width || inner.box.auto_margin || inner.box.border ||
             inner.box.margin[0] || inner.box.margin[1] || inner.box.margin[2] || inner.box.margin[3] ||
             inner.box.padding[0] || inner.box.padding[1] || inner.box.padding[2] || inner.box.padding[3] ||
             (gap && inner.background!=style.background) || style.box.mode;
         size_t opening=SIZE_MAX;
-        if(boxed && tag!=LXB_TAG_BR && tag!=LXB_TAG_HR && tag!=LXB_TAG_IMG) {
+        if(boxed && tag!=LXB_TAG_BR && tag!=LXB_TAG_IMG) {
             linebreak(p,gap?gap:1);
             web_block_t *b=append(p,"",0,inner);
             if(b) { opening=p->page->count-1; b->box_kind=1; b->box=inner.box; }
         } else if(gap) linebreak(p,gap);
         if(tag!=LXB_TAG_IMG)generated(p,n,inner,0);
-        if(tag==LXB_TAG_LI) text(p,"- ",2,inner);
+        if(tag==LXB_TAG_LI)list_marker(p,n,inner);
         if(tag==LXB_TAG_IMG) image(p,n,inner);
-        else if(n->first_child) walk(p,n->first_child,inner,depth+1);
+        else if(tag==LXB_TAG_DETAILS&&!lxb_dom_element_has_attribute(lxb_dom_interface_element(n),(const lxb_char_t *)"open",4)){
+            for(lxb_dom_node_t *ch=n->first_child;ch;ch=ch->next)if(ch->type==LXB_DOM_NODE_TYPE_ELEMENT&&ch->local_name==LXB_TAG_SUMMARY){
+                if(ch->first_child)walk(p,ch->first_child,inner,depth+1);break;
+            }
+        }else if(n->first_child) walk(p,n->first_child,inner,depth+1);
         if(tag!=LXB_TAG_IMG)generated(p,n,inner,1);
         if((tag==LXB_TAG_TD || tag==LXB_TAG_TH) && opening==SIZE_MAX) text(p," ",1,inner);
         if(opening!=SIZE_MAX) {
@@ -504,6 +537,7 @@ int web_document_computed(lxb_html_document_t *doc,lxb_dom_node_t *node,const ch
     while(n) {
         lxb_dom_node_t *cur=chain[--n];uintptr_t tag=cur->local_name;
         s.display=WEB_DISPLAY_DEFAULT;s.box=(web_box_style_t){0};
+        html_defaults(tag,&s);
         if(tag==LXB_TAG_H1 || tag==LXB_TAG_H2)s.scale=2;
         if(tag==LXB_TAG_TH)s.align=WEB_ALIGN_CENTER;
         if(tag==LXB_TAG_A)s.color=0x1559a1;

@@ -134,7 +134,9 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
         memcpy(text,block->text+f->start,f->length); text[f->length]=0;
         int scale=block->scale*t->zoom;
         gui_render_text_shaped(r,box.x,box.y,box.w,text,block->color,scale);
-        if(block->href) gui_render_fill(r,(gui_rect_t){box.x,box.y+box.h-2,box.w,1},block->color);
+        if(block->decoration&WEB_DECOR_UNDERLINE)gui_render_fill(r,(gui_rect_t){box.x,box.y+box.h-2,box.w,1},block->color);
+        if(block->decoration&WEB_DECOR_OVERLINE)gui_render_fill(r,(gui_rect_t){box.x,box.y,box.w,1},block->color);
+        if(block->decoration&WEB_DECOR_STRIKE)gui_render_fill(r,(gui_rect_t){box.x,box.y+box.h/2,box.w,1},block->color);
     }
     }
     r->clip=saved;

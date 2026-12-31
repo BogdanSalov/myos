@@ -33,7 +33,10 @@ static int clause(const char *s,size_t n,int width) {
         if(!min && !max && !exact)return 0;
         i=ws(s,i+1,n);unsigned num=0,digits=0;
         while(i<n && isdigit((unsigned char)s[i])){if(++digits>5)return 0;num=num*10+s[i++]-'0';}
-        if(!digits || i+2>n || strncasecmp(s+i,"px",2))return 0;
+        if(!digits || i+2>n)return 0;
+        if(!strncasecmp(s+i,"em",2))num*=16;
+        else if(i+3<=n&&!strncasecmp(s+i,"rem",3)){num*=16;i++;}
+        else if(strncasecmp(s+i,"px",2))return 0;
         i=ws(s,i+2,n);if(i==n || s[i++]!=')')return 0;
         if((min && width<(int)num)||(max && width>(int)num)||(exact && width!=(int)num))return 0;
     }
@@ -72,7 +75,18 @@ static size_t closing(const char *s,size_t i,size_t n,char open,char close) {
     }
     return n;
 }
-/* Only top-level @media rules are expanded. Unknown at-rules remain opaque. */
+/* Simple @supports (property:value), evaluated by the same cascade as CSS.supports. */
+static int supports(const char *s,size_t n){
+    size_t a=ws(s,0,n);n=endws(s,a,n);
+    if(n-a<3||s[a]!='('||s[n-1]!=')')return 0;
+    a=ws(s,a+1,n-1);size_t e=a;while(e<n-1&&s[e]!=':')e++;
+    if(e>=n-1)return 0;
+    size_t key=endws(s,a,e)-a,b=ws(s,e+1,n-1),len=endws(s,b,n-1)-b;
+    if(!key||key>63||!len||len>512)return 0;
+    char name[64],value[513];memcpy(name,s+a,key);name[key]=0;memcpy(value,s+b,len);value[len]=0;
+    return web_css_supports(name,value);
+}
+/* Expand bounded media and single-declaration supports rules. */
 static void flatten(buf_t *b,const char *s,size_t n,int width,unsigned depth) {
     if(depth>8){b->fail=1;return;}
     size_t i=0;
@@ -83,13 +97,15 @@ static void flatten(buf_t *b,const char *s,size_t n,int width,unsigned depth) {
         if(s[i]=='{'){
             size_t e=closing(s,i+1,n,'{','}');i=e<n?e+1:n;add(b,s+a,i-a);continue;
         }
-        if(s[i]=='@' && n-i>=6 && !strncasecmp(s+i,"@media",6) &&
-           (n-i==6 || isspace((unsigned char)s[i+6]) || s[i+6]=='(')){
-            size_t q=i+6;while(q<n && s[q]!='{' && s[q]!=';')q++;
+        size_t keyword=0;
+        if(s[i]=='@'&&n-i>=6&&!strncasecmp(s+i,"@media",6))keyword=6;
+        else if(s[i]=='@'&&n-i>=9&&!strncasecmp(s+i,"@supports",9))keyword=9;
+        if(keyword && (n-i==keyword||isspace((unsigned char)s[i+keyword])||s[i+keyword]=='(')){
+            size_t q=i+keyword;while(q<n && s[q]!='{' && s[q]!=';')q++;
             if(q<n && s[q]=='{'){
                 size_t e=closing(s,q+1,n,'{','}');
                 if(e==n){b->fail=1;return;}
-                if(web_css_media(s+i+6,q-i-6,width))flatten(b,s+q+1,e-q-1,width,depth+1);
+                if(keyword==6?web_css_media(s+i+keyword,q-i-keyword,width):supports(s+i+keyword,q-i-keyword))flatten(b,s+q+1,e-q-1,width,depth+1);
                 i=e+1;continue;
             }
         }

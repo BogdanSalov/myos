@@ -496,6 +496,8 @@ static JSValue computed_style(JSContext *ctx,JSValueConst self,int argc,JSValueC
     if(put_style(ctx,o,"display",displays[style.display])<0 ||
        put_style(ctx,o,"text-align",aligns[style.align])<0 ||
        put_style(ctx,o,"position",positions[style.box.position])<0 ||
+       put_style(ctx,o,"white-space",style.whitespace==WEB_SPACE_PRESERVE?"pre-wrap":style.whitespace==WEB_SPACE_PRE_LINE?"pre-line":"normal")<0 ||
+       put_px(ctx,o,"min-height",style.box.min_height)<0 ||
        put_style(ctx,o,"box-sizing",style.box.border_box?"border-box":"content-box")<0 ||
        put_color(ctx,o,"color",style.color)<0 || put_color(ctx,o,"background-color",style.background)<0 ||
        put_px(ctx,o,"font-size",style.scale*16)<0 || put_px(ctx,o,"border-radius",style.box.radius)<0 ||

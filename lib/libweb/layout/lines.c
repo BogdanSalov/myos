@@ -233,8 +233,8 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
         if(rc)return rc;
     }
     int vertical=pt+pb+2*border;
-    int specified=b->height*zoom;
-    if(b->height && b->border_box)specified=maximum(0,specified-vertical);
+    int specified=maximum(b->height,b->min_height)*zoom;
+    if((b->height||b->min_height) && b->border_box)specified=maximum(0,specified-vertical);
     int total=maximum(used,specified)+vertical;
     out->boxes[ri].h=total;
     if(b->position==WEB_POSITION_RELATIVE) {
@@ -408,6 +408,15 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
         int scale=block->scale<1?1:block->scale>3?3:block->scale;
         int height=16*scale*zoom;
         while(at<n) {
+            if(s[at]=='\n'&&block->whitespace!=WEB_SPACE_NORMAL){
+                if(!f.height)f.height=height;
+                end_line(&f,0);at++;continue;
+            }
+            if(s[at]==' '&&block->whitespace==WEB_SPACE_PRESERVE){
+                int w=measured(measure,ctx," ",1,scale);
+                rc=fragment(&f,b,at,1,w,height,block->align);if(rc)goto done;
+                at++;continue;
+            }
             if(s[at]==' ') {
                 size_t end=at+1;
                 while(end<n && s[end]==' ') end++;
@@ -419,7 +428,7 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
             /* Keep a whole word on the line where possible. Long words split
              * at UTF-8 boundaries; contiguous same-style words share a run. */
             size_t end=at;
-            while(end<n && s[end]!=' ') {
+            while(end<n && s[end]!=' ' && s[end]!='\n') {
                 size_t k=next(s,end,n);
                 if(k-at>255) break;
                 end=k;
@@ -430,16 +439,16 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
             if(w<=width) {
                 /* Extend the run by complete words while it fits. */
                 size_t trial=end;
-                while(trial<n && s[trial]==' ') {
+                while(block->whitespace!=WEB_SPACE_PRESERVE && trial<n && s[trial]==' ') {
                     size_t k=trial;
                     while(k<n && s[k]==' ') k++;
                     if(k==n) break;
-                    while(k<n && s[k]!=' ') {
+                    while(k<n && s[k]!=' ' && s[k]!='\n') {
                         size_t j=next(s,k,n);
                         if(j-at>255) break;
                         k=j;
                     }
-                    if(k<=trial || k-at>255 || (k<n && s[k]!=' ')) break;
+                    if(k<=trial || k-at>255 || (k<n && s[k]!=' ' && s[k]!='\n')) break;
                     int more=measured(measure,ctx,s+at,k-at,scale);
                     if(more>width-f.x) break;
                     trial=k; end=k; w=more;

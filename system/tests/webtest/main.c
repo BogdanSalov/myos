@@ -277,6 +277,25 @@ static int dynamic_script(void){
     CHECK(!p.script_errors&&text_block(&p,"Dynamic OK")!=SIZE_MAX);
     web_page_free(&p);return 0;
 }
+static int extended_html_css(void){
+    char html[]="<style>@supports (color: orange){#orange{color:orange}} @media (min-width:20em){#size{min-height:40px;width:50vw}}"
+        "#preserve{white-space:pre-wrap}#strike{text-decoration-line:line-through}</style>"
+        "<p id='orange'>Orange</p><div id='size'>Size</div><p id='preserve'>a  b\nc</p><p id='strike'>Strike</p>"
+        "<ol><li>First</li><li>Second</li></ol><details><summary>Summary</summary>NOT_VISIBLE</details><hr>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};CHECK(!web_parse(&r,&p));
+    size_t a=text_block(&p,"Orange"),b=text_block(&p,"Strike"),c=text_block(&p,"a  b\nc");
+    CHECK(a!=SIZE_MAX&&p.blocks[a].color==0xffa500);
+    CHECK(b!=SIZE_MAX&&(p.blocks[b].decoration&WEB_DECOR_STRIKE));
+    CHECK(c!=SIZE_MAX&&p.blocks[c].whitespace==WEB_SPACE_PRESERVE);
+    int box=0,closed=1;for(size_t i=0;i<p.count;i++){
+        if(p.blocks[i].box.min_height==40&&p.blocks[i].box.width==512)box=1;
+        if(strstr(p.blocks[i].text,"NOT_VISIBLE"))closed=0;
+    }
+    CHECK(box&&closed);
+    web_layout_t layout={0};CHECK(!web_layout(&p,800,measure,NULL,&layout));
+    web_layout_free(&layout);web_page_free(&p);return 0;
+}
 static int web_interfaces(void){
     char html[]="<p id='out'>Old</p><img id='pic' alt='Photo' width='30'><form name='f'><input name='q'></form>"
         "<script>const img=document.getElementById('pic');"
@@ -565,6 +584,7 @@ int main(void) {
     CHECK(!dynamic_script());
     CHECK(!event_loop());
     CHECK(!web_interfaces());
+    CHECK(!extended_html_css());
     CHECK(!boxes());
     CHECK(!sizing_alignment());
     CHECK(!embedded_and_large_css());
