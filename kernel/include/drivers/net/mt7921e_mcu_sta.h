@@ -2,6 +2,7 @@
 #define DRIVERS_NET_MT7921E_MCU_STA_H
 
 #include <types.h>
+#include <drivers/net/mt7921e_assoc.h>
 #include <drivers/net/mt7921e_resources.h>
 
 #define MT7921E_MCU_UNI_BSS_INFO_UPDATE 0x02U
@@ -34,7 +35,7 @@
 #define MT7921E_MCU_STA_REC_WTBL 13U
 #define MT7921E_MCU_WTBL_RESET_AND_SET 1U
 #define MT7921E_MCU_MUAR_BMC 0x0eU
-#define MT7921E_MCU_STA_REC_PAYLOAD_MAX 80U
+#define MT7921E_MCU_STA_REC_PAYLOAD_MAX 148U
 #define MT7921E_MCU_BMC_WTBL_PAYLOAD_SIZE 60U
 
 /* The resource manager supplies firmware-visible identifiers. */
@@ -65,6 +66,11 @@ typedef struct {
     uint8_t peer_address[6];
     uint8_t connection_state;
     uint8_t newly_created;
+    mt7921e_ht_info_t ht;
+    uint8_t band;
+    uint8_t rcpi;
+    uint16_t basic_rates;
+    uint16_t legacy_rates;
 } mt7921e_mcu_station_config_t;
 
 /* Build complete UNI command payloads, excluding the 48-byte MCU TX header. */

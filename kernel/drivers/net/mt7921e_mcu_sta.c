@@ -165,6 +165,10 @@ int mt7921e_mcu_build_sta_basic(void *output, size_t capacity,
 
 #define WTBL_HEADER_SIZE     8U
 #define WTBL_GENERIC         0U
+#define WTBL_HT              2U
+#define WTBL_SMPS            13U
+#define WTBL_HT_SIZE         12U
+#define WTBL_SMPS_SIZE       8U
 #define WTBL_RX              1U
 #define WTBL_HDR_TRANS       6U
 #define WTBL_GENERIC_SIZE    20U
@@ -220,7 +224,10 @@ static size_t put_sta_wtbl(uint8_t *t, uint16_t wlan_index,
 
 int mt7921e_mcu_build_sta_rec(void *output, size_t capacity,
                               const mt7921e_mcu_station_config_t *config) {
-    if(capacity < MT7921E_MCU_STA_REC_PAYLOAD_MAX)
+    if(!config || capacity < MT7921E_MCU_STA_REC_PAYLOAD_MAX)
+        return -1;
+    int ht = config->ht.present && config->connection_state == MT7921E_MCU_CONN_STATE_CONNECT;
+    if(ht && (!config->qos || (config->band!=1U && config->band!=2U) || !config->ht.mcs[0]))
         return -1;
     int length = mt7921e_mcu_build_sta_basic(output, capacity, config);
     if(length < 0 ||
@@ -228,12 +235,38 @@ int mt7921e_mcu_build_sta_rec(void *output, size_t capacity,
         return length;
 
     uint8_t *p = (uint8_t *)output;
-    length += (int)put_sta_wtbl(p + length, config->wlan_index,
+    unsigned tlvs=2U;
+    if(ht) {
+        /* Connac2 STA_REC_HT (9), PHY (21), RA (1), STATE (7). */
+        uint8_t *t=p+length;memset(t,0,48U);
+        put_le16(t,9U);put_le16(t+2,8U);put_le16(t+4,config->ht.capability);
+        t+=8U;put_le16(t,21U);put_le16(t+2,12U);
+        put_le16(t+4,config->basic_rates);
+        t[6]=(config->band==1U?0x03U:0x08U)|0x10U;
+        t[7]=config->ht.ampdu;t[9]=config->rcpi;
+        t+=12U;put_le16(t,1U);put_le16(t+2,16U);
+        put_le16(t+4,config->legacy_rates);memcpy(t+6,config->ht.mcs,10U);
+        t+=16U;put_le16(t,7U);put_le16(t+2,12U);t[8]=2U; /* ASSOC */
+        length+=48U;tlvs+=4U;
+    }
+    uint8_t *wtbl=p+length;
+    length += (int)put_sta_wtbl(wtbl, config->wlan_index,
                                 config->peer_address, config->omac_index,
                                 config->qos, config->association_id,
                                 config->connection_state !=
                                 MT7921E_MCU_CONN_STATE_DISCONNECT);
-    put_le16(p + 2U, 2U);  /* STA_REC_BASIC + STA_REC_WTBL */
+    if(ht) {
+        uint8_t *t=p+length;memset(t,0,WTBL_HT_SIZE+WTBL_SMPS_SIZE);
+        put_le16(t,WTBL_HT);put_le16(t+2,WTBL_HT_SIZE);
+        t[4]=1U;t[5]=!!(config->ht.capability&MT7921E_HT_CAP_LDPC);
+        t[6]=config->ht.ampdu&3U;t[7]=(config->ht.ampdu>>2)&7U;
+        t+=WTBL_HT_SIZE;put_le16(t,WTBL_SMPS);put_le16(t+2,WTBL_SMPS_SIZE);
+        t[4]=(config->ht.capability&0x000cU)==0x0004U;
+        length+=WTBL_HT_SIZE+WTBL_SMPS_SIZE;
+        put_le16(wtbl+2,52U+WTBL_HT_SIZE+WTBL_SMPS_SIZE);
+        put_le16(wtbl+6,5U); /* nested count */
+    }
+    put_le16(p + 2U, (uint16_t)tlvs);
     return length;
 }
 
