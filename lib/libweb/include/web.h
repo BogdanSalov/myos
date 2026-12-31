@@ -222,6 +222,8 @@ int web_layout(const web_page_t *, int width, web_measure_t, void *, web_layout_
 int web_layout_zoom(const web_page_t *,int width,int zoom,web_measure_t,void *,web_layout_t *);
 int web_layout_styled(const web_page_t *,int width,int zoom,web_measure_t,web_style_measure_t,void *,web_layout_t *);
 void web_layout_free(web_layout_t *);
+/* Poll JS with a borrowed, current painted layout and viewport scroll. */
+int web_page_tick_layout(web_page_t *,web_session_t *,const web_layout_t *,int scroll,int zoom);
 /* In-place paint geometry animation. No HTML parse or layout is performed. */
 int web_layout_animate(web_layout_t *,uint64_t now_ms);
 void web_layout_local_point(const web_layout_t *,size_t parent,int scroll,int *x,int *y);
