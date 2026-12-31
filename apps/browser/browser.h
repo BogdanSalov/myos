@@ -6,6 +6,9 @@
 
 #define HISTORY_MAX 32
 #define TAB_MAX 8
+#define BROWSER_PAD 12
+#define BROWSER_TRACK 12
+#define BROWSER_CONTENT_INSET (2*BROWSER_PAD+BROWSER_TRACK)
 
 typedef struct { char *location; int local; } history_entry_t;
 typedef struct {
@@ -14,6 +17,7 @@ typedef struct {
     web_layout_t layout;
     history_entry_t history[HISTORY_MAX];
     int count, current, offset, zoom, selected, fragment_pending;
+    int layout_zoom,layout_valid;
     char label[64], status[256];
 } browser_tab_t;
 
@@ -23,6 +27,7 @@ typedef struct {
     void (*navigate)(const char *);
     void (*report)(const char *);
     struct browser_forms *forms;
+    int scroll_drag,scroll_grab,scroll_press,content_press,loading;
 } browser_view_t;
 void browser_view_init(browser_view_t *,void (*navigate)(const char *));
 void browser_view_set(browser_view_t *,browser_tab_t *);
@@ -41,7 +46,7 @@ typedef struct {
     pthread_t thread;
     browser_tab_t *tab;
     char *location, *effective;
-    int local, index, cancel, finished, active, success, scripting, viewport;
+    int local, index, cancel, finished, active, success, scripting, viewport,discard;
     web_page_t page;
     char error[256];
     long status;

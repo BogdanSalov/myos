@@ -4,8 +4,8 @@
 #include <input.h>
 #include <string.h>
 
-#define PAD 12
-#define TRACK 6
+#define PAD BROWSER_PAD
+#define TRACK BROWSER_TRACK
 
 static int limit(browser_view_t *v) {
     if(!v->tab) return 0;
@@ -21,12 +21,32 @@ void browser_view_scroll(browser_view_t *v,int64_t delta) {
     int offset=next<0?0:next>max?max:(int)next;
     if(offset!=v->tab->offset) {
         v->tab->offset=offset; gui_widget_invalidate(&v->widget);
+        browser_forms_position(v);
     }
-    browser_forms_position(v);
 }
 void browser_view_set(browser_view_t *v,browser_tab_t *tab) {
-    if(v->tab!=tab) browser_forms_clear(v);
+    if(v->tab!=tab) {browser_forms_clear(v);v->scroll_drag=v->scroll_press=v->content_press=0;}
     v->tab=tab; browser_forms_sync(v); browser_view_scroll(v,0); gui_widget_invalidate(&v->widget);
+}
+typedef struct {int top,track,thumb,travel,max;} scrollbar_t;
+static scrollbar_t scrollbar(browser_view_t *v,gui_rect_t b) {
+    scrollbar_t s={.top=b.y+PAD,.track=b.h-2*PAD,.max=limit(v)};
+    if(s.track<=0 || !s.max)return (scrollbar_t){0};
+    s.thumb=(int)((int64_t)s.track*s.track/((int64_t)s.track+s.max));
+    if(s.thumb<24)s.thumb=s.track<24?s.track:24;
+    s.travel=s.track-s.thumb;
+    return s;
+}
+static int thumb_top(browser_view_t *v,scrollbar_t s) {
+    return s.top+(int)((int64_t)s.travel*v->tab->offset/s.max);
+}
+static void drag_scroll(browser_view_t *v,scrollbar_t s,int y) {
+    if(!s.max || !s.travel)return;
+    int64_t pos=(int64_t)y-s.top-v->scroll_grab;
+    if(pos<0)pos=0;
+    if(pos>s.travel)pos=s.travel;
+    int64_t offset=(pos*s.max+s.travel/2)/s.travel;
+    browser_view_scroll(v,offset-v->tab->offset);
 }
 static uint32_t mix(uint32_t a,uint32_t b,unsigned part,unsigned total) {
     uint32_t out=0;
@@ -118,14 +138,10 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
     }
     }
     r->clip=saved;
-    int max=limit(v);
-    if(max && b.h>2*PAD) {
-        int track=b.h-2*PAD;
-        int thumb=(int)((int64_t)track*track/(track+max));
-        if(thumb<12) thumb=track<12?track:12;
-        int top=(int)((int64_t)(track-thumb)*t->offset/max);
-        gui_render_fill(r,(gui_rect_t){b.x+b.w-TRACK,b.y+PAD,TRACK-2,track},0xdce2e9);
-        gui_render_fill(r,(gui_rect_t){b.x+b.w-TRACK,b.y+PAD+top,TRACK-2,thumb},0x8796a8);
+    scrollbar_t s=scrollbar(v,b);
+    if(s.max) {
+        gui_render_rounded_fill(r,(gui_rect_t){b.x+b.w-TRACK,s.top,TRACK-2,s.track},4,0xe5e8eb);
+        gui_render_rounded_fill(r,(gui_rect_t){b.x+b.w-TRACK+1,thumb_top(v,s),TRACK-4,s.thumb},4,v->scroll_drag?0x596778:0x8796a8);
     }
 }
 static int event(gui_widget_t *widget,const gui_event_t *e) {
@@ -144,10 +160,34 @@ static int event(gui_widget_t *widget,const gui_event_t *e) {
         case KC_END: browser_view_scroll(v,limit(v)); return 1;
         }
     }
+    if(e->type==GUI_MOTION && v->scroll_drag) {
+        if(widget->tree && widget->tree->capture==widget)drag_scroll(v,scrollbar(v,gui_widget_window_bounds(widget)),e->y);
+        else {v->scroll_drag=v->scroll_press=0;gui_widget_invalidate(widget);}
+        return 1;
+    }
     if(e->type==GUI_BUTTON && e->code==BTN_LEFT) {
-        if(e->value) return 1;
         gui_rect_t b=gui_widget_window_bounds(widget);
+        scrollbar_t s=scrollbar(v,b);
         int x=e->x-b.x-PAD,y=e->y-b.y-PAD;
+        if(e->value) {
+            v->scroll_drag=v->scroll_press=v->content_press=0;
+            if(s.max && e->x>=b.x+b.w-TRACK-4 && e->y>=s.top && e->y<s.top+s.track) {
+                v->scroll_press=1;
+                int top=thumb_top(v,s);
+                if(e->y>=top && e->y<top+s.thumb) {
+                    v->scroll_drag=1;v->scroll_grab=e->y-top;
+                    gui_widget_invalidate(widget);
+                } else browser_view_scroll(v,e->y<top?-s.track:s.track);
+            } else if(x>=0 && x<b.w-2*PAD-TRACK && y>=0 && y<b.h-2*PAD)v->content_press=1;
+            return 1;
+        }
+        if(v->scroll_press) {
+            if(v->scroll_drag)drag_scroll(v,s,e->y);
+            v->scroll_drag=v->scroll_press=0;gui_widget_invalidate(widget);return 1;
+        }
+        if(!v->content_press)return 1;
+        v->content_press=0;
+        if(v->loading)return 1;
         if(x>=0 && x<b.w-2*PAD-TRACK && y>=0 && y<b.h-2*PAD) {
             for(int layer=1;layer>=0;layer--)for(size_t i=v->tab->layout.count;i>0;) {
                 const web_line_t *f=&v->tab->layout.lines[--i];
@@ -166,7 +206,7 @@ static int event(gui_widget_t *widget,const gui_event_t *e) {
     return 0;
 }
 void browser_view_init(browser_view_t *v,void (*navigate)(const char *)) {
-    static const gui_widget_ops_t ops={.paint=paint,.event=event,.focusable=1,.ignores_state=1};
+    static const gui_widget_ops_t ops={.paint=paint,.event=event,.focusable=1,.ignores_state=1,.drags=1};
     *v=(browser_view_t){.navigate=navigate};
     gui_widget_init(&v->widget,&ops,(gui_rect_t){0});
 }
