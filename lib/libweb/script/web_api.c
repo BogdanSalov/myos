@@ -58,14 +58,14 @@ void web_api_network_poll(web_script_t *s) {
         if(!r->active || !__atomic_load_n(&r->done,__ATOMIC_ACQUIRE))continue;
         pthread_join(r->thread,NULL);
         JSValue cb=r->callback;
-        JSValue args[4]={JS_NewBool(ctx,r->ok),JS_NewStringLen(ctx,r->ok?r->response.body:"",r->ok?r->response.size:0),
-            JS_NewInt32(ctx,(int)r->response.status),JS_NewString(ctx,r->response.url?r->response.url:"")};
+        JSValue args[5]={JS_NewBool(ctx,r->ok),JS_NewArrayBufferCopy(ctx,(const uint8_t *)(r->ok&&r->response.body?r->response.body:""),r->ok?r->response.size:0),
+            JS_NewInt32(ctx,(int)r->response.status),JS_NewString(ctx,r->response.url?r->response.url:""),JS_NewString(ctx,r->response.mime?r->response.mime:"")};
         free(r->url);web_response_free(&r->response);*r=(web_js_request_t){0};
-        int valid=1;for(unsigned j=0;j<4;j++)if(JS_IsException(args[j]))valid=0;
-        JSValue v=valid?JS_Call(ctx,cb,JS_UNDEFINED,4,args):JS_EXCEPTION;
+        int valid=1;for(unsigned j=0;j<5;j++)if(JS_IsException(args[j]))valid=0;
+        JSValue v=valid?JS_Call(ctx,cb,JS_UNDEFINED,5,args):JS_EXCEPTION;
         if(JS_IsException(v)){JSValue e=JS_GetException(ctx);JS_FreeValue(ctx,e);}
         JS_FreeValue(ctx,v);JS_FreeValue(ctx,cb);
-        for(unsigned j=0;j<4;j++)JS_FreeValue(ctx,args[j]);
+        for(unsigned j=0;j<5;j++)JS_FreeValue(ctx,args[j]);
     }
 }
 void web_api_destroy(web_script_t *s) {
@@ -386,9 +386,72 @@ static const char bootstrap[] =
 "Object.defineProperty(constructors[4].prototype,\"elements\",{get(){return listSnapshot(nativeAll.call(this,\"input,button,textarea,select\"),true);}});\n"
 "Object.defineProperty(constructors[7].prototype,\"options\",{get(){return listSnapshot(nativeAll.call(this,\"option\"),true);}});\n"
 "installTypes([HTMLDocument.prototype,Text.prototype,DocumentFragment.prototype,Comment.prototype,Node.prototype,Element.prototype,HTMLElement.prototype,...constructors.map(c=>c.prototype),SVGElement.prototype]);\n"
-"class Response {constructor(body,status,url){this._body=body;this.status=status;this.url=url;this.ok=status>=200&&status<300;this.bodyUsed=false;} text(){if(this.bodyUsed)return Promise.reject(TypeError(\"body used\"));this.bodyUsed=true;return Promise.resolve(this._body);}json(){return this.text().then(JSON.parse);}}\n"
-"globalThis.Response=Response;\n"
-"globalThis.fetch=(url,options={})=>new Promise((resolve,reject)=>{if(String(options.method||\"GET\").toUpperCase()!==\"GET\"||options.body!=null||options.headers!=null||(options.credentials&&options.credentials!==\"omit\")){reject(TypeError(\"only credential-free GET supported\"));return;}request(String(url),(ok,body,status,finalUrl)=>ok?resolve(new Response(body,status,finalUrl)):reject(TypeError(\"network request failed\")));});\n"
+"/* UTF-8, binary bodies and bounded Fetch interfaces. */\n"
+"const binaryLimit=2*1024*1024;\n"
+"function binarySize(n){if(n>binaryLimit)throw RangeError(\"binary data budget\");return n;}\n"
+"function bytesOf(v){if(v instanceof ArrayBuffer)return new Uint8Array(v);if(ArrayBuffer.isView(v))return new Uint8Array(v.buffer,v.byteOffset,v.byteLength);throw TypeError(\"BufferSource required\");}\n"
+"function encodeIntoUTF8(s,dst){let read=0,written=0;while(read<s.length){let cp=s.codePointAt(read),units=cp>65535?2:1;if(cp>=0xd800&&cp<=0xdfff)cp=0xfffd;const n=cp<128?1:cp<2048?2:cp<65536?3:4;if(written+n>dst.length)break;\n"
+" if(n===1)dst[written++]=cp;else if(n===2){dst[written++]=0xc0|(cp>>6);dst[written++]=0x80|(cp&63);}else if(n===3){dst[written++]=0xe0|(cp>>12);dst[written++]=0x80|((cp>>6)&63);dst[written++]=0x80|(cp&63);}else{dst[written++]=0xf0|(cp>>18);dst[written++]=0x80|((cp>>12)&63);dst[written++]=0x80|((cp>>6)&63);dst[written++]=0x80|(cp&63);}read+=units;}return {read,written};}\n"
+"class TextEncoder {get encoding(){return \"utf-8\";}encode(input=\"\"){const s=String(input);let n=0;for(const c of s){const cp=c.codePointAt(0);n+=cp<128?1:cp<2048?2:cp<65536?3:4;binarySize(n);}const out=new Uint8Array(n);encodeIntoUTF8(s,out);return out;}encodeInto(input,destination){if(!(destination instanceof Uint8Array))throw TypeError(\"Uint8Array required\");return encodeIntoUTF8(String(input),destination);}}\n"
+"const decoderState=new WeakMap();\n"
+"function decoder(o){const s=decoderState.get(o);if(!s)throw TypeError(\"TextDecoder receiver\");return s;}\n"
+"class TextDecoder {\n"
+" constructor(label=\"utf-8\",options={}){if(![\"utf-8\",\"utf8\",\"unicode-1-1-utf-8\",\"unicode11utf8\",\"unicode20utf8\",\"x-unicode20utf8\"].includes(String(label).trim().toLowerCase()))throw RangeError(\"only UTF-8 is supported\");decoderState.set(this,{fatal:!!options.fatal,ignoreBOM:!!options.ignoreBOM,pending:new Uint8Array(0),bom:false});}\n"
+" get encoding(){return \"utf-8\";}get fatal(){return decoder(this).fatal;}get ignoreBOM(){return decoder(this).ignoreBOM;}\n"
+" decode(input,options={}){const s=decoder(this),stream=!!options.stream,b=input===undefined?new Uint8Array(0):bytesOf(input);const a=new Uint8Array(binarySize(b.length+s.pending.length));a.set(s.pending);a.set(b,s.pending.length);s.pending=new Uint8Array(0);let out=\"\";\n"
+" const emit=cp=>{if(!s.bom){s.bom=true;if(cp===0xfeff&&!s.ignoreBOM)return;}out+=String.fromCodePoint(cp);};const invalid=()=>{if(s.fatal)throw TypeError(\"invalid UTF-8\");emit(0xfffd);};\n"
+" try{for(let i=0;i<a.length;){const start=i,x=a[i++];if(x<128){emit(x);continue;}let n,cp,min=0x80,max=0xbf;\n"
+" if(x>=0xc2&&x<=0xdf){n=1;cp=x&31;}else if(x>=0xe0&&x<=0xef){n=2;cp=x&15;if(x===0xe0)min=0xa0;if(x===0xed)max=0x9f;}else if(x>=0xf0&&x<=0xf4){n=3;cp=x&7;if(x===0xf0)min=0x90;if(x===0xf4)max=0x8f;}else{invalid();continue;}\n"
+" let ok=true;for(let j=0;j<n;j++){if(i===a.length){if(stream){s.pending=a.slice(start);return out;}invalid();ok=false;break;}const v=a[i];if(v<(j?0x80:min)||v>(j?0xbf:max)){invalid();ok=false;break;}i++;cp=(cp<<6)|(v&63);}if(ok)emit(cp);}return out;\n"
+" }catch(e){s.pending=new Uint8Array(0);s.bom=false;throw e;}finally{if(!stream){s.pending=new Uint8Array(0);s.bom=false;}}}\n"
+"}\n"
+"const b64alphabet=\"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/\";\n"
+"function btoa(input){const s=String(input);binarySize(s.length);let out=\"\";for(let i=0;i<s.length;i+=3){const a=s.charCodeAt(i),b=i+1<s.length?s.charCodeAt(i+1):0,c=i+2<s.length?s.charCodeAt(i+2):0;if(a>255||b>255||c>255)throw new DOMException(\"non-Latin-1 input\",\"InvalidCharacterError\");out+=b64alphabet[a>>2]+b64alphabet[((a&3)<<4)|(b>>4)]+(i+1<s.length?b64alphabet[((b&15)<<2)|(c>>6)]:\"=\")+(i+2<s.length?b64alphabet[c&63]:\"=\");}return out;}\n"
+"function atob(input){let s=String(input).replace(/[\\t\\n\\f\\r ]/g,\"\");binarySize(s.length);if(s.length%4===0)s=s.replace(/={1,2}$/,\"\");if(s.length%4===1||/[^A-Za-z0-9+/]/.test(s))throw new DOMException(\"invalid base64\",\"InvalidCharacterError\");let out=\"\",acc=0,bits=0;for(const c of s){acc=(acc<<6)|b64alphabet.indexOf(c);bits+=6;if(bits>=8){bits-=8;out+=String.fromCharCode((acc>>bits)&255);}}return out;}\n"
+"const blobs=new WeakMap();\n"
+"function blobState(o){const b=blobs.get(o);if(!b)throw TypeError(\"Blob receiver\");return b;}\n"
+"function blobType(v){const s=String(v);return /[^\\x20-\\x7e]/.test(s)?\"\":s.toLowerCase();}\n"
+"class Blob {\n"
+" constructor(parts=[],options={}){const chunks=[];let length=0;for(const part of parts){if(chunks.length>=4096)throw RangeError(\"blob part budget\");const b=blobs.has(part)?blobState(part).bytes:part instanceof ArrayBuffer||ArrayBuffer.isView(part)?bytesOf(part):new TextEncoder().encode(String(part));length=binarySize(length+b.length);chunks.push(b.slice());}const data=new Uint8Array(length);let off=0;for(const b of chunks){data.set(b,off);off+=b.length;}blobs.set(this,{bytes:data,type:blobType(options.type??\"\")});}\n"
+" get size(){return blobState(this).bytes.length;}get type(){return blobState(this).type;}\n"
+" slice(start=0,end=this.size,type=\"\"){return new Blob([blobState(this).bytes.subarray(start,end)],{type});}\n"
+" async arrayBuffer(){return blobState(this).bytes.slice().buffer;}async text(){return new TextDecoder().decode(blobState(this).bytes);}async bytes(){return blobState(this).bytes.slice();}\n"
+"}\n"
+"class File extends Blob {constructor(parts,name,options={}){if(arguments.length<2)throw TypeError(\"File arguments required\");super(parts,options);Object.defineProperties(this,{name:{value:scalarString(name)},lastModified:{value:options.lastModified===undefined?Date.now():Math.trunc(Number(options.lastModified))||0}});}}\n"
+"Object.assign(globalThis,{TextEncoder,TextDecoder,btoa,atob,Blob,File});\n"
+"const headerState=new WeakMap();\n"
+"function hs(o){const s=headerState.get(o);if(!s)throw TypeError(\"Headers receiver\");return s;}\n"
+"function headerName(v){const s=String(v).toLowerCase();if(!/^[!#$%&'*+\\-.^_\\x60|~0-9a-z]+$/.test(s))throw TypeError(\"invalid header name\");return s;}\n"
+"function headerValue(v){const s=String(v).replace(/^[\\t\\r\\n ]+|[\\t\\r\\n ]+$/g,\"\");if(/[\\r\\n\\0]/.test(s)||/[^\\x00-\\xff]/.test(s))throw TypeError(\"invalid header value\");if(s.length>8192)throw RangeError(\"header value budget\");return s;}\n"
+"function mutable(o){const s=hs(o);if(s.immutable)throw TypeError(\"immutable headers\");return s.map;}\n"
+"class Headers {\n"
+" constructor(init){headerState.set(this,{map:new Map(),immutable:false});if(init!=null){if(init[Symbol.iterator]){for(const item of init){const a=Array.from(item);if(a.length!==2)throw TypeError(\"header pair required\");this.append(a[0],a[1]);}}else for(const k of Object.keys(init))this.append(k,init[k]);}}\n"
+" append(k,v){k=headerName(k);v=headerValue(v);const m=mutable(this);if(m.has(k))v=headerValue(m.get(k)+\", \"+v);if(!m.has(k)&&m.size>=128)throw RangeError(\"header count budget\");m.set(k,v);}\n"
+" set(k,v){k=headerName(k);v=headerValue(v);const m=mutable(this);if(!m.has(k)&&m.size>=128)throw RangeError(\"header count budget\");m.set(k,v);}\n"
+" get(k){return hs(this).map.get(headerName(k))??null;}has(k){return hs(this).map.has(headerName(k));}delete(k){mutable(this).delete(headerName(k));}\n"
+" *entries(){for(const k of [...hs(this).map.keys()].sort())yield [k,hs(this).map.get(k)];}*keys(){for(const [k] of this.entries())yield k;}*values(){for(const [,v] of this.entries())yield v;}[Symbol.iterator](){return this.entries();}forEach(fn,self){for(const [k,v] of this)fn.call(self,v,k,this);}\n"
+"}\n"
+"const responses=new WeakMap();\n"
+"function rs(o){const s=responses.get(o);if(!s)throw TypeError(\"Response receiver\");return s;}\n"
+"function bodyBytes(body){if(body==null)return null;return blobs.has(body)?blobState(body).bytes.slice():body instanceof ArrayBuffer||ArrayBuffer.isView(body)?bytesOf(body).slice(0,binarySize(bytesOf(body).length)):new TextEncoder().encode(body);}\n"
+"function consume(o){const s=rs(o);if(s.used)throw TypeError(\"body used\");if(s.bytes!==null)s.used=true;return s.bytes??new Uint8Array(0);}\n"
+"class Response {\n"
+" constructor(body=null,init={}){const status=init.status===undefined?200:Number(init.status);if(!Number.isInteger(status)||status<200||status>599)throw RangeError(\"invalid response status\");if(body!=null&&[204,205,304].includes(status))throw TypeError(\"null body status\");const statusText=String(init.statusText??\"\");if(/[\\r\\n]/.test(statusText))throw TypeError(\"invalid status text\");const headers=new Headers(init.headers);if(body!=null&&!headers.has(\"content-type\")){const type=blobs.has(body)?blobState(body).type:typeof body===\"string\"?\"text/plain;charset=UTF-8\":\"\";if(type)headers.set(\"content-type\",type);}responses.set(this,{bytes:bodyBytes(body),used:false,status,statusText,headers,url:\"\",type:\"default\"});}\n"
+" get status(){return rs(this).status;}get statusText(){return rs(this).statusText;}get ok(){return this.status>=200&&this.status<300;}get url(){return rs(this).url;}get type(){return rs(this).type;}get redirected(){return false;}get headers(){return rs(this).headers;}get bodyUsed(){return rs(this).used;}\n"
+" async text(){return new TextDecoder().decode(consume(this));}async json(){return JSON.parse(await this.text());}async arrayBuffer(){return consume(this).slice().buffer;}async bytes(){return consume(this).slice();}async blob(){return new Blob([consume(this)],{type:this.headers.get(\"content-type\")??\"\"});}\n"
+" clone(){const s=rs(this);if(s.used)throw TypeError(\"body used\");const r=new Response(s.bytes,{status:s.status||200,statusText:s.statusText,headers:s.headers});const t=rs(r);t.status=s.status;t.url=s.url;t.type=s.type;hs(t.headers).immutable=hs(s.headers).immutable;return r;}\n"
+" static error(){const r=new Response();const s=rs(r);s.status=0;s.type=\"error\";hs(s.headers).immutable=true;return r;}\n"
+" static json(data,init={}){const text=JSON.stringify(data);if(text===undefined)throw TypeError(\"invalid JSON body\");const headers=new Headers(init.headers);if(!headers.has(\"content-type\"))headers.set(\"content-type\",\"application/json\");return new Response(text,{...init,headers});}\n"
+"}\n"
+"function networkResponse(body,status,url,mime){const headers=new Headers();if(mime)headers.set(\"content-type\",mime);const r=new Response([204,205,304].includes(status)?null:body,{status,headers});const s=rs(r);s.url=url;s.type=\"basic\";hs(s.headers).immutable=true;return r;}\n"
+"const requestsState=new WeakMap();\n"
+"function rq(o){const s=requestsState.get(o);if(!s)throw TypeError(\"Request receiver\");return s;}\n"
+"class Request {\n"
+" constructor(input,init={}){const previous=requestsState.get(input),url=validated(previous?previous.url:input,base||undefined).href;const method=String(init.method??previous?.method??\"GET\").toUpperCase();if(method!==\"GET\"||init.body!=null)throw TypeError(\"only GET supported\");const credentials=init.credentials??previous?.credentials??\"omit\";if(credentials!==\"omit\")throw TypeError(\"only credential-free requests supported\");const headers=new Headers(init.headers??previous?.headers);const signal=init.signal??previous?.signal??new AbortController().signal;if(!signalState.has(signal))throw TypeError(\"AbortSignal required\");requestsState.set(this,{url,method,credentials,headers,signal});}\n"
+" get url(){return rq(this).url;}get method(){return rq(this).method;}get headers(){return rq(this).headers;}get credentials(){return rq(this).credentials;}get signal(){return rq(this).signal;}get bodyUsed(){return false;}clone(){return new Request(this);}\n"
+"}\n"
+"Object.assign(globalThis,{Headers,Request,Response});\n"
+"globalThis.fetch=(input,options={})=>new Promise((resolve,reject)=>{const r=new Request(input,options);if([...r.headers].length)throw TypeError(\"custom request headers unsupported\");const signal=r.signal;if(signal.aborted){reject(signal.reason);return;}const abort=()=>reject(signal.reason);signal.addEventListener(\"abort\",abort,{once:true});try{request(r.url,(ok,body,status,finalUrl,mime)=>{signal.removeEventListener(\"abort\",abort);if(signal.aborted)return;try{if(ok)resolve(networkResponse(body,status,finalUrl,mime));else reject(TypeError(\"network request failed\"));}catch(e){reject(e);}});}catch(e){signal.removeEventListener(\"abort\",abort);reject(e);}});\n"
 "class XMLHttpRequest extends EventTarget {constructor(){super();this.readyState=0;this.status=0;this.responseText=\"\";this.response=null;this._seq=0;}addEventListener(...args){add.apply(this,args);}removeEventListener(...args){remove.apply(this,args);}dispatchEvent(e){return dispatch.call(this,e);} _event(t){this.dispatchEvent(new Event(t));}\n"
 " open(method,url,async=true){if(String(method).toUpperCase()!==\"GET\"||async===false)throw TypeError(\"only async GET\");this._seq++;this._url=String(url);this.readyState=1;this._event(\"readystatechange\");}\n"
 " send(body=null){if(this.readyState!==1||body!==null)throw TypeError(\"invalid send\");const seq=++this._seq;this.readyState=2;this._event(\"readystatechange\");fetch(this._url).then(async r=>{const t=await r.text();if(seq!==this._seq)return;this.status=r.status;this.response=this.responseText=t;this.readyState=4;this._event(\"readystatechange\");this._event(\"load\");this._event(\"loadend\");},()=>{if(seq!==this._seq)return;this.readyState=4;this._event(\"readystatechange\");this._event(\"error\");this._event(\"loadend\");});}\n"
