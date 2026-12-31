@@ -502,6 +502,14 @@ static int image_and_text_properties(void){
     int a=-1,b=-1;for(size_t j=0;j<l.count;j++){if(l.lines[j].block==text_block(&p,"Left"))a=l.lines[j].x;if(l.lines[j].block==text_block(&p,"Right"))b=l.lines[j].x;}
     CHECK(a>b&&b>=0);web_layout_free(&l);web_page_free(&p);return 0;
 }
+static int independent_borders(void){
+    char html[]="<div style='width:100px;border:2px solid red;border-left:5px solid blue;border-bottom-color:green;border-radius:8px 4px 2px 1px;border-top-right-radius:12px'>Border</div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p)&&!web_layout(&p,200,measure,NULL,&l));
+    CHECK(l.box_count&&l.boxes[0].border_sides[0]==2&&l.boxes[0].border_sides[3]==5&&l.boxes[0].border_colors[3]==0x0000ff&&l.boxes[0].border_colors[2]==0x008000);
+    CHECK(l.boxes[0].corners[0]==8&&l.boxes[0].corners[1]==12&&l.boxes[0].corners[2]==2&&l.boxes[0].corners[3]==1);
+    web_layout_free(&l);web_page_free(&p);return 0;
+}
 static int css_fonts(void){
     char html[]="<div style='font-family:monospace;font-size:20px;font-weight:700;font-style:italic'>Styled</div>";
     web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};
@@ -757,6 +765,7 @@ int main(void) {
     CHECK(!clip_and_translate());
     CHECK(!css_background());
     CHECK(!css_fonts());
+    CHECK(!independent_borders());
     CHECK(!image_and_text_properties());
     web_shutdown();
     puts("webtest: OK");

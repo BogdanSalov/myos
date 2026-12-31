@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, BASIS, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, GRADIENT, SHADOW, OPACITY, WHITE_SPACE, DECORATION, MIN_HEIGHT, MIN_WIDTH, MAX_HEIGHT, ROW_GAP, COLUMN_GAP, ORDER, SELF_ALIGN, LINE_HEIGHT, VISIBILITY, POINTER_EVENTS, TEXT_TRANSFORM, LIST_STYLE, ASPECT_RATIO, BG_SIZE, BG_POSITION, BG_REPEAT, OVERFLOW_X, OVERFLOW_Y, TEXT_OVERFLOW, TRANSLATE, WRAP, GRID_ROWS, GRID_COL, GRID_ROW, OBJECT_FIT, OBJECT_POSITION, TEXT_INDENT, DECOR_COLOR, DECOR_THICKNESS, FONT_FAMILY, FONT_WEIGHT, FONT_STYLE, PROPERTIES };
+enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, BASIS, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, GRADIENT, SHADOW, OPACITY, WHITE_SPACE, DECORATION, MIN_HEIGHT, MIN_WIDTH, MAX_HEIGHT, ROW_GAP, COLUMN_GAP, ORDER, SELF_ALIGN, LINE_HEIGHT, VISIBILITY, POINTER_EVENTS, TEXT_TRANSFORM, LIST_STYLE, ASPECT_RATIO, BG_SIZE, BG_POSITION, BG_REPEAT, OVERFLOW_X, OVERFLOW_Y, TEXT_OVERFLOW, TRANSLATE, WRAP, GRID_ROWS, GRID_COL, GRID_ROW, OBJECT_FIT, OBJECT_POSITION, TEXT_INDENT, DECOR_COLOR, DECOR_THICKNESS, FONT_FAMILY, FONT_WEIGHT, FONT_STYLE, CORNER_TL, CORNER_TR, CORNER_BR, CORNER_BL, BORDER_T, BORDER_R, BORDER_B, BORDER_L, BORDER_CT, BORDER_CR, BORDER_CB, BORDER_CL, PROPERTIES };
 typedef struct {
     web_style_t *style;
     int inherited_scale,viewport,inherited_font_px;
@@ -220,6 +220,26 @@ static int signed_length(match_t *m,const char *s,int *n,int *pct){
 static int logical(match_t *m,const char *name,const char *value,uint64_t rank){
     web_box_style_t *b=&m->style->box;int n=0,pct=0,automatic=0;
     const char *p=value;
+    if(!strcmp(name,"border-radius")||!strcmp(name,"border-top-left-radius")||!strcmp(name,"border-top-right-radius")||!strcmp(name,"border-bottom-right-radius")||!strcmp(name,"border-bottom-left-radius")){
+        int vals[4]={0},count=0;
+        while(*p){
+            if(count==4||!token_length(m,&p,&n,&pct,&automatic)||pct||automatic||n>128)return 0;
+            vals[count++]=n;while(*p==' '||*p=='\t')p++;
+        }
+        if(!count)return 0;
+        int side=!strcmp(name,"border-top-left-radius")?0:!strcmp(name,"border-top-right-radius")?1:!strcmp(name,"border-bottom-right-radius")?2:!strcmp(name,"border-bottom-left-radius")?3:-1;
+        if(side>=0){
+            if(count!=1)return 0;
+            if(rank_set(m,CORNER_TL+side,rank)){b->corners[side]=vals[0];b->corner_mask|=1u<<side;}
+        }else{
+            if(count==1)vals[1]=vals[2]=vals[3]=vals[0];
+            else if(count==2){vals[2]=vals[0];vals[3]=vals[1];}
+            else if(count==3)vals[3]=vals[1];
+            if(rank_set(m,RADIUS,rank))b->radius=vals[0];
+            for(unsigned i=0;i<4;i++)if(rank_set(m,CORNER_TL+i,rank)){b->corners[i]=vals[i];b->corner_mask|=1u<<i;}
+        }
+        return 1;
+    }
     if(!strcmp(name,"background-size")){
         int size=!strcmp(value,"auto")?0:!strcmp(value,"cover")?1:!strcmp(value,"contain")?2:3;
         int width=0,height=0,px=0,py=0;
@@ -559,16 +579,33 @@ static int box_property(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t 
     case LXB_CSS_PROPERTY_PADDING_RIGHT: edge(m,PADDING,b->padding,1,d->u.padding_right,rank);return 1;
     case LXB_CSS_PROPERTY_PADDING_BOTTOM: edge(m,PADDING,b->padding,2,d->u.padding_bottom,rank);return 1;
     case LXB_CSS_PROPERTY_PADDING_LEFT: edge(m,PADDING,b->padding,3,d->u.padding_left,rank);return 1;
-    case LXB_CSS_PROPERTY_BORDER:
-        if(d->u.border && d->u.border->style==LXB_CSS_VALUE_SOLID &&
-           d->u.border->width.type==LXB_CSS_VALUE__LENGTH &&
-           d->u.border->width.length.unit==(lxb_css_unit_t)LXB_CSS_UNIT_PX &&
-           d->u.border->width.length.num>=0 && d->u.border->width.length.num<=64 &&
-           rank_set(m,BORDER,rank)) {
-            b->border=(int)d->u.border->width.length.num;
-            b->border_color=m->style->color; rgb(&d->u.border->color,&b->border_color);
-        } else if(d->u.border && d->u.border->style==LXB_CSS_VALUE_NONE && rank_set(m,BORDER,rank))b->border=0;
+    case LXB_CSS_PROPERTY_BORDER:case LXB_CSS_PROPERTY_BORDER_TOP:case LXB_CSS_PROPERTY_BORDER_RIGHT:
+    case LXB_CSS_PROPERTY_BORDER_BOTTOM:case LXB_CSS_PROPERTY_BORDER_LEFT:{
+        const lxb_css_property_border_t *v=d->u.user;if(!v)return 1;
+        int width=0;
+        if(v->style==LXB_CSS_VALUE_NONE||v->style==LXB_CSS_VALUE_HIDDEN)width=0;
+        else if(v->style==LXB_CSS_VALUE_SOLID){
+            if(v->width.type==LXB_CSS_VALUE__LENGTH&&v->width.length.unit==(lxb_css_unit_t)LXB_CSS_UNIT_PX&&v->width.length.num>=0&&v->width.length.num<=64)width=(int)v->width.length.num;
+            else if(v->width.type==LXB_CSS_VALUE_THIN)width=1;
+            else if(v->width.type==LXB_CSS_VALUE_MEDIUM||v->width.type==LXB_CSS_VALUE__UNDEF)width=3;
+            else if(v->width.type==LXB_CSS_VALUE_THICK)width=5;
+            else return 1;
+        }else return 1;
+        unsigned side=d->type==LXB_CSS_PROPERTY_BORDER_TOP?0:d->type==LXB_CSS_PROPERTY_BORDER_RIGHT?1:d->type==LXB_CSS_PROPERTY_BORDER_BOTTOM?2:3;
+        unsigned mask=d->type==LXB_CSS_PROPERTY_BORDER?15u:1u<<side;
+        uint32_t color=m->style->color;rgb(&v->color,&color);
+        if(mask==15&&rank_set(m,BORDER,rank)){b->border=width;b->border_color=color;}
+        for(unsigned i=0;i<4;i++)if(mask&(1u<<i)){
+            if(rank_set(m,BORDER_T+i,rank)){b->border_sides[i]=width;b->border_mask|=1u<<i;}
+            if(rank_set(m,BORDER_CT+i,rank)){b->border_colors[i]=color;b->border_color_mask|=1u<<i;}
+        }
         return 1;
+    }
+    case LXB_CSS_PROPERTY_BORDER_TOP_COLOR:case LXB_CSS_PROPERTY_BORDER_RIGHT_COLOR:
+    case LXB_CSS_PROPERTY_BORDER_BOTTOM_COLOR:case LXB_CSS_PROPERTY_BORDER_LEFT_COLOR:{
+        unsigned side=d->type==LXB_CSS_PROPERTY_BORDER_TOP_COLOR?0:d->type==LXB_CSS_PROPERTY_BORDER_RIGHT_COLOR?1:d->type==LXB_CSS_PROPERTY_BORDER_BOTTOM_COLOR?2:3;
+        uint32_t color;if(rgb(d->u.user,&color)&&rank_set(m,BORDER_CT+side,rank)){b->border_colors[side]=color;b->border_color_mask|=1u<<side;}return 1;
+    }
     case LXB_CSS_PROPERTY_BOX_SIZING:
         if(d->u.box_sizing && rank_set(m,SIZING,rank))b->border_box=d->u.box_sizing->type==LXB_CSS_BOX_SIZING_BORDER_BOX;
         return 1;
@@ -632,6 +669,14 @@ static int box_property(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t 
         const lxb_css_value_length_percentage_t *val=side==0?d->u.top:side==1?d->u.right:side==2?d->u.bottom:d->u.left;
         if(px(m,val,&n) && rank_set(m,TOP+side,rank)){b->offset[side]=n;b->offsets|=1u<<side;}
         else if(val && val->type==LXB_CSS_VALUE_AUTO && rank_set(m,TOP+side,rank))b->offsets&=~(1u<<side);
+        return 1;
+    }
+    case LXB_CSS_PROPERTY_OVERFLOW_X:case LXB_CSS_PROPERTY_OVERFLOW_Y:{
+        const lxb_css_property_overflow_x_t *v=d->u.user;if(!v)return 1;
+        int a=v->type==LXB_CSS_VALUE_HIDDEN||v->type==LXB_CSS_VALUE_CLIP?1:v->type==LXB_CSS_VALUE_VISIBLE?0:-1;
+        if(a<0)return 1;
+        if(d->type==LXB_CSS_PROPERTY_OVERFLOW_X){if(rank_set(m,OVERFLOW_X,rank))b->overflow_x=a;}
+        else if(rank_set(m,OVERFLOW_Y,rank))b->overflow_y=a;
         return 1;
     }
     case LXB_CSS_PROPERTY_TEXT_OVERFLOW:{

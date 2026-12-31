@@ -88,6 +88,27 @@ static void image_fit(gui_renderer_t *r,gui_rect_t box,const web_block_t *block,
     gui_rect_t old=r->clip;r->clip=gui_render_intersect(old,box);
     gui_render_image(r,dst,block->pixels.rgba,sw,src);r->clip=old;
 }
+static int corner_inset(int radius,int row){
+    if(radius<=0||row>=radius)return 0;
+    int lo=0,hi=radius,y=2*(radius-row)-1;
+    while(lo<hi){int mid=(lo+hi)/2,x=2*(radius-mid)-1;if(x*x+y*y<=4*radius*radius)hi=mid;else lo=mid+1;}
+    return lo;
+}
+static void corner_fill(gui_renderer_t *r,gui_rect_t box,const int input[4],uint32_t color){
+    if(box.w<=0||box.h<=0||color==WEB_TRANSPARENT)return;
+    int rad[4],top=0,bottom=0;
+    for(unsigned i=0;i<4;i++){int n=input[i];if(n>box.w/2)n=box.w/2;if(n>box.h/2)n=box.h/2;if(n>256)n=256;rad[i]=n>0?n:0;}
+    top=rad[0]>rad[1]?rad[0]:rad[1];bottom=rad[2]>rad[3]?rad[2]:rad[3];
+    for(int row=0;row<top;row++){
+        int a=corner_inset(rad[0],row),z=corner_inset(rad[1],row);
+        gui_render_fill(r,(gui_rect_t){box.x+a,box.y+row,box.w-a-z,1},color);
+    }
+    if(box.h>top+bottom)gui_render_fill(r,(gui_rect_t){box.x,box.y+top,box.w,box.h-top-bottom},color);
+    for(int row=0;row<bottom;row++){
+        int a=corner_inset(rad[3],row),z=corner_inset(rad[2],row);
+        gui_render_fill(r,(gui_rect_t){box.x+a,box.y+box.h-1-row,box.w-a-z,1},color);
+    }
+}
 static void paint_background_image(gui_renderer_t *r,gui_rect_t box,const web_block_t *b,int zoom){
     int sw=b->pixels.width,sh=b->pixels.height;
     if(!b->pixels.rgba||sw<=0||sh<=0||box.w<=0||box.h<=0)return;
@@ -154,29 +175,21 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
                 gui_render_rounded_fill(r,sh,v->radius+expand,mix(t->page.background,v->shadow_color,(unsigned)(steps-i+1),(unsigned)(steps+1)));
             }
         }
-        if(v->gradient) {
-            if(border>0 && v->border_color!=WEB_TRANSPARENT) {
-                gui_render_rounded_fill(r,box,v->radius,v->border_color);
-                gui_rect_t inside={box.x+border,box.y+border,box.w-2*border,box.h-2*border};
-                gradient(r,inside,v->radius>border?v->radius-border:0,v);
-            } else gradient(r,box,v->radius,v);
-            continue;
+        int edges[4];memcpy(edges,v->border_sides,sizeof(edges));
+        if(edges[0]+edges[2]>box.h){edges[0]=box.h/2;edges[2]=box.h-edges[0];}
+        if(edges[1]+edges[3]>box.w){edges[3]=box.w/2;edges[1]=box.w-edges[3];}
+        int inner_rad[4];for(unsigned j=0;j<4;j++){int a=edges[j==0||j==1?0:2],b=edges[j==0||j==3?3:1];inner_rad[j]=v->corners[j]-(a>b?a:b);if(inner_rad[j]<0)inner_rad[j]=0;}
+        gui_rect_t inner={box.x+edges[3],box.y+edges[0],box.w-edges[1]-edges[3],box.h-edges[0]-edges[2]};
+        if(v->gradient)gradient(r,inner,v->radius>border?v->radius-border:0,v);
+        else corner_fill(r,inner,inner_rad,v->background);
+        paint_background_image(r,inner,&t->page.blocks[v->block],t->zoom);
+        /* Side-specific bands clipped by the outer corner outline. */
+        gui_rect_t clip=r->clip;
+        gui_rect_t sides[4]={{box.x,box.y,box.w,edges[0]},{box.x+box.w-edges[1],box.y+edges[0],edges[1],inner.h},{box.x,box.y+box.h-edges[2],box.w,edges[2]},{box.x,box.y+edges[0],edges[3],inner.h}};
+        for(unsigned j=0;j<4;j++)if(edges[j]>0&&v->border_colors[j]!=WEB_TRANSPARENT){
+            r->clip=gui_render_intersect(clip,sides[j]);corner_fill(r,box,v->corners,v->border_colors[j]);
         }
-        if(v->radius>0 && v->background!=WEB_TRANSPARENT && border>0 && v->border_color!=WEB_TRANSPARENT) {
-            gui_render_rounded_fill(r,box,v->radius,v->border_color);
-            gui_rect_t inside={box.x+border,box.y+border,box.w-2*border,box.h-2*border};
-            gui_render_rounded_fill(r,inside,v->radius>border?v->radius-border:0,v->background);
-            paint_background_image(r,inside,&t->page.blocks[v->block],t->zoom);
-            continue;
-        }
-        if(v->background!=WEB_TRANSPARENT)gui_render_rounded_fill(r,box,v->radius,v->background);
-        paint_background_image(r,box,&t->page.blocks[v->block],t->zoom);
-        if(border>0 && v->border_color!=WEB_TRANSPARENT) {
-            gui_render_fill(r,(gui_rect_t){box.x,box.y,box.w,border},v->border_color);
-            gui_render_fill(r,(gui_rect_t){box.x,box.y+box.h-border,box.w,border},v->border_color);
-            gui_render_fill(r,(gui_rect_t){box.x,box.y,border,box.h},v->border_color);
-            gui_render_fill(r,(gui_rect_t){box.x+box.w-border,box.y,border,box.h},v->border_color);
-        }
+        r->clip=clip;
     }
     for(size_t i=0;i<t->layout.count;i++) {
         const web_line_t *f=&t->layout.lines[i];

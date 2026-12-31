@@ -73,6 +73,8 @@ typedef struct {
     int basis,basis_percent,basis_set;
     int position,offset[4]; unsigned offsets;
     int radius;
+    int corners[4],border_sides[4];unsigned corner_mask,border_mask,border_color_mask;
+    uint32_t border_colors[4];
     int overflow_x,overflow_y,text_ellipsis;
     int translate_x,translate_y,translate_percent;
     int gradient,shadow,shadow_x,shadow_y,shadow_blur;
@@ -187,6 +189,7 @@ int web_session_submit(web_session_t *,const web_form_request_t *,const int *can
 typedef struct { size_t block, start, length; int x,y,w,h; int position,pin_top,pin_origin; size_t clip_parent; int ellipsis; } web_line_t;
 typedef struct { int x,y,w,h,border; uint32_t background,border_color; int radius; int position,pin_top,pin_origin; int hidden;
     size_t clip_parent,block; int overflow_x,overflow_y;
+    int corners[4],border_sides[4];uint32_t border_colors[4];
     int gradient,shadow,shadow_x,shadow_y,shadow_blur;
     uint32_t gradient_start,gradient_end,shadow_color;
 } web_box_rect_t;
