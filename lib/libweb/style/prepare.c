@@ -161,6 +161,104 @@ static void collect(web_cascade_t *c,const char *s,size_t n) {
         i=e+1;
     }
 }
+/* Evaluate bounded scalar/absolute length arithmetic. Mixed percentages
+ * and lengths require containing-block resolution and remain untouched.
+ * em is deliberately excluded: its value depends on the styled element. */
+typedef struct {double n;int unit;} calc_t;
+typedef struct {const char *p,*end;int width;unsigned depth,budget;} math_t;
+static void math_ws(math_t *m){while(m->p<m->end&&isspace((unsigned char)*m->p))m->p++;}
+static int math_expr(math_t *,calc_t *);
+static int math_char(math_t *m,char ch){math_ws(m);if(m->p<m->end&&*m->p==ch){m->p++;return 1;}return 0;}
+static int math_name(math_t *m,const char *name){size_t n=strlen(name);if((size_t)(m->end-m->p)>=n&&!strncasecmp(m->p,name,n)){m->p+=n;return 1;}return 0;}
+static int finite_value(calc_t v){return v.n>=-1000000&&v.n<=1000000;}
+static int math_atom(math_t *m,calc_t *out){
+    if(!m->budget||m->depth>=12)return 0;
+    m->budget--;math_ws(m);m->depth++;
+    int kind=0,ok=0;
+    if(math_name(m,"calc("))kind=1;
+    else if(math_name(m,"min("))kind=2;
+    else if(math_name(m,"max("))kind=3;
+    else if(math_name(m,"clamp("))kind=4;
+    else if(math_char(m,'('))kind=1;
+    if(kind){
+        calc_t a,b,c;
+        if(!math_expr(m,&a))goto done;
+        if(kind==4){
+            if(!math_char(m,',')||!math_expr(m,&b)||!math_char(m,',')||!math_expr(m,&c)||a.unit!=b.unit||a.unit!=c.unit)goto done;
+            double preferred=b.n<c.n?b.n:c.n;
+            if(preferred>a.n)a.n=preferred;
+            if(!math_char(m,')'))goto done;
+            *out=a;ok=1;goto done;
+        }
+        if(kind==2||kind==3){
+            unsigned count=1;
+            while(math_char(m,',')){if(++count>16||!math_expr(m,&b)||a.unit!=b.unit)goto done;if((kind==2&&b.n<a.n)||(kind==3&&b.n>a.n))a=b;}
+        }
+        if(!math_char(m,')'))goto done;
+        *out=a;ok=1;goto done;
+    }
+    {
+        const char *s=m->p;char num[48];size_t n=0;
+        if(s<m->end&&(*s=='+'||*s=='-'))num[n++]=*s++;
+        unsigned digits=0;
+        while(s<m->end&&isdigit((unsigned char)*s)){if(n==47)goto done;num[n++]=*s++;digits++;}
+        if(s<m->end&&*s=='.'){if(n==47)goto done;num[n++]=*s++;while(s<m->end&&isdigit((unsigned char)*s)){if(n==47)goto done;num[n++]=*s++;digits++;}}
+        if(!digits)goto done;
+        num[n]=0;m->p=s;calc_t v={strtod(num,NULL),0};
+        if(math_name(m,"px"))v.unit=1;
+        else if(math_name(m,"rem")){v.unit=1;v.n*=16;}
+        else if(math_name(m,"vw")){v.unit=1;v.n*=m->width/100.0;}
+        else if(math_name(m,"pt")){v.unit=1;v.n*=96.0/72.0;}
+        else if(math_name(m,"%"))v.unit=2;
+        if(!finite_value(v))goto done;
+        *out=v;ok=1;
+    }
+done:m->depth--;return ok;
+}
+static int math_term(math_t *m,calc_t *out){
+    if(!math_atom(m,out))return 0;
+    for(;;){
+        math_ws(m);if(m->p==m->end||(*m->p!='*'&&*m->p!='/'))return 1;
+        char op=*m->p++;calc_t v;if(!math_atom(m,&v))return 0;
+        if(op=='*'){if(out->unit&&v.unit)return 0;out->n*=v.n;if(v.unit)out->unit=v.unit;}
+        else{if(v.unit||v.n==0)return 0;out->n/=v.n;}
+        if(!finite_value(*out))return 0;
+    }
+}
+static int math_expr(math_t *m,calc_t *out){
+    if(!math_term(m,out))return 0;
+    for(;;){
+        math_ws(m);if(m->p==m->end||(*m->p!='+'&&*m->p!='-'))return 1;
+        char op=*m->p++;calc_t v;if(!math_term(m,&v)||out->unit!=v.unit)return 0;
+        out->n+=op=='+'?v.n:-v.n;if(!finite_value(*out))return 0;
+    }
+}
+static int math_prefix(const char *s,size_t n){
+    return (n>=5&&!strncasecmp(s,"calc(",5))||(n>=4&&(!strncasecmp(s,"min(",4)||!strncasecmp(s,"max(",4)))||(n>=6&&!strncasecmp(s,"clamp(",6));
+}
+static void math_expand(buf_t *b,const char *s,size_t n,int width){
+    for(size_t i=0;i<n&&!b->fail;){
+        size_t a=i;
+        if(s[i]=='"'||s[i]=='\''){i=quoted(s,i,n);add(b,s+a,i-a);continue;}
+        if(i+1<n&&s[i]=='/'&&s[i+1]=='*'){i=comment(s,i,n);add(b,s+a,i-a);continue;}
+        if(n-i>=4&&!strncasecmp(s+i,"url(",4)){
+            size_t e=closing(s,i+4,n,'(',')');i=e<n?e+1:n;add(b,s+a,i-a);continue;
+        }
+        if((!i||!namechar((unsigned char)s[i-1]))&&math_prefix(s+i,n-i)){
+            size_t begin=i;while(begin<n&&s[begin]!='(')begin++;
+            size_t e=closing(s,begin+1,n,'(',')');
+            if(e<n){
+                math_t m={.p=s+i,.end=s+e+1,.width=width,.budget=128};calc_t v;
+                if(math_atom(&m,&v)&&m.p==m.end&&finite_value(v)){
+                    char result[64];int len=snprintf(result,sizeof(result),"%.5f%s",v.n,v.unit==1?"px":v.unit==2?"%":"");
+                    if(len>0&&(size_t)len<sizeof(result)){add(b,result,(size_t)len);i=e+1;continue;}
+                }
+                add(b,s+i,e+1-i);i=e+1;continue;
+            }
+        }
+        add(b,s+i++,1);
+    }
+}
 static void expand(web_cascade_t *c,buf_t *b,const char *s,size_t n,unsigned depth) {
     if(depth>8){b->fail=1;return;}
     for(size_t i=0;i<n && !b->fail;){
@@ -192,11 +290,25 @@ char *web_css_prepare(web_cascade_t *c,const char *s,size_t n,size_t *length) {
     collect(c,flat,f.n);
     int has_var=0;
     for(size_t i=0;i+4<=f.n;i++)if(!memcmp(flat+i,"var(",4)){has_var=1;break;}
-    if(!has_var){flat[f.n]=0;*length=f.n;return flat;}
+    if(!has_var){flat[f.n]=0;}
+    else {
     char *out=malloc(WEB_CSS_BYTES_MAX+1);
     if(!out){free(flat);return NULL;}
     buf_t b={out,0,WEB_CSS_BYTES_MAX,0};expand(c,&b,flat,f.n,0);
     free(flat);
     if(f.fail||b.fail){free(out);return NULL;}
-    out[b.n]=0;*length=b.n;return out;
+    out[b.n]=0;flat=out;f.n=b.n;
+    }
+    int has_math=0;for(size_t i=0;i<f.n;i++)if(math_prefix(flat+i,f.n-i)){has_math=1;break;}
+    if(!has_math){*length=f.n;return flat;}
+    char *result=malloc(WEB_CSS_BYTES_MAX+1);if(!result){free(flat);return NULL;}
+    buf_t m={result,0,WEB_CSS_BYTES_MAX,0};math_expand(&m,flat,f.n,c->viewport);free(flat);
+    if(m.fail){free(result);return NULL;}result[m.n]=0;*length=m.n;return result;
+}
+
+char *web_css_math_value(const char *value,int width){
+    if(!value||strlen(value)>512)return NULL;
+    char *out=malloc(2049);if(!out)return NULL;
+    buf_t b={out,0,2048,0};math_expand(&b,value,strlen(value),width);
+    if(b.fail){free(out);return NULL;}out[b.n]=0;return out;
 }

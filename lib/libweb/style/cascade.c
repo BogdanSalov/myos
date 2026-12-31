@@ -713,13 +713,15 @@ static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_
 }
 /* Use the actual declaration parser and cascade evaluator, not just the
  * list of properties understood by Lexbor. A declaration must take effect. */
+extern char *web_css_math_value(const char *,int);
 int web_css_supports(const char *name,const char *value) {
     if(!name || !value || !*name || !*value || strlen(name)>63 || strlen(value)>512 ||
        strpbrk(value,";{}!") || strpbrk(name,":;{}!"))return 0;
     for(const char *n=name;*n;n++)
         if(!((*n>='a'&&*n<='z')||(*n>='A'&&*n<='Z')||*n=='-'))return 0;
-    char text[580];
-    int len=snprintf(text,sizeof(text),"%s:%s",name,value);
+    char text[580];char *math=web_css_math_value(value,1024);
+    if(!math)return 0;
+    int len=snprintf(text,sizeof(text),"%s:%s",name,math);free(math);
     if(len<0 || (size_t)len>=sizeof(text))return 0;
     lxb_css_parser_t *p=lxb_css_parser_create();
     lxb_css_memory_t *memory=lxb_css_memory_create();
@@ -947,7 +949,8 @@ void web_cascade_apply(web_cascade_t *c,lxb_dom_node_t *node,web_style_t *style)
      * preprocessing and large scratch allocations in that common case. */
     int has_var=0;
     for(size_t i=0;i+4<=len;i++)if(!memcmp(raw+i,"var(",4)){has_var=1;break;}
-    if(!has_var)apply(&m,lxb_css_declaration_list_parse(p,raw,len),0,1);
+    int has_math=0;for(size_t i=0;i<len;i++){size_t left=len-i;if((left>=5&&!strncasecmp((const char *)raw+i,"calc(",5))||(left>=4&&(!strncasecmp((const char *)raw+i,"min(",4)||!strncasecmp((const char *)raw+i,"max(",4)))||(left>=6&&!strncasecmp((const char *)raw+i,"clamp(",6))){has_math=1;break;}}
+    if(!has_var&&!has_math)apply(&m,lxb_css_declaration_list_parse(p,raw,len),0,1);
     else {
         size_t prepared_len=0;
         char *prepared=web_css_prepare(c,(const char *)raw,len,&prepared_len);

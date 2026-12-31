@@ -502,6 +502,15 @@ static int image_and_text_properties(void){
     int a=-1,b=-1;for(size_t j=0;j<l.count;j++){if(l.lines[j].block==text_block(&p,"Left"))a=l.lines[j].x;if(l.lines[j].block==text_block(&p,"Right"))b=l.lines[j].x;}
     CHECK(a>b&&b>=0);web_layout_free(&l);web_page_free(&p);return 0;
 }
+static int css_arithmetic(void){
+    char html[]="<style>#a{width:calc(20px + 10px * 2);height:clamp(10px,50px,30px)} #b{width:min(120px,90px);height:max(10px,20px)}</style>"
+        "<div id=a>A</div><div id=b>B</div><div style='width:calc(2rem + 8px)'>C</div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};CHECK(!web_parse(&r,&p));
+    int a=0,b=0,c=0;for(size_t i=0;i<p.count;i++)if(p.blocks[i].box_kind==1){
+        web_box_style_t *v=&p.blocks[i].box;if(v->width==40&&v->height==30)a=1;if(v->width==90&&v->height==20)b=1;if(v->width==40&&!v->height)c=1;
+    }
+    CHECK(a&&b&&c);web_page_free(&p);return 0;
+}
 static int multiline_layout(void){
     char html[]="<div style='display:flex;flex-wrap:wrap;width:100px;gap:4px'><div style='width:60px'>Alpha</div><div style='width:60px'>Beta</div></div>"
         "<div style='display:grid;grid-template-columns:40px 1fr;grid-template-rows:30px 40px'><div style='grid-column:2;grid-row:2'>Gamma</div></div>";
@@ -721,6 +730,7 @@ int main(void) {
     CHECK(!complex_selectors());
     CHECK(!modern_properties());
     CHECK(!multiline_layout());
+    CHECK(!css_arithmetic());
     CHECK(!image_and_text_properties());
     web_shutdown();
     puts("webtest: OK");
