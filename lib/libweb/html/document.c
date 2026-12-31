@@ -9,6 +9,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include <limits.h>
+#include <lexbor/dom/interfaces/document.h>
 
 typedef struct {
     web_page_t *page;
@@ -679,14 +681,17 @@ static void render_html(parser_t *p,lxb_html_document_t *doc,web_style_t normal)
     lxb_html_body_element_t *body=lxb_html_document_body_element(doc);
     if(body) {
         lxb_dom_node_t *node=lxb_dom_interface_node(body);
-        if(node->parent && node->parent->type==LXB_DOM_NODE_TYPE_ELEMENT)
+        if(node->parent && node->parent->type==LXB_DOM_NODE_TYPE_ELEMENT){
+            normal.event_node=node->parent;
             web_cascade_apply(&p->cascade,node->parent,&normal);
+        }
         if(normal.background!=WEB_TRANSPARENT)p->page->background=normal.background;
         if(normal.display!=WEB_DISPLAY_NONE){
             if(normal.display==WEB_DISPLAY_DEFAULT)normal.display=WEB_DISPLAY_BLOCK;
             size_t html_box=root_open(p,&normal);web_style_t body_style=normal;
             body_style.parent_display=normal.display;body_style.display=WEB_DISPLAY_DEFAULT;body_style.box=(web_box_style_t){0};
             body_style.bg_url[0]=0;body_style.animation_name[0]=0;body_style.background=WEB_TRANSPARENT;body_style.background_alpha_set=0;
+            body_style.event_node=node;
             web_cascade_apply(&p->cascade,node,&body_style);
             if(body_style.background!=WEB_TRANSPARENT&&(!body_style.background_alpha_set||body_style.background_alpha==255))p->page->background=body_style.background;
             if(body_style.display!=WEB_DISPLAY_NONE){
@@ -779,7 +784,7 @@ int web_document_geometry(web_script_t *s,lxb_dom_node_t *node,double rect[4],do
     if(!s||!s->document||!node||!geometry_contains(lxb_dom_interface_node(s->dom),node))return 0;
     if(web_script_budget_expired(s)||++s->geometry_queries>256)return -1;
     const web_page_t *page=s->geometry_page;const web_layout_t *layout=s->geometry_layout;
-    int scroll=s->geometry_scroll,zoom=s->geometry_zoom>0?s->geometry_zoom:1;
+    int scroll=s->document->page_scroll,zoom=s->document->page_zoom>0?s->document->page_zoom:1;
     /* The GUI supplies a stable painted snapshot. Never trigger a
      * complete synchronous CSS cascade from a geometry query in a GUI turn. */
     if(!page||!layout){
@@ -807,6 +812,91 @@ int web_document_geometry(web_script_t *s,lxb_dom_node_t *node,double rect[4],do
         }
     }
     *present=seen?(clip_seen?2:1):0;return 0;
+}
+static const web_box_rect_t *node_box(const web_layout_t *l,const lxb_dom_node_t *n){
+    for(size_t i=0;i<l->box_count;i++)if(l->boxes[i].node==n)return &l->boxes[i];
+    return NULL;
+}
+static int nonnegative(int v){return v>0?v:0;}
+static int viewport_element(const web_document_t *d,const lxb_dom_node_t *n){
+    return n && (d->dom->dom_document.compat_mode==LXB_DOM_DOCUMENT_CMODE_QUIRKS?
+        n==lxb_dom_interface_node(lxb_html_document_body_element(d->dom)):
+        n==lxb_dom_interface_node(d->dom->dom_document.element));
+}
+/* Untransformed layout sizes, distinct from the transformed client rect.
+ * All results are CSS pixels. Inline elements use their fragment union. */
+int web_document_box_metrics(web_script_t *s,lxb_dom_node_t *n,double v[12],lxb_dom_node_t **parent){
+    memset(v,0,12*sizeof(*v));*parent=NULL;
+    if(!s||!s->document||!n||!geometry_contains(lxb_dom_interface_node(s->dom),n))return 0;
+    if(web_script_budget_expired(s)||++s->geometry_queries>256)return -1;
+    web_document_t *d=s->document;
+    const web_layout_t *l=s->geometry_layout;const web_page_t *p=s->geometry_page;
+    int zoom=d->page_zoom>0?d->page_zoom:1;
+    if(!l||!p){if(geometry_fallback(s))return -1;l=&s->geometry_fallback_layout;p=&s->geometry_fallback_page;zoom=1;}
+    const web_box_rect_t *b=node_box(l,n);
+    double rect[4]={0};int seen=0;
+    if(b){rect[0]=b->x;rect[1]=b->y;rect[2]=b->w;rect[3]=b->h;seen=1;}
+    else for(size_t i=0;i<l->count;i++){
+        if((i&63u)==0&&web_script_budget_expired(s))return -1;
+        const web_line_t *f=&l->lines[i];
+        if(f->block>=p->count||!geometry_contains(n,p->blocks[f->block].event_node))continue;
+        double r[4]={f->x,f->y,f->w,f->h};geometry_union(rect,&seen,r);
+    }
+    if(!seen&&!viewport_element(d,n))return 0;
+    v[0]=rect[0]/zoom;v[1]=rect[1]/zoom;v[2]=rect[2]/zoom;v[3]=rect[3]/zoom;
+    if(n->local_name!=LXB_TAG_BODY&&n->local_name!=LXB_TAG_HTML&&(!b||b->position!=WEB_POSITION_FIXED)){
+        for(lxb_dom_node_t *a=n->parent;a&&a->type==LXB_DOM_NODE_TYPE_ELEMENT;a=a->parent){
+            const web_box_rect_t *ab=node_box(l,a);
+            if(a->local_name==LXB_TAG_BODY||(ab&&ab->position!=WEB_POSITION_STATIC)){
+                *parent=a;
+                if(ab){v[0]-=(ab->x+ab->border_sides[3]-ab->scroll_x)/(double)zoom;
+                       v[1]-=(ab->y+ab->border_sides[0]-ab->scroll_y)/(double)zoom;}
+                break;
+            }
+        }
+    }
+    if(b){
+        v[4]=b->border_sides[3]/(double)zoom;v[5]=b->border_sides[0]/(double)zoom;
+        v[6]=nonnegative(b->w-b->border_sides[1]-b->border_sides[3])/(double)zoom;
+        v[7]=nonnegative(b->h-b->border_sides[0]-b->border_sides[2])/(double)zoom;
+        v[8]=b->scroll_x/(double)zoom;v[9]=b->scroll_y/(double)zoom;
+        v[10]=v[6]+b->scroll_max_x/(double)zoom;v[11]=v[7]+b->scroll_max_y/(double)zoom;
+    }else if(seen){
+        /* Replaced controls and images have a client box even without a wrapper. */
+        for(size_t i=0;i<p->count;i++)if(p->blocks[i].event_node==n&&(p->blocks[i].control||p->blocks[i].pixels.rgba||p->blocks[i].src)){
+            v[6]=v[2];v[7]=v[3];break;
+        }
+        v[10]=v[6];v[11]=v[7];
+    }
+    if(viewport_element(d,n)){
+        v[6]=d->viewport;v[7]=d->viewport_height;v[8]=0;v[9]=d->page_scroll/(double)d->page_zoom;
+        v[10]=v[6];v[11]=l->height/(double)zoom;
+        if(v[11]<v[7])v[11]=v[7];
+    }
+    return 0;
+}
+int web_page_apply_scroll(web_page_t *p,web_layout_t *l,int *page_scroll,int zoom,int height){
+    if(!p||!p->document||!l||!page_scroll)return 0;
+    web_document_t *d=p->document;int changed=0;
+    if(zoom<1)zoom=1;
+    for(unsigned i=0;i<d->scroll_request_count;i++){
+        lxb_dom_node_t *n=d->scroll_requests[i].node;
+        int axis=d->scroll_requests[i].axis;
+        int64_t want=(int64_t)d->scroll_requests[i].value*zoom;
+        int target=want>INT_MAX?INT_MAX:(int)want;
+        if(!n||viewport_element(d,n)){
+            if(!axis)continue; /* reader currently scrolls the top-level page vertically */
+            int max=nonnegative(l->height-height);
+            int next=target<max?target:max;
+            if(next!=*page_scroll){*page_scroll=next;changed=1;}
+        }else for(size_t j=0;j<l->box_count;j++){
+            web_box_rect_t *b=&l->boxes[j];if(b->node!=n)continue;
+            changed|=web_layout_scroll_box(l,j,target-(axis?b->scroll_y:b->scroll_x),!axis);
+            break;
+        }
+    }
+    d->scroll_request_count=0;d->page_scroll=*page_scroll;d->page_zoom=zoom;
+    return changed;
 }
 static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,web_session_t *session,const int *cancel,int scripted,int viewport,int defer_images,web_page_t *out,const web_window_metrics_t *window) {
     if(!out) return -1;
