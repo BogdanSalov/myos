@@ -42,6 +42,9 @@ typedef struct {
     lxb_dom_node_t *hover,*active,*focus;
     int keyboard_focus,state_rules;
     unsigned sheet_count,rule_count,checks,inline_count;
+    unsigned scans,scan_limit;
+    int (*stop)(void *);void *stop_ctx;
+    int stopped;
     int viewport,viewport_height,root_font_px;
     const web_csp_t *csp;
     const char *base;
