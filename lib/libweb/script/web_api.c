@@ -54,6 +54,7 @@ static JSValue request(JSContext *ctx,JSValueConst self,int argc,JSValueConst *a
 void web_api_network_poll(web_script_t *s) {
     JSContext *ctx=s->ctx;
     for(unsigned i=0;i<WEB_JS_REQUESTS;i++){
+        if(web_script_budget_expired(s))break;
         web_js_request_t *r=&s->network[i];
         if(!r->active || !__atomic_load_n(&r->done,__ATOMIC_ACQUIRE))continue;
         pthread_join(r->thread,NULL);
@@ -584,8 +585,9 @@ static const char bootstrap[] =
 " takeRecords(){const s=ios(this),records=s.records;s.records=[];if(!s.targets.size)intersectionActive.delete(this);return records;}\n"
 "}\n"
 "Object.assign(globalThis,{IntersectionObserver,IntersectionObserverEntry});\n"
+"let nextIntersectionCheck=0;\n"
 "function intersectionPump(){\n"
-" if(!intersectionActive.size)return;\n"
+" if(!intersectionActive.size||now()<nextIntersectionCheck)return;nextIntersectionCheck=now()+100;\n"
 " const viewportGeometry=geometry(null),view=new DOMRectReadOnly(0,0,viewportGeometry[9],viewportGeometry[10]);\n"
 " const cache=new Map();const get=el=>{if(!cache.has(el))cache.set(el,geometry(el));return cache.get(el);};const time=now()-epoch;\n"
 " const notify=[];\n"
