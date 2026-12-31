@@ -20,7 +20,9 @@ void browser_view_scroll(browser_view_t *v,int64_t delta) {
     int64_t next=(int64_t)v->tab->offset+delta;
     int offset=next<0?0:next>max?max:(int)next;
     if(offset!=v->tab->offset) {
-        v->tab->offset=offset; gui_widget_invalidate(&v->widget);
+        v->tab->offset=offset;
+        web_page_window_metrics(&v->tab->page,NULL,offset,v->tab->zoom);
+        gui_widget_invalidate(&v->widget);
         browser_forms_position(v);
     }
 }
