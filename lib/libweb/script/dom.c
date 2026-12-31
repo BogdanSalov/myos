@@ -563,11 +563,11 @@ static JSValue computed_style(JSContext *ctx,JSValueConst self,int argc,JSValueC
     if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT)return JS_ThrowTypeError(ctx,"element required");
     if(web_script_budget_expired(s)||++s->computed_queries>128)return JS_ThrowRangeError(ctx,"computed style budget");
     web_style_t style;
-    if(web_document_computed(s->dom,n,s->base,s->session,s->viewport,s->csp,&style))
+    if(web_document_computed_script(s,n,&style))
         return JS_ThrowInternalError(ctx,"style resolution failed");
     JSValue o=JS_NewObject(ctx);
     if(JS_IsException(o))return o;
-    static const char *const displays[]={"inline","inline","block","none","flex","grid","contents","inline-block"};
+    static const char *const displays[]={"inline","inline","block","none","flex","grid","contents","inline-block","inline-flex","inline-grid"};
     static const char *const aligns[]={"left","center","right"};
     static const char *const positions[]={"static","relative","absolute","fixed","sticky"};
     static const char *const margins[]={"margin-top","margin-right","margin-bottom","margin-left"};
