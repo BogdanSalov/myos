@@ -242,7 +242,7 @@ static mx_status_t make_subject(const device_t *d, mx_handle_t *out) {
     snprintf(system_dir, sizeof(system_dir), "%s/system", base);
     mx_subject_rule_t rules[] = {
         { system_dir, MX_PATH_READ, 0 },
-        { "/config/firmware", MX_PATH_READ, 0 },
+        { "/system/firmware", MX_PATH_READ, 0 },
     };
     mx_subject_args_t a = {
         .options = MX_SUBJECT_SET_IDENTITY, .badge = BADGE_NOBODY, .rules = rules, .num_rules = 2,

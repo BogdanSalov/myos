@@ -7,14 +7,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, BASIS, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, GRADIENT, SHADOW, OPACITY, WHITE_SPACE, DECORATION, MIN_HEIGHT, MIN_WIDTH, MAX_HEIGHT, ROW_GAP, COLUMN_GAP, ORDER, SELF_ALIGN, LINE_HEIGHT, VISIBILITY, POINTER_EVENTS, TEXT_TRANSFORM, LIST_STYLE, ASPECT_RATIO, OBJECT_FIT, OBJECT_POSITION, TEXT_INDENT, DECOR_COLOR, DECOR_THICKNESS, PROPERTIES };
+enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, BASIS, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, GRADIENT, SHADOW, OPACITY, WHITE_SPACE, DECORATION, MIN_HEIGHT, MIN_WIDTH, MAX_HEIGHT, ROW_GAP, COLUMN_GAP, ORDER, SELF_ALIGN, LINE_HEIGHT, VISIBILITY, POINTER_EVENTS, TEXT_TRANSFORM, LIST_STYLE, ASPECT_RATIO, BG_SIZE, BG_POSITION, BG_REPEAT, OVERFLOW_X, OVERFLOW_Y, TEXT_OVERFLOW, TRANSLATE, WRAP, GRID_ROWS, GRID_COL, GRID_ROW, OBJECT_FIT, OBJECT_POSITION, TEXT_INDENT, DECOR_COLOR, DECOR_THICKNESS, FONT_FAMILY, FONT_WEIGHT, FONT_STYLE, CORNER_TL, CORNER_TR, CORNER_BR, CORNER_BL, BORDER_T, BORDER_R, BORDER_B, BORDER_L, BORDER_CT, BORDER_CR, BORDER_CB, BORDER_CL, Z_INDEX, ANIM_NAME, ANIM_DURATION, ANIM_DELAY, ANIM_REPEAT, ANIM_FILL, ANIM_EASE, TRANSITION, TRANSFORM_ORIGIN, PROPERTIES };
 typedef struct {
     web_style_t *style;
-    int inherited_scale,viewport;
+    int inherited_scale,viewport,inherited_font_px;
     uint32_t inherited_background;
     int opacity;
     char *generated;
+    const char *source_url;
     uint64_t rank[PROPERTIES];
+    web_cascade_t *cascade;web_css_var_t *inherited_scope;int collect_vars,resolving;
     const lxb_css_rule_declaration_list_t *declarations;
 } match_t;
 
@@ -182,9 +184,221 @@ static int token_length(match_t *m,const char **p,int *n,int *pct,int *automatic
     if(*automatic){*n=*pct=0;return 1;}
     return simple_length(m,s,n,pct);
 }
+static int grid_tracks(match_t *m,const char *p,int tracks[12]){
+    int n=0;
+    while(*p){
+        while(*p==' '||*p=='\t')p++;
+        if(!*p)break;
+        if(n==12)return 0;
+        char token[48];size_t len=0;
+        while(*p&&*p!=' '&&*p!='\t'){if(len==47)return 0;token[len++]=*p++;}
+        token[len]=0;
+        char *end;double v=strtod(token,&end);int pct=0,k=0;
+        if(!strcmp(token,"auto"))tracks[n++]=0;
+        else if(end!=token&&!strcmp(end,"fr")&&v>0&&v<=100)tracks[n++]=-(int)(v*100+0.5);
+        else if(simple_length(m,token,&k,&pct)&&!pct)tracks[n++]=k;
+        else return 0;
+    }
+    return n;
+}
+static int grid_place(const char *s,int *start,int *span){
+    int a=0,b=0,used=0;*start=0;*span=1;
+    if(!strcmp(s,"auto"))return 1;
+    if(sscanf(s,"span %2d %n",&b,&used)==1&&used&&!s[used]&&b>=1&&b<=12){*span=b;return 1;}
+    used=0;
+    if(sscanf(s,"%2d / span %2d %n",&a,&b,&used)==2&&used&&!s[used]&&a>=1&&a<=64&&b>=1&&b<=12){*start=a;*span=b;return 1;}
+    used=0;
+    if(sscanf(s,"%2d / %2d %n",&a,&b,&used)==2&&used&&!s[used]&&a>=1&&b>a&&b-a<=12&&b<=65){*start=a;*span=b-a;return 1;}
+    used=0;
+    if(sscanf(s,"%2d %n",&a,&used)==1&&used&&!s[used]&&a>=1&&a<=64){*start=a;return 1;}
+    return 0;
+}
+static int signed_length(match_t *m,const char *s,int *n,int *pct){
+    int sign=1;if(*s=='-'){sign=-1;s++;}
+    if(!simple_length(m,s,n,pct))return 0;
+    *n*=sign;return 1;
+}
+static int time_value(const char *s,int *ms){
+    char *end;double n=strtod(s,&end);if(end==s||!(n>=0&&n<=60000))return 0;
+    if(!strcmp(end,"s"))n*=1000;else if(strcmp(end,"ms")&&(*end||n!=0))return 0;
+    if(n>60000)return 0;*ms=(int)n;return 1;
+}
+static int animation_name(const char *s){
+    if(!*s||strlen(s)>=64)return 0;
+    for(;*s;s++)if(!((*s>='a'&&*s<='z')||(*s>='A'&&*s<='Z')||(*s>='0'&&*s<='9')||*s=='_'||*s=='-'))return 0;
+    return 1;
+}
 static int logical(match_t *m,const char *name,const char *value,uint64_t rank){
     web_box_style_t *b=&m->style->box;int n=0,pct=0,automatic=0;
     const char *p=value;
+    if(!strcmp(name,"animation-name")){
+        if(!animation_name(value))return 0;
+        if(rank_set(m,ANIM_NAME,rank))strcpy(m->style->animation_name,value);return 1;
+    }
+    if(!strcmp(name,"animation-duration")||!strcmp(name,"animation-delay")){
+        int ms;if(!time_value(value,&ms))return 0;
+        if(!strcmp(name,"animation-duration")){if(rank_set(m,ANIM_DURATION,rank))b->animation_ms=ms;}
+        else if(rank_set(m,ANIM_DELAY,rank))b->animation_delay=ms;return 1;
+    }
+    if(!strcmp(name,"animation-iteration-count")){
+        char *end;long repeat=strtol(value,&end,10);if(!strcmp(value,"infinite"))repeat=-1;
+        else if(end==value||*end||repeat<1||repeat>1000)return 0;
+        if(rank_set(m,ANIM_REPEAT,rank))b->animation_repeat=(int)repeat;return 1;
+    }
+    if(!strcmp(name,"animation-fill-mode")){
+        int mode=!strcmp(value,"none")?0:!strcmp(value,"forwards")?1:!strcmp(value,"backwards")?2:!strcmp(value,"both")?3:-1;
+        if(mode<0)return 0;if(rank_set(m,ANIM_FILL,rank))b->animation_fill=mode;return 1;
+    }
+    if(!strcmp(name,"animation-timing-function")){
+        int mode=!strcmp(value,"linear")?0:!strcmp(value,"ease-in")?1:!strcmp(value,"ease-out")?2:!strcmp(value,"ease")||!strcmp(value,"ease-in-out")?3:-1;
+        if(mode<0)return 0;if(rank_set(m,ANIM_EASE,rank))b->animation_ease=mode;return 1;
+    }
+    if(!strcmp(name,"animation")){
+        char copy[256];if(strlen(value)>=sizeof(copy))return 0;strcpy(copy,value);
+        char anim[64]="none",*save=NULL;int duration=0,delay=0,repeat=1,fill=0,ease=3,times=0,names=0;
+        for(char *token=strtok_r(copy," \t",&save);token;token=strtok_r(NULL," \t",&save)){
+            int ms;if(time_value(token,&ms)){if(times==0)duration=ms;else if(times==1)delay=ms;else return 0;times++;continue;}
+            if(!strcmp(token,"infinite")){repeat=-1;continue;}
+            if(!strcmp(token,"linear")){ease=0;continue;}
+            if(!strcmp(token,"ease-in")){ease=1;continue;}
+            if(!strcmp(token,"ease-out")){ease=2;continue;}
+            if(!strcmp(token,"ease")||!strcmp(token,"ease-in-out")){ease=3;continue;}
+            if(!strcmp(token,"forwards")){fill=1;continue;}
+            if(!strcmp(token,"backwards")){fill=2;continue;}
+            if(!strcmp(token,"both")){fill=3;continue;}
+            char *end;long r=strtol(token,&end,10);
+            if(end!=token&&!*end&&r>=1&&r<=1000){repeat=(int)r;continue;}
+            if(!animation_name(token)||names++)return 0;strcpy(anim,token);
+        }
+        if(rank_set(m,ANIM_NAME,rank))strcpy(m->style->animation_name,anim);
+        if(rank_set(m,ANIM_DURATION,rank))b->animation_ms=duration;
+        if(rank_set(m,ANIM_DELAY,rank))b->animation_delay=delay;
+        if(rank_set(m,ANIM_REPEAT,rank))b->animation_repeat=repeat;
+        if(rank_set(m,ANIM_FILL,rank))b->animation_fill=fill;
+        if(rank_set(m,ANIM_EASE,rank))b->animation_ease=ease;
+        return 1;
+    }
+    if(!strcmp(name,"transition")){
+        int ms=0;
+        if(strcmp(value,"none")){
+            char prop[32],duration[32],timing[32];int used=0;
+            int count=sscanf(value,"%31s %31s %31s %n",prop,duration,timing,&used);
+            if(count==2)strcpy(timing,"linear");
+            else if(count!=3||!used||value[used])return 0;
+            if((strcmp(prop,"transform")&&strcmp(prop,"translate")&&strcmp(prop,"all"))||strcmp(timing,"linear")||!time_value(duration,&ms))return 0;
+        }
+        if(rank_set(m,TRANSITION,rank))b->transition_ms=ms;return 1;
+    }
+    if(!strcmp(name,"border-radius")||!strcmp(name,"border-top-left-radius")||!strcmp(name,"border-top-right-radius")||!strcmp(name,"border-bottom-right-radius")||!strcmp(name,"border-bottom-left-radius")){
+        int vals[4]={0},count=0;
+        while(*p){
+            if(count==4||!token_length(m,&p,&n,&pct,&automatic)||pct||automatic||n>128)return 0;
+            vals[count++]=n;while(*p==' '||*p=='\t')p++;
+        }
+        if(!count)return 0;
+        int side=!strcmp(name,"border-top-left-radius")?0:!strcmp(name,"border-top-right-radius")?1:!strcmp(name,"border-bottom-right-radius")?2:!strcmp(name,"border-bottom-left-radius")?3:-1;
+        if(side>=0){
+            if(count!=1)return 0;
+            if(rank_set(m,CORNER_TL+side,rank)){b->corners[side]=vals[0];b->corner_mask|=1u<<side;}
+        }else{
+            if(count==1)vals[1]=vals[2]=vals[3]=vals[0];
+            else if(count==2){vals[2]=vals[0];vals[3]=vals[1];}
+            else if(count==3)vals[3]=vals[1];
+            if(rank_set(m,RADIUS,rank))b->radius=vals[0];
+            for(unsigned i=0;i<4;i++)if(rank_set(m,CORNER_TL+i,rank)){b->corners[i]=vals[i];b->corner_mask|=1u<<i;}
+        }
+        return 1;
+    }
+    if(!strcmp(name,"background-size")){
+        int size=!strcmp(value,"auto")?0:!strcmp(value,"cover")?1:!strcmp(value,"contain")?2:3;
+        int width=0,height=0,px=0,py=0;
+        if(size==3){
+            char a[48],z[48];int used=0,count=sscanf(value,"%47s %47s %n",a,z,&used);
+            if(count==1)strcpy(z,"auto");else if(count!=2||!used||value[used])return 0;
+            if(strcmp(a,"auto")&&(!simple_length(m,a,&width,&px)||px))return 0;
+            if(strcmp(z,"auto")&&(!simple_length(m,z,&height,&py)||py))return 0;
+            if(!width&&!height)size=0;
+        }
+        if(rank_set(m,BG_SIZE,rank)){b->bg_size=size;b->bg_width=width;b->bg_height=height;}return 1;
+    }
+    if(!strcmp(name,"background-repeat")){
+        int repeat=!strcmp(value,"repeat")?0:!strcmp(value,"no-repeat")?1:!strcmp(value,"repeat-x")?2:!strcmp(value,"repeat-y")?3:-1;
+        if(repeat<0)return 0;if(rank_set(m,BG_REPEAT,rank))b->bg_repeat=repeat;return 1;
+    }
+    if(!strcmp(name,"background-position")){
+        char a[32],z[32];int used=0,count=sscanf(value,"%31s %31s %n",a,z,&used);
+        if(count==1){if(!strcmp(a,"top")||!strcmp(a,"bottom")){strcpy(z,a);strcpy(a,"center");}else strcpy(z,"center");}
+        else if(count!=2||!used||value[used])return 0;
+        int x=0,y=0;
+        if(!strcmp(a,"left"))x=0;else if(!strcmp(a,"center"))x=50;else if(!strcmp(a,"right"))x=100;
+        else if(!simple_length(m,a,&x,&pct)||!pct)return 0;
+        if(!strcmp(z,"top"))y=0;else if(!strcmp(z,"center"))y=50;else if(!strcmp(z,"bottom"))y=100;
+        else if(!simple_length(m,z,&y,&pct)||!pct)return 0;
+        if(rank_set(m,BG_POSITION,rank)){b->bg_position_set=1;b->bg_x=x;b->bg_y=y;}return 1;
+    }
+    if(!strcmp(name,"overflow")||!strcmp(name,"overflow-x")||!strcmp(name,"overflow-y")){
+        char a[24],z[24];int used=0;
+        int count=sscanf(value,"%23s %23s %n",a,z,&used);
+        if(count==1)strcpy(z,a);else if(count!=2||!used||value[used]||strcmp(name,"overflow"))return 0;
+        int x=!strcmp(a,"visible")?0:!strcmp(a,"hidden")||!strcmp(a,"clip")?1:!strcmp(a,"auto")?2:!strcmp(a,"scroll")?3:-1;
+        int y=!strcmp(z,"visible")?0:!strcmp(z,"hidden")||!strcmp(z,"clip")?1:!strcmp(z,"auto")?2:!strcmp(z,"scroll")?3:-1;
+        if(x<0||y<0)return 0;
+        if(strcmp(name,"overflow-y")&&rank_set(m,OVERFLOW_X,rank))b->overflow_x=x;
+        if(strcmp(name,"overflow-x")&&rank_set(m,OVERFLOW_Y,rank))b->overflow_y=y;
+        return 1;
+    }
+    if(!strcmp(name,"transform-origin")){
+        char a[32],z[32];int used=0,count=sscanf(value,"%31s %31s %n",a,z,&used);
+        if(count==1)strcpy(z,"center");else if(count!=2||!used||value[used])return 0;
+        int x=0,y=0;
+        if(!strcmp(a,"left"))x=0;else if(!strcmp(a,"center"))x=50;else if(!strcmp(a,"right"))x=100;else if(!simple_length(m,a,&x,&pct)||!pct)return 0;
+        if(!strcmp(z,"top"))y=0;else if(!strcmp(z,"center"))y=50;else if(!strcmp(z,"bottom"))y=100;else if(!simple_length(m,z,&y,&pct)||!pct)return 0;
+        if(rank_set(m,TRANSFORM_ORIGIN,rank)){b->origin_x=x;b->origin_y=y;b->origin_set=1;}return 1;
+    }
+    if(!strcmp(name,"transform")||!strcmp(name,"translate")){
+        int x=0,y=0,xp=0,yp=0,scale=0;
+        if(!strcmp(name,"transform")&&!strncmp(value,"scale(",6)){
+            char *end;double n=strtod(value+6,&end);
+            if(end==value+6||strcmp(end,")")||!(n>=0.25&&n<=4))return 0;
+            scale=(int)(n*1000+0.5);
+            if(rank_set(m,TRANSLATE,rank)){b->transform_scale=scale;b->translate_x=b->translate_y=b->translate_percent=0;}return 1;
+        }
+        if(strcmp(value,"none")){
+            char a[48],z[48];int used=0;
+            if(!strcmp(name,"translate")){
+                int count=sscanf(value,"%47s %47s %n",a,z,&used);
+                if(count==1)strcpy(z,"0");else if(count!=2||!used||value[used])return 0;
+            }else if(sscanf(value,"translate( %47[^, ] , %47[^) ] ) %n",a,z,&used)==2&&used&&!value[used]){}
+            else{
+                used=0;
+                if(sscanf(value,"translateX( %47[^) ] ) %n",a,&used)==1&&used&&!value[used])strcpy(z,"0");
+                else {used=0;if(sscanf(value,"translateY( %47[^) ] ) %n",z,&used)==1&&used&&!value[used])strcpy(a,"0");else return 0;}
+            }
+            if(!signed_length(m,a,&x,&xp)||!signed_length(m,z,&y,&yp))return 0;
+        }
+        if(rank_set(m,TRANSLATE,rank)){b->translate_x=x;b->translate_y=y;b->translate_percent=xp|(yp<<1);b->transform_scale=0;}
+        return 1;
+    }
+    if(!strcmp(name,"grid-template-columns")||!strcmp(name,"grid-template-rows")){
+        int tracks[12]={0},count=grid_tracks(m,value,tracks);
+        if(!count){
+            int repeat=0,used=0;char track[48];
+            if(sscanf(value,"repeat( %2d , %47[^)] ) %n",&repeat,track,&used)==2&&used&&!value[used]&&repeat>=1&&repeat<=12){
+                int one[12]={0};if(grid_tracks(m,track,one)==1){count=repeat;for(int i=0;i<count;i++)tracks[i]=one[0];}
+            }
+        }
+        if(!count)return 0;
+        if(!strcmp(name,"grid-template-columns")){
+            if(rank_set(m,COLUMNS,rank)){b->columns=count;memcpy(b->grid_widths,tracks,sizeof(tracks));}
+        }else if(rank_set(m,GRID_ROWS,rank)){b->grid_rows=count;memcpy(b->grid_heights,tracks,sizeof(tracks));}
+        return 1;
+    }
+    if(!strcmp(name,"grid-column")||!strcmp(name,"grid-row")){
+        int start,span;if(!grid_place(value,&start,&span))return 0;
+        if(!strcmp(name,"grid-column")){if(rank_set(m,GRID_COL,rank)){b->grid_col=start;b->grid_span=span;}}
+        else if(rank_set(m,GRID_ROW,rank)){b->grid_row=start;b->grid_row_span=span;}
+        return 1;
+    }
     if(!strcmp(name,"row-gap")||!strcmp(name,"column-gap")||!strcmp(name,"gap")){
         int second=0,sp=0,sa=0;
         if(!strcmp(p,"normal"))n=second=0;
@@ -291,8 +505,8 @@ static int logical(match_t *m,const char *name,const char *value,uint64_t rank){
 static void extra(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t rank) {
     if(!d->u.custom) return;
     const lexbor_str_t *name=&d->u.custom->name,*value=&d->u.custom->value;
-    if(!name->data || !value->data || value->length>128) return;
-    char s[129]; memcpy(s,value->data,value->length);s[value->length]=0;
+    if(!name->data || !value->data || value->length>1023) return;
+    char s[1024]; memcpy(s,value->data,value->length);s[value->length]=0;
     char *p=s; while(*p==' '||*p=='\t')p++;
     int n=0,used=0;
     char key[64];if(name->length<sizeof(key)){for(size_t i=0;i<name->length;i++){unsigned char ch=name->data[i];key[i]=ch>='A'&&ch<='Z'?ch+32:ch;}key[name->length]=0;if(logical(m,key,p,rank))return;}
@@ -314,9 +528,31 @@ static void extra(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t rank) 
     } else if((name->length==10 && !strncasecmp((const char *)name->data,"background",10)) ||
               (name->length==16 && !strncasecmp((const char *)name->data,"background-image",16))) {
         int direction;uint32_t a,b;
+        if(!strncasecmp(p,"url(",4)){
+            const char *start=p+4;while(*start==' '||*start=='\t')start++;
+            char quote=(*start=='"'||*start=='\'')?*start++:0;
+            const char *end=start;
+            while(*end&&(quote?*end!=quote:*end!=')')){if(*end=='\\')return;end++;}
+            if(!*end)return;
+            const char *tail=quote?end+1:end;
+            while(*tail==' '||*tail=='\t')tail++;
+            if(*tail++!=')')return;
+            while(*tail==' '||*tail=='\t')tail++;
+            if(*tail)return;
+            while(end>start&&(end[-1]==' '||end[-1]=='\t'))end--;
+            if(end==start||(size_t)(end-start)>=sizeof(m->style->bg_url))return;
+            char raw[1024];memcpy(raw,start,end-start);raw[end-start]=0;
+            char *url=web_url(m->source_url,raw);
+            if(!url&&m->source_url)return;
+            const char *chosen=url?url:raw;
+            if(strlen(chosen)<sizeof(m->style->bg_url)&&rank_set(m,GRADIENT,rank)){
+                strcpy(m->style->bg_url,chosen);m->style->box.gradient=0;
+            }
+            free(url);return;
+        }
         if(gradient_value(p,&direction,&a,&b) && rank_set(m,GRADIENT,rank)) {
-            m->style->box.gradient=direction;m->style->box.gradient_start=a;m->style->box.gradient_end=b;
-        } else if(!strcasecmp(p,"none") && rank_set(m,GRADIENT,rank))m->style->box.gradient=0;
+            m->style->bg_url[0]=0;m->style->box.gradient=direction;m->style->box.gradient_start=a;m->style->box.gradient_end=b;
+        } else if(!strcasecmp(p,"none") && rank_set(m,GRADIENT,rank)){m->style->box.gradient=0;m->style->bg_url[0]=0;}
         else if(name->length==10) {
             const char *end=paint_color(p,&a);
             if(end && !*end && rank_set(m,BACKGROUND,rank))m->style->background=a;
@@ -426,16 +662,33 @@ static int box_property(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t 
     case LXB_CSS_PROPERTY_PADDING_RIGHT: edge(m,PADDING,b->padding,1,d->u.padding_right,rank);return 1;
     case LXB_CSS_PROPERTY_PADDING_BOTTOM: edge(m,PADDING,b->padding,2,d->u.padding_bottom,rank);return 1;
     case LXB_CSS_PROPERTY_PADDING_LEFT: edge(m,PADDING,b->padding,3,d->u.padding_left,rank);return 1;
-    case LXB_CSS_PROPERTY_BORDER:
-        if(d->u.border && d->u.border->style==LXB_CSS_VALUE_SOLID &&
-           d->u.border->width.type==LXB_CSS_VALUE__LENGTH &&
-           d->u.border->width.length.unit==(lxb_css_unit_t)LXB_CSS_UNIT_PX &&
-           d->u.border->width.length.num>=0 && d->u.border->width.length.num<=64 &&
-           rank_set(m,BORDER,rank)) {
-            b->border=(int)d->u.border->width.length.num;
-            b->border_color=m->style->color; rgb(&d->u.border->color,&b->border_color);
-        } else if(d->u.border && d->u.border->style==LXB_CSS_VALUE_NONE && rank_set(m,BORDER,rank))b->border=0;
+    case LXB_CSS_PROPERTY_BORDER:case LXB_CSS_PROPERTY_BORDER_TOP:case LXB_CSS_PROPERTY_BORDER_RIGHT:
+    case LXB_CSS_PROPERTY_BORDER_BOTTOM:case LXB_CSS_PROPERTY_BORDER_LEFT:{
+        const lxb_css_property_border_t *v=d->u.user;if(!v)return 1;
+        int width=0;
+        if(v->style==LXB_CSS_VALUE_NONE||v->style==LXB_CSS_VALUE_HIDDEN)width=0;
+        else if(v->style==LXB_CSS_VALUE_SOLID){
+            if(v->width.type==LXB_CSS_VALUE__LENGTH&&v->width.length.unit==(lxb_css_unit_t)LXB_CSS_UNIT_PX&&v->width.length.num>=0&&v->width.length.num<=64)width=(int)v->width.length.num;
+            else if(v->width.type==LXB_CSS_VALUE_THIN)width=1;
+            else if(v->width.type==LXB_CSS_VALUE_MEDIUM||v->width.type==LXB_CSS_VALUE__UNDEF)width=3;
+            else if(v->width.type==LXB_CSS_VALUE_THICK)width=5;
+            else return 1;
+        }else return 1;
+        unsigned side=d->type==LXB_CSS_PROPERTY_BORDER_TOP?0:d->type==LXB_CSS_PROPERTY_BORDER_RIGHT?1:d->type==LXB_CSS_PROPERTY_BORDER_BOTTOM?2:3;
+        unsigned mask=d->type==LXB_CSS_PROPERTY_BORDER?15u:1u<<side;
+        uint32_t color=m->style->color;rgb(&v->color,&color);
+        if(mask==15&&rank_set(m,BORDER,rank)){b->border=width;b->border_color=color;}
+        for(unsigned i=0;i<4;i++)if(mask&(1u<<i)){
+            if(rank_set(m,BORDER_T+i,rank)){b->border_sides[i]=width;b->border_mask|=1u<<i;}
+            if(rank_set(m,BORDER_CT+i,rank)){b->border_colors[i]=color;b->border_color_mask|=1u<<i;}
+        }
         return 1;
+    }
+    case LXB_CSS_PROPERTY_BORDER_TOP_COLOR:case LXB_CSS_PROPERTY_BORDER_RIGHT_COLOR:
+    case LXB_CSS_PROPERTY_BORDER_BOTTOM_COLOR:case LXB_CSS_PROPERTY_BORDER_LEFT_COLOR:{
+        unsigned side=d->type==LXB_CSS_PROPERTY_BORDER_TOP_COLOR?0:d->type==LXB_CSS_PROPERTY_BORDER_RIGHT_COLOR?1:d->type==LXB_CSS_PROPERTY_BORDER_BOTTOM_COLOR?2:3;
+        uint32_t color;if(rgb(d->u.user,&color)&&rank_set(m,BORDER_CT+side,rank)){b->border_colors[side]=color;b->border_color_mask|=1u<<side;}return 1;
+    }
     case LXB_CSS_PROPERTY_BOX_SIZING:
         if(d->u.box_sizing && rank_set(m,SIZING,rank))b->border_box=d->u.box_sizing->type==LXB_CSS_BOX_SIZING_BORDER_BOX;
         return 1;
@@ -501,6 +754,30 @@ static int box_property(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t 
         else if(val && val->type==LXB_CSS_VALUE_AUTO && rank_set(m,TOP+side,rank))b->offsets&=~(1u<<side);
         return 1;
     }
+    case LXB_CSS_PROPERTY_OVERFLOW_X:case LXB_CSS_PROPERTY_OVERFLOW_Y:{
+        const lxb_css_property_overflow_x_t *v=d->u.user;if(!v)return 1;
+        int a=v->type==LXB_CSS_VALUE_HIDDEN||v->type==LXB_CSS_VALUE_CLIP?1:v->type==LXB_CSS_VALUE_VISIBLE?0:v->type==LXB_CSS_VALUE_AUTO?2:v->type==LXB_CSS_VALUE_SCROLL?3:-1;
+        if(a<0)return 1;
+        if(d->type==LXB_CSS_PROPERTY_OVERFLOW_X){if(rank_set(m,OVERFLOW_X,rank))b->overflow_x=a;}
+        else if(rank_set(m,OVERFLOW_Y,rank))b->overflow_y=a;
+        return 1;
+    }
+    case LXB_CSS_PROPERTY_Z_INDEX:{
+        const lxb_css_property_z_index_t *v=d->u.user;if(!v)return 1;
+        if(v->type==LXB_CSS_VALUE_AUTO){if(rank_set(m,Z_INDEX,rank))b->z_set=0;}
+        else if(v->type==LXB_CSS_VALUE__INTEGER&&v->integer.num>=-1000000&&v->integer.num<=1000000&&rank_set(m,Z_INDEX,rank)){b->z_set=1;b->z_index=(int)v->integer.num;}
+        return 1;
+    }
+    case LXB_CSS_PROPERTY_TEXT_OVERFLOW:{
+        const lxb_css_property_text_overflow_t *v=d->u.user;
+        if(v&&(v->type==LXB_CSS_VALUE_ELLIPSIS||v->type==LXB_CSS_VALUE_CLIP)&&rank_set(m,TEXT_OVERFLOW,rank))b->text_ellipsis=v->type==LXB_CSS_VALUE_ELLIPSIS;
+        return 1;
+    }
+    case LXB_CSS_PROPERTY_FLEX_WRAP:{
+        const lxb_css_property_flex_wrap_t *v=d->u.user;
+        if(v&&rank_set(m,WRAP,rank))b->wrap=v->type==LXB_CSS_FLEX_WRAP_WRAP?1:v->type==LXB_CSS_FLEX_WRAP_WRAP_REVERSE?2:0;
+        return 1;
+    }
     case LXB_CSS_PROPERTY_FLEX_DIRECTION:
         if(d->u.flex_direction && rank_set(m,DIRECTION,rank)){
             unsigned type=d->u.flex_direction->type;
@@ -514,13 +791,57 @@ static int box_property(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t 
 }
 /* Source order is preserved by traversal. Equal rank is last declaration wins.
  * Inline style beats any selector of the same importance. */
+static void apply(match_t *,const lxb_css_rule_declaration_list_t *,uint32_t,int);
+static int custom_variable(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t rank){
+    if(d->type!=LXB_CSS_PROPERTY__CUSTOM||!d->u.custom)return 0;
+    const lexbor_str_t *name=&d->u.custom->name,*value=&d->u.custom->value;
+    if(name->length<3||memcmp(name->data,"--",2))return 0;
+    if(!m->collect_vars||!m->cascade||name->length>=64||value->length>=512)return 1;
+    web_css_var_t *v=m->style->scope;
+    while(v&&v!=m->inherited_scope){
+        if(strlen(v->name)==name->length&&!memcmp(v->name,name->data,name->length))break;
+        v=v->next;
+    }
+    if(v==m->inherited_scope){
+        if(m->cascade->var_count>=16384)return 1;
+        v=calloc(1,sizeof(*v));if(!v)return 1;
+        v->next=m->style->scope;m->style->scope=v;
+        v->allocated=m->cascade->allocated_vars;m->cascade->allocated_vars=v;m->cascade->var_count++;
+        memcpy(v->name,name->data,name->length);
+    }
+    if(v&&rank>=v->rank){v->rank=rank;memcpy(v->value,value->data,value->length);v->value[value->length]=0;}
+    return 1;
+}
+static int deferred(match_t *m,const lxb_css_rule_declaration_t *d,uint32_t spec,int inl){
+    const char *name=NULL,*value=NULL;size_t nl=0,vl=0;
+    if(m->resolving)return 0;
+    if(d->type==LXB_CSS_PROPERTY__UNDEF&&d->u.user){
+        const lxb_css_property__undef_t *u=d->u.user;const lxb_css_entry_data_t *entry=lxb_css_property_by_id(u->type);
+        if(!entry)return 0;name=(const char *)entry->name;nl=entry->length;value=(const char *)u->value.data;vl=u->value.length;
+    }else if(d->type==LXB_CSS_PROPERTY__CUSTOM&&d->u.custom){
+        name=(const char *)d->u.custom->name.data;nl=d->u.custom->name.length;value=(const char *)d->u.custom->value.data;vl=d->u.custom->value.length;
+    }else return 0;
+    if(!name||!value||nl>63||vl>2048)return 0;
+    int found=0;for(size_t i=0;i+4<=vl;i++)if(!memcmp(value+i,"var(",4)){found=1;break;}
+    if(!found)return 0;
+    char *resolved=web_css_resolve(m->style->scope,value,vl,m->viewport);if(!resolved)return 1;
+    char decl[2200];int n=snprintf(decl,sizeof(decl),"%.*s:%s%s",(int)nl,name,resolved,d->important?" !important":"");free(resolved);
+    if(n<=0||(size_t)n>=sizeof(decl))return 1;
+    lxb_css_parser_t *p=lxb_css_parser_create();lxb_css_memory_t *mem=lxb_css_memory_create();
+    if(p&&mem&&lxb_css_memory_init(mem,128)==LXB_STATUS_OK&&lxb_css_parser_init(p,NULL)==LXB_STATUS_OK){
+        p->memory=mem;const lxb_css_rule_declaration_list_t *list=lxb_css_declaration_list_parse(p,(const lxb_char_t *)decl,(size_t)n);
+        if(list&&list->first&&!list->first->next){m->resolving=1;apply(m,list,spec,inl);m->resolving=0;}
+    }
+    if(p)lxb_css_parser_destroy(p,true);if(mem)lxb_css_memory_destroy(mem,true);return 1;
+}
 static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_t spec,int inl) {
     if(!list) return;
     for(const lxb_css_rule_t *r=list->first;r;r=r->next) {
         if(r->type!=LXB_CSS_RULE_DECLARATION) continue;
         const lxb_css_rule_declaration_t *d=(const lxb_css_rule_declaration_t *)r;
         uint64_t rank=1+((uint64_t)d->important<<33)+((uint64_t)inl<<32)+(spec&0x07ffffffu);
-        if(box_property(m,d,rank)) continue;
+        if(custom_variable(m,d,rank)||m->collect_vars)continue;
+        if(deferred(m,d,spec,inl)||box_property(m,d,rank)) continue;
         unsigned k;
         uint32_t v=0;unsigned alpha=255;
         switch(d->type) {
@@ -618,25 +939,52 @@ static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_
             default: continue;
             }
             break;
+        case LXB_CSS_PROPERTY_FONT_FAMILY:{
+            const lxb_css_property_font_family_t *s=d->u.user;
+            if(!s||!s->first)continue;
+            const lxb_css_property_family_name_t *f=s->first;
+            char name[64]={0};
+            if(f->generic){
+                const char *g=f->u.type==LXB_CSS_VALUE_MONOSPACE?"monospace":f->u.type==LXB_CSS_VALUE_SERIF?"serif":f->u.type==LXB_CSS_VALUE_SANS_SERIF?"sans-serif":NULL;
+                if(!g)continue;strcpy(name,g);
+            }else{
+                if(!f->u.str.length||f->u.str.length>=sizeof(name))continue;
+                memcpy(name,f->u.str.data,f->u.str.length);
+            }
+            if(rank_set(m,FONT_FAMILY,rank))strcpy(m->style->font_family,name);
+            continue;
+        }
+        case LXB_CSS_PROPERTY_FONT_WEIGHT:{
+            const lxb_css_property_font_weight_t *s=d->u.user;if(!s)continue;k=FONT_WEIGHT;
+            if(s->type==LXB_CSS_VALUE_NORMAL)v=400;
+            else if(s->type==LXB_CSS_VALUE_BOLD)v=700;
+            else if(s->type==LXB_CSS_VALUE__NUMBER&&s->number.num>=1&&s->number.num<=1000)v=(unsigned)s->number.num;
+            else continue;break;
+        }
+        case LXB_CSS_PROPERTY_FONT_STYLE:{
+            const lxb_css_property_font_style_t *s=d->u.user;if(!s)continue;k=FONT_STYLE;
+            if(s->type==LXB_CSS_VALUE_NORMAL)v=0;
+            else if(s->type==LXB_CSS_VALUE_ITALIC||s->type==LXB_CSS_VALUE_OBLIQUE)v=1;
+            else continue;break;
+        }
         case LXB_CSS_PROPERTY_FONT_SIZE: {
             k=SCALE;
             const lxb_css_property_font_size_t *s=d->u.font_size;
             if(!s || (s->type!=LXB_CSS_VALUE__LENGTH && s->type!=LXB_CSS_VALUE__PERCENTAGE)) continue;
             double px=0;
-            if(s->length.type==LXB_CSS_VALUE__PERCENTAGE) px=16.0*m->inherited_scale*s->length.u.percentage.num/100.0;
+            if(s->length.type==LXB_CSS_VALUE__PERCENTAGE) px=(m->inherited_font_px?m->inherited_font_px:16)*s->length.u.percentage.num/100.0;
             else if(s->length.type==LXB_CSS_VALUE__LENGTH) {
                 px=s->length.u.length.num;
                 switch((unsigned)s->length.u.length.unit) {
                 case LXB_CSS_UNIT_PX: break;
-                case LXB_CSS_UNIT_EM: px*=16.0*m->inherited_scale; break;
+                case LXB_CSS_UNIT_EM: px*=m->inherited_font_px?m->inherited_font_px:16; break;
                 case LXB_CSS_UNIT_REM: px*=16.0; break;
                 case LXB_CSS_UNIT_PT: px*=96.0/72.0; break;
                 default: continue;
                 }
             } else continue;
             if(!(px>=1 && px<=96)) continue;
-            /* Existing GUI text API measures in 12px scale units. */
-            v=px<18?1:px<30?2:3;
+            v=(uint32_t)(px+0.5);
             break;
         }
         default: continue;
@@ -645,7 +993,9 @@ static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_
         m->rank[k]=rank;
         if(k==COLOR) m->style->color=v;
         else if(k==BACKGROUND) m->style->background=v;
-        else if(k==SCALE) m->style->scale=(int)v;
+        else if(k==SCALE){m->style->font_px=(int)v;m->style->scale=v<18?1:v<30?2:3;}
+        else if(k==FONT_WEIGHT)m->style->font_weight=(int)v;
+        else if(k==FONT_STYLE)m->style->font_italic=(int)v;
         else if(k==ALIGN) m->style->align=(int)v;
         else if(k==WHITE_SPACE)m->style->whitespace=(int)v;
         else if(k==DECORATION)m->style->decoration=(int)v;
@@ -659,13 +1009,15 @@ static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_
 }
 /* Use the actual declaration parser and cascade evaluator, not just the
  * list of properties understood by Lexbor. A declaration must take effect. */
+extern char *web_css_math_value(const char *,int);
 int web_css_supports(const char *name,const char *value) {
     if(!name || !value || !*name || !*value || strlen(name)>63 || strlen(value)>512 ||
        strpbrk(value,";{}!") || strpbrk(name,":;{}!"))return 0;
     for(const char *n=name;*n;n++)
         if(!((*n>='a'&&*n<='z')||(*n>='A'&&*n<='Z')||*n=='-'))return 0;
-    char text[580];
-    int len=snprintf(text,sizeof(text),"%s:%s",name,value);
+    char text[580];char *math=web_css_math_value(value,1024);
+    if(!math)return 0;
+    int len=snprintf(text,sizeof(text),"%s:%s",name,math);free(math);
     if(len<0 || (size_t)len>=sizeof(text))return 0;
     lxb_css_parser_t *p=lxb_css_parser_create();
     lxb_css_memory_t *memory=lxb_css_memory_create();
@@ -774,12 +1126,12 @@ static int pseudo_selector(const lxb_css_selector_list_t *list,int after,lxb_css
 void web_cascade_generated(web_cascade_t *c,lxb_dom_node_t *node,int after,web_style_t *style,char out[256]) {
     out[0]=0;
     if(!c->selectors)return;
-    match_t m={.style=style,.viewport=c->viewport,.inherited_scale=style->scale,.inherited_background=style->background,.opacity=255,.generated=out};
+    match_t m={.style=style,.viewport=c->viewport,.inherited_scale=style->scale,.inherited_font_px=style->font_px?style->font_px:12*style->scale,.inherited_background=style->background,.opacity=255,.generated=out};
     for(unsigned i=0;i<c->pseudo_count && c->pseudo_checks<250000;i++,c->pseudo_checks++){
         lxb_css_selector_t nodes[12];lxb_css_selector_list_t list;
         lxb_css_rule_style_t *rule=c->pseudo_rules[i];
         if(!pseudo_selector(rule->selector,after,&list,nodes))continue;
-        m.declarations=rule->declarations;
+        m.source_url=c->pseudo_urls[i];m.declarations=rule->declarations;
         if(list.first)lxb_selectors_match_node(c->selectors,node,&list,matched,&m);
         else apply(&m,m.declarations,list.specificity,0);
     }
@@ -795,7 +1147,10 @@ int web_cascade_init(web_cascade_t *c) {
 }
 void web_cascade_free(web_cascade_t *c) {
     if(c->selectors) lxb_selectors_destroy(c->selectors,true);
-    for(unsigned i=0;i<c->sheet_count;i++) lxb_css_stylesheet_destroy(c->sheets[i],true);
+    for(unsigned i=0;i<c->sheet_count;i++){lxb_css_stylesheet_destroy(c->sheets[i],true);free(c->sheet_urls[i]);}
+    for(unsigned i=0;i<c->font_face_count;i++)free(c->font_faces[i].url);
+    free(c->sheets);free(c->sheet_urls);free(c->rules);free(c->rule_keys);free(c->rule_urls);
+    while(c->allocated_vars){web_css_var_t *v=c->allocated_vars;c->allocated_vars=v->allocated;free(v);}
     memset(c,0,sizeof(*c));
 }
 /* A required simple selector in the rightmost compound can reject a
@@ -833,9 +1188,24 @@ static int candidate(const lxb_css_selector_t *key,const element_key_t *e) {
     }
     return 0;
 }
+static int grow_array(void **p,unsigned n,size_t size){
+    void *v=realloc(*p,(size_t)n*size);if(!v)return 0;*p=v;return 1;
+}
+static int reserve_sheets(web_cascade_t *c){
+    if(c->sheet_count<c->sheet_capacity)return 1;
+    unsigned n=c->sheet_capacity?c->sheet_capacity*2:16;if(n>WEB_SHEET_MAX)n=WEB_SHEET_MAX;
+    if(n<=c->sheet_count||!grow_array((void **)&c->sheets,n,sizeof(*c->sheets))||!grow_array((void **)&c->sheet_urls,n,sizeof(*c->sheet_urls)))return 0;
+    c->sheet_capacity=n;return 1;
+}
+static int reserve_rules(web_cascade_t *c){
+    if(c->rule_count<c->rule_capacity)return 1;
+    unsigned n=c->rule_capacity?c->rule_capacity*2:256;if(n>WEB_RULE_MAX)n=WEB_RULE_MAX;
+    if(n<=c->rule_count||!grow_array((void **)&c->rules,n,sizeof(*c->rules))||!grow_array((void **)&c->rule_keys,n,sizeof(*c->rule_keys))||!grow_array((void **)&c->rule_urls,n,sizeof(*c->rule_urls)))return 0;
+    c->rule_capacity=n;return 1;
+}
 void web_cascade_add(web_cascade_t *c,const char *text,size_t length) {
     if(!c->selectors || !length || length>WEB_CSS_BYTES_MAX || c->sheet_count==WEB_SHEET_MAX ||
-       c->rule_count==WEB_RULE_MAX) return;
+       c->rule_count==WEB_RULE_MAX || length>8u*1024u*1024u-c->css_bytes || !reserve_sheets(c)) return;
     size_t prepared_len=0;
     char *prepared=web_css_prepare(c,text,length,&prepared_len);
     if(!prepared)return;
@@ -845,19 +1215,24 @@ void web_cascade_add(web_cascade_t *c,const char *text,size_t length) {
     sheet=lxb_css_stylesheet_create(NULL);
     if(!sheet || lxb_css_stylesheet_parse(sheet,p,(const lxb_char_t *)prepared,prepared_len)!=LXB_STATUS_OK) goto done;
     if(!sheet->root || sheet->root->type!=LXB_CSS_RULE_LIST) goto done;
-    c->sheets[c->sheet_count++]=sheet;
+    const char *source=c->source_url?c->source_url:c->base;
+    char *owned=source?strdup(source):NULL;
+    if(source&&!owned)goto done;
+    c->css_bytes+=length;
+    c->sheet_urls[c->sheet_count]=owned;c->sheets[c->sheet_count++]=sheet;
     lxb_css_rule_list_t *list=(lxb_css_rule_list_t *)sheet->root;
     sheet=NULL;
     for(lxb_css_rule_t *r=list->first;r && c->rule_count<WEB_RULE_MAX;r=r->next) {
         if(r->type!=LXB_CSS_RULE_STYLE) continue;
         lxb_css_rule_style_t *rule=(lxb_css_rule_style_t *)r;
         if(web_selector_supported(rule->selector)) {
+            if(!reserve_rules(c))break;
             c->rule_keys[c->rule_count]=rule_key(rule->selector);
-            c->rules[c->rule_count++]=rule;
+            c->rule_urls[c->rule_count]=owned;c->rules[c->rule_count++]=rule;
         }
         else if(c->pseudo_count<256) {
             lxb_css_selector_t nodes[12];lxb_css_selector_list_t copy;
-            if(pseudo_selector(rule->selector,0,&copy,nodes)||pseudo_selector(rule->selector,1,&copy,nodes))c->pseudo_rules[c->pseudo_count++]=rule;
+            if(pseudo_selector(rule->selector,0,&copy,nodes)||pseudo_selector(rule->selector,1,&copy,nodes)){c->pseudo_urls[c->pseudo_count]=owned;c->pseudo_rules[c->pseudo_count++]=rule;}
         }
     }
 done:
@@ -866,45 +1241,48 @@ done:
     free(prepared);
 }
 void web_cascade_apply(web_cascade_t *c,lxb_dom_node_t *node,web_style_t *style) {
-    match_t m={.style=style,.viewport=c->viewport,.inherited_scale=style->scale,.inherited_background=style->background,.opacity=255};
+    match_t m={.style=style,.viewport=c->viewport,.inherited_scale=style->scale,.inherited_font_px=style->font_px?style->font_px:12*style->scale,.inherited_background=style->background,.opacity=255};
     element_key_t e={0};
     lxb_dom_element_t *el=lxb_dom_interface_element(node);
     e.tag=lxb_dom_element_local_name(el,&e.tag_len);
     e.id=lxb_dom_element_get_attribute(el,(const lxb_char_t *)"id",2,&e.id_len);
     e.classes=lxb_dom_element_get_attribute(el,(const lxb_char_t *)"class",5,&e.class_len);
-    if(c->selectors) for(unsigned i=0;i<c->rule_count && c->checks<WEB_CSS_CHECK_MAX;i++) {
-        if(!candidate(c->rule_keys[i],&e))continue;
-        c->checks++;
-        m.declarations=c->rules[i]->declarations;
-        lxb_selectors_match_node(c->selectors,node,c->rules[i]->selector,matched,&m);
+    m.cascade=c;m.inherited_scope=style->scope;
+    size_t len=0;const lxb_char_t *raw=lxb_dom_element_get_attribute(el,(const lxb_char_t *)"style",5,&len);
+    lxb_css_parser_t *p=NULL;lxb_css_memory_t *memory=NULL;
+    const lxb_css_rule_declaration_list_t *inline_list=NULL;char *prepared=NULL;
+    if(raw&&len&&len<=8192&&c->inline_count<16384&&web_csp_allow(c->csp,CSP_STYLE_ATTR,c->base,NULL,NULL,0,(const char *)raw,len)){
+        c->inline_count++;p=lxb_css_parser_create();memory=lxb_css_memory_create();
+        if(p&&memory&&lxb_css_memory_init(memory,128)==LXB_STATUS_OK&&lxb_css_parser_init(p,NULL)==LXB_STATUS_OK){
+            p->memory=memory;size_t n=len;prepared=web_css_prepare(c,(const char *)raw,len,&n);
+            if(prepared)inline_list=lxb_css_declaration_list_parse(p,(const lxb_char_t *)prepared,n);
+        }
     }
-    size_t len=0;
-    const lxb_char_t *raw=lxb_dom_element_get_attribute(lxb_dom_interface_element(node),
-                                    (const lxb_char_t *)"style",5,&len);
-    if(!raw || !len || len>2048 || c->inline_count>=512 ||
-       !web_csp_allow(c->csp,CSP_STYLE_ATTR,c->base,NULL,NULL,0,(const char *)raw,len))goto finish;
-    c->inline_count++;
-    lxb_css_parser_t *p=lxb_css_parser_create();
-    lxb_css_memory_t *memory=lxb_css_memory_create();
-    if(!p || !memory || lxb_css_memory_init(memory,128)!=LXB_STATUS_OK ||
-       lxb_css_parser_init(p,NULL)!=LXB_STATUS_OK) goto done;
-    p->memory=memory;
-    /* Most inline declarations have no custom-property reference. Avoid
-     * preprocessing and large scratch allocations in that common case. */
-    int has_var=0;
-    for(size_t i=0;i+4<=len;i++)if(!memcmp(raw+i,"var(",4)){has_var=1;break;}
-    if(!has_var)apply(&m,lxb_css_declaration_list_parse(p,raw,len),0,1);
-    else {
-        size_t prepared_len=0;
-        char *prepared=web_css_prepare(c,(const char *)raw,len,&prepared_len);
-        if(prepared){apply(&m,lxb_css_declaration_list_parse(p,(const lxb_char_t *)prepared,prepared_len),0,1);free(prepared);}
+    for(int pass=0;pass<2;pass++){
+        m.collect_vars=pass==0;
+        if(c->selectors)for(unsigned i=0;i<c->rule_count&&c->checks<WEB_CSS_CHECK_MAX;i++){
+            if(!candidate(c->rule_keys[i],&e))continue;
+            c->checks++;m.source_url=c->rule_urls[i];m.declarations=c->rules[i]->declarations;
+            lxb_selectors_match_node(c->selectors,node,c->rules[i]->selector,matched,&m);
+        }
+        m.source_url=c->base;apply(&m,inline_list,0,1);
     }
-done:
-    if(p) lxb_css_parser_destroy(p,true);
-    if(memory) lxb_css_memory_destroy(memory,true);
-finish:
+    if(p)lxb_css_parser_destroy(p,true);if(memory)lxb_css_memory_destroy(memory,true);free(prepared);
+    style->font_local[0]=0;style->font_remote=NULL;
+    for(unsigned i=c->font_face_count;i>0;){i--;if(!strcasecmp(c->font_faces[i].family,style->font_family)){strcpy(style->font_local,c->font_faces[i].local);style->font_remote=c->font_faces[i].url;break;}}
+    if(style->box.animation_ms&&style->animation_name[0])for(unsigned i=0;i<c->keyframe_count;i++)if(!strcmp(c->keyframes[i].name,style->animation_name)){
+        style->box.animation_defined=1;memcpy(style->box.animation_from,c->keyframes[i].from,sizeof(style->box.animation_from));memcpy(style->box.animation_to,c->keyframes[i].to,sizeof(style->box.animation_to));break;
+    }
     if(m.opacity<255) {
         style->color=blend(style->color,m.inherited_background,(unsigned)m.opacity);
         if(style->background!=WEB_TRANSPARENT)style->background=blend(style->background,m.inherited_background,(unsigned)m.opacity);
     }
+}
+
+int web_css_keyframe_translation(const char *s,size_t n,int xy[2]){
+    if(!s||!n||n>256)return 0;
+    char value[257];memcpy(value,s,n);value[n]=0;
+    web_style_t style={0};match_t m={.style=&style,.inherited_scale=1,.viewport=1024};
+    if(!logical(&m,"transform",value,1)||style.box.translate_percent||style.box.transform_scale)return 0;
+    xy[0]=style.box.translate_x;xy[1]=style.box.translate_y;return 1;
 }

@@ -557,6 +557,9 @@ static JSValue computed_style(JSContext *ctx,JSValueConst self,int argc,JSValueC
        put_style(ctx,o,"position",positions[style.box.position])<0 ||
        put_style(ctx,o,"white-space",style.whitespace==WEB_SPACE_PRESERVE?"pre-wrap":style.whitespace==WEB_SPACE_PRE_LINE?"pre-line":style.whitespace==WEB_SPACE_PRE?"pre":style.whitespace==WEB_SPACE_NOWRAP?"nowrap":"normal")<0 ||
        put_px(ctx,o,"min-height",style.box.min_height)<0 ||
+       put_style(ctx,o,"overflow-x",style.box.overflow_x==3?"scroll":style.box.overflow_x==2?"auto":style.box.overflow_x?"hidden":"visible")<0 ||
+       put_style(ctx,o,"overflow-y",style.box.overflow_y==3?"scroll":style.box.overflow_y==2?"auto":style.box.overflow_y?"hidden":"visible")<0 ||
+       put_style(ctx,o,"text-overflow",style.box.text_ellipsis?"ellipsis":"clip")<0 ||
        put_style(ctx,o,"visibility",style.hidden?"hidden":"visible")<0 ||
        put_style(ctx,o,"pointer-events",style.pointer_none?"none":"auto")<0 ||
        put_style(ctx,o,"text-transform",style.transform==1?"uppercase":style.transform==2?"lowercase":style.transform==3?"capitalize":"none")<0 ||
@@ -568,8 +571,14 @@ static JSValue computed_style(JSContext *ctx,JSValueConst self,int argc,JSValueC
        put_px(ctx,o,"column-gap",style.box.column_gap_set?style.box.column_gap:style.box.gap)<0 ||
        put_style(ctx,o,"box-sizing",style.box.border_box?"border-box":"content-box")<0 ||
        put_color(ctx,o,"color",style.color)<0 || put_color(ctx,o,"background-color",style.background)<0 ||
-       put_px(ctx,o,"font-size",style.scale*16)<0 || put_px(ctx,o,"border-radius",style.box.radius)<0 ||
+       put_px(ctx,o,"font-size",style.font_px?style.font_px:12*style.scale)<0 ||
+       put_style(ctx,o,"font-family",style.font_family[0]?style.font_family:"sans-serif")<0 ||
+       put_style(ctx,o,"font-style",style.font_italic?"italic":"normal")<0 || put_px(ctx,o,"border-radius",style.box.radius)<0 ||
        put_px(ctx,o,"gap",style.box.gap)<0)goto fail;
+    char number[32];snprintf(number,sizeof(number),"%d",style.box.z_index);
+    if(put_style(ctx,o,"z-index",style.box.z_set?number:"auto")<0)goto fail;
+    snprintf(number,sizeof(number),"%d",style.font_weight?style.font_weight:400);
+    if(put_style(ctx,o,"font-weight",number)<0)goto fail;
     for(unsigned i=0;i<4;i++) {
         if((style.box.auto_margin&(1u<<i)?put_style(ctx,o,margins[i],"auto"):put_px(ctx,o,margins[i],style.box.margin[i]))<0 ||
            put_px(ctx,o,paddings[i],style.box.padding[i])<0)goto fail;

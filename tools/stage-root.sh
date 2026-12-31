@@ -2,10 +2,10 @@
 # Stage the root partition shared by disk images and USB drives: programs,
 # libraries, configuration and assets. Run from the repository root after a build.
 #
-# /system/{core,services,drivers,bin,tests,libs}  the system (apps/build.mk)
+# /system/{core,services,drivers,bin,tests,libs,firmware}  the system (apps/build.mk)
 # /apps/<name>                            a program with windows and its .desktop file
 # /config/<name>                          the files of the program <name>; shared ones:
-#                                         input, ssl, firmware, musl
+#                                         input, ssl, musl
 set -eu
 
 dest=${1:?usage: stage-root.sh destination}
@@ -54,12 +54,12 @@ stage system/services/netd/online.cfg config/netd/online.cfg
 stage lib/libinput/keyboard.cfg config/input/keyboard.cfg
 # Mozilla's CA certificates for TLS (lib/libtls)
 stage lib/libtls/ca-certificates.pem config/ssl/ca-certificates.pem
-mkdir -p "$dest/config/firmware"
-cp -r kernel/drivers/net/firmware/. "$dest/config/firmware/"
+mkdir -p "$dest/system/firmware"
+cp -r kernel/drivers/net/firmware/. "$dest/system/firmware/"
 # Optional AMD microcode, supplied separately from the driver source.
 for fw in kernel/drivers/video/amd/firmware/blobs/amdgpu/*.bin; do
     [ -f "$fw" ] || continue
-    stage "$fw" "config/firmware/amdgpu/${fw##*/}"
+    stage "$fw" "system/firmware/amdgpu/${fw##*/}"
 done
 
 if [ -n "$assets_dir" ] && [ -d "$assets_dir" ]; then

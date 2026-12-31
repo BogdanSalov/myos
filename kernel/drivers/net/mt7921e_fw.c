@@ -15,8 +15,8 @@
 #include <arch/x86_64/clock.h>
 #include <kmsg.h>
 
-#define MT7921E_FW_PATCH_PATH "/config/firmware/mediatek/WIFI_MT7961_patch_mcu_1_2_hdr.bin"
-#define MT7921E_FW_RAM_PATH   "/config/firmware/mediatek/WIFI_RAM_CODE_MT7961_1.bin"
+#define MT7921E_FW_PATCH_PATH "/system/firmware/mediatek/WIFI_MT7961_patch_mcu_1_2_hdr.bin"
+#define MT7921E_FW_RAM_PATH   "/system/firmware/mediatek/WIFI_RAM_CODE_MT7961_1.bin"
 #define MT7921E_FW_MAX_SIZE   (8U * 1024U * 1024U)
 #define MT7921E_FW_MAX_REGIONS 8U
 #define MT7921E_FW_CHUNK_SIZE 4096U

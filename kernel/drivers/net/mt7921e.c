@@ -201,7 +201,7 @@ void mt7921e_firmware_init(void) {
     if(mt7921e_mmio == NULL || mt7921e_pci_device == NULL)
         return;
     if(mt7921e_firmware_load() < 0) {
-        printk(KERN_WARNING "mt7921e: firmware files missing or invalid; expected /config/firmware/mediatek\n");
+        printk(KERN_WARNING "mt7921e: firmware files missing or invalid; expected /system/firmware/mediatek\n");
         mt7921e_bringup_failed("firmware file validation");
         return;
     }

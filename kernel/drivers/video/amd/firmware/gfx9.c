@@ -62,11 +62,11 @@ int amd_gfx_firmware_stage(amd_gpu_t *g) {
        g->hw_unsafe || g->gart.frozen || g->prepare_state!=1 ||
        !g->gart_plan.valid || g->gfx_firmware.count || g->gfx_firmware.attempted)return -1;
     static const struct {const char *path;uint32_t type;} files[]={
-        {"/config/firmware/amdgpu/renoir_ce.bin",3},
-        {"/config/firmware/amdgpu/renoir_pfp.bin",2},
-        {"/config/firmware/amdgpu/renoir_me.bin",1},
-        {"/config/firmware/amdgpu/renoir_mec.bin",4},
-        {"/config/firmware/amdgpu/renoir_rlc.bin",8}
+        {"/system/firmware/amdgpu/renoir_ce.bin",3},
+        {"/system/firmware/amdgpu/renoir_pfp.bin",2},
+        {"/system/firmware/amdgpu/renoir_me.bin",1},
+        {"/system/firmware/amdgpu/renoir_mec.bin",4},
+        {"/system/firmware/amdgpu/renoir_rlc.bin",8}
     };
     enum amd_fw_state state=AMD_FW_VALID;
     for(unsigned j=0;j<sizeof(files)/sizeof(files[0]);j++){

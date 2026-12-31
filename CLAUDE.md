@@ -38,7 +38,7 @@ x86_64 hobby OS in C (Apache-2.0). Boots only through UEFI: its own Rust EFI loa
 | `system/tests`, `test/` | tests inside MyOS; tests started on the build machine |
 | `apps/<name>/<name>` | programs with windows, their `.desktop` beside them |
 
-Programs have the same paths in the sources, in `build/bin` and on the disk. `/config/<program>/` holds the files of that program; shared: `/config/{input,ssl,firmware,musl}`. Default `PATH`: `kernel/include/shared/myos_paths.h`.
+Programs have the same paths in the sources, in `build/bin` and on the disk. `/config/<program>/` holds the files of that program; shared: `/config/{input,ssl,musl}`. Device firmware is in `/system/firmware/<vendor>/`. Default `PATH`: `kernel/include/shared/myos_paths.h`.
 
 ## Recipes
 

@@ -43,7 +43,7 @@ int web_same_origin(const char *a,const char *b);
 int web_fetch_resource(const char *base,const char *url,const int *cancel,web_response_t *out);
 
 typedef struct web_session web_session_t;
-typedef enum { WEB_RESOURCE_STYLE, WEB_RESOURCE_IMAGE, WEB_RESOURCE_SCRIPT } web_resource_kind_t;
+typedef enum { WEB_RESOURCE_STYLE, WEB_RESOURCE_IMAGE, WEB_RESOURCE_SCRIPT, WEB_RESOURCE_FONT } web_resource_kind_t;
 typedef struct { const char *url; web_resource_kind_t kind; } web_resource_request_t;
 /* One session per tab; navigation and uncached resource operations require
  * exclusive ownership. Cached readers may overlap a single prefetch batch
@@ -73,15 +73,27 @@ typedef struct {
     int basis,basis_percent,basis_set;
     int position,offset[4]; unsigned offsets;
     int radius;
+    int corners[4],border_sides[4];unsigned corner_mask,border_mask,border_color_mask;
+    uint32_t border_colors[4];
+    int overflow_x,overflow_y,text_ellipsis;
+    int translate_x,translate_y,translate_percent;
+    int transform_scale,origin_x,origin_y,origin_set;
+    int z_index,z_set;
+    int animation_ms,animation_delay,animation_repeat,animation_fill,animation_ease;
+    int animation_defined,animation_from[2],animation_to[2];
+    int transition_ms;
     int gradient,shadow,shadow_x,shadow_y,shadow_blur;
     uint32_t gradient_start,gradient_end,shadow_color;
     unsigned colspan,rowspan;
     int max_width,max_width_percent,has_max_width;
     int min_height,min_width,min_width_percent,max_height,has_max_height;
     int row_gap,column_gap,row_gap_set,column_gap_set;
-    int order,self_align,reverse;
+    int order,self_align,reverse,wrap;
+    int grid_rows,grid_col,grid_row,grid_span,grid_row_span;
+    int grid_widths[12],grid_heights[12]; /* positive px, negative fr weights; zero auto */
     int aspect_w,aspect_h;
     int object_fit,object_x,object_y,object_position_set;
+    int bg_size,bg_width,bg_height,bg_position_set,bg_x,bg_y,bg_repeat;
     unsigned auto_margin; /* bit 1: right, bit 3: left */
     uint32_t border_color;
 } web_box_style_t;
@@ -100,6 +112,8 @@ typedef struct {
     char *text, *href, *anchor;
     uint32_t color;
     int scale;
+    char font_family[64],font_local[64];int font_weight,font_italic,font_px;
+    unsigned font_resource;
     uint32_t background;
     int align; /* inherited CSS text-align */
     int whitespace,decoration;
@@ -116,6 +130,9 @@ typedef struct {
 } web_block_t;
 
 typedef struct web_document web_document_t;
+#define WEB_FONT_MAX 8u
+#define WEB_FONT_BYTES_MAX (512u*1024u)
+typedef struct {char *url,*data;size_t size;} web_font_resource_t;
 typedef struct {
     char *title;
     gd_rgba_t image;
@@ -124,6 +141,7 @@ typedef struct {
     int truncated;
     uint32_t background;
     unsigned resources_failed,script_errors;
+    web_font_resource_t fonts[WEB_FONT_MAX];unsigned font_count;
     web_document_t *document; /* owned; opaque live HTML document */
 } web_page_t;
 
@@ -178,18 +196,35 @@ web_form_request_t *web_form_prepare(web_page_t *,unsigned id,char *error,size_t
 void web_form_request_free(web_form_request_t *);
 int web_session_submit(web_session_t *,const web_form_request_t *,const int *cancel,web_response_t *);
 
-typedef struct { size_t block, start, length; int x,y,w,h; int position,pin_top,pin_origin; } web_line_t;
+typedef struct { size_t block, start, length; int x,y,w,h; int position,pin_top,pin_origin; size_t clip_parent,stack_parent; int ellipsis,visual_scale; } web_line_t;
 typedef struct { int x,y,w,h,border; uint32_t background,border_color; int radius; int position,pin_top,pin_origin; int hidden;
+    size_t clip_parent,block,stack_parent; int overflow_x,overflow_y,z_index,stack_context;
+    int corners[4],border_sides[4];uint32_t border_colors[4];
+    size_t line_first,line_end,box_end;
+    void *node;
+    int translate[2],transition_ms;
+    int scroll_x,scroll_y,scroll_max_x,scroll_max_y;
+    int anim_ms,anim_delay,anim_repeat,anim_fill,anim_ease,anim_from[2],anim_to[2],anim_current[2];
+    uint64_t anim_start;int anim_started,anim_done;
     int gradient,shadow,shadow_x,shadow_y,shadow_blur;
     uint32_t gradient_start,gradient_end,shadow_color;
 } web_box_rect_t;
-typedef struct { web_line_t *lines; size_t count, capacity; int truncated, height, viewport_width; web_box_rect_t *boxes; size_t box_count,box_capacity; } web_layout_t;
+typedef struct { size_t index; int is_box; } web_paint_item_t;
+typedef int (*web_style_measure_t)(const char *,const web_block_t *,int zoom,void *);
+typedef struct { web_line_t *lines; size_t count, capacity; int truncated, height, viewport_width; web_box_rect_t *boxes; size_t box_count,box_capacity; web_style_measure_t style_measure; web_paint_item_t *paint; size_t paint_count; int animated; } web_layout_t;
 typedef int (*web_measure_t)(const char *text, int scale, void *context);
 int web_layout(const web_page_t *, int width, web_measure_t, void *, web_layout_t *);
 int web_layout_zoom(const web_page_t *,int width,int zoom,web_measure_t,void *,web_layout_t *);
+int web_layout_styled(const web_page_t *,int width,int zoom,web_measure_t,web_style_measure_t,void *,web_layout_t *);
 void web_layout_free(web_layout_t *);
+/* In-place paint geometry animation. No HTML parse or layout is performed. */
+int web_layout_animate(web_layout_t *,uint64_t now_ms);
+int web_layout_scroll_at(web_layout_t *,int x,int y,int page_scroll,int delta,int horizontal);
+void web_layout_transitions(web_layout_t *next,const web_layout_t *previous);
 /* Convert document Y to viewport Y consistently for paint and hit testing. */
 int web_viewport_y(int y,int position,int pin_top,int pin_origin,int scroll);
+/* Intersect viewport coordinates with the chain of overflow clipping boxes. */
+void web_layout_clip(const web_layout_t *,size_t parent,int scroll,int rect[4]);
 /* Resolve a URL fragment to a document Y coordinate; -1 if missing. */
 int web_layout_anchor(const web_page_t *,const web_layout_t *,const char *fragment);
 

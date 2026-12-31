@@ -39,6 +39,7 @@ void web_page_free(web_page_t *p) {
         free(p->blocks[i].text); free(p->blocks[i].href); free(p->blocks[i].src); free(p->blocks[i].anchor);
         gd_rgba_free(&p->blocks[i].pixels);
     }
+    for(unsigned i=0;i<p->font_count;i++){free(p->fonts[i].url);free(p->fonts[i].data);}
     free(p->blocks); free(p->title); gd_rgba_free(&p->image); document_free(p->document); memset(p,0,sizeof(*p));
 }
 static int mime(const char *s,const char *name) {
@@ -84,7 +85,7 @@ static int resource(parser_t *p,const char *url,web_resource_kind_t kind,web_res
     memset(r,0,sizeof(*r));
     if((!p->load && !p->session) || !url || p->requests>=WEB_RESOURCE_MAX ||
        (!p->session && !web_same_origin(p->base,url))) return -1;
-    if(kind!=WEB_RESOURCE_SCRIPT&&!web_csp_allow(p->csp,kind==WEB_RESOURCE_STYLE?CSP_STYLE:CSP_IMAGE,p->base,url,NULL,0,NULL,0)){p->page->resources_failed++;return -1;}
+    if(kind!=WEB_RESOURCE_SCRIPT&&!web_csp_allow(p->csp,kind==WEB_RESOURCE_STYLE?CSP_STYLE:kind==WEB_RESOURCE_FONT?CSP_FONT:CSP_IMAGE,p->base,url,NULL,0,NULL,0)){p->page->resources_failed++;return -1;}
     p->requests++;
     int rc=p->session?(p->cache_only?web_session_cached(p->session,p->base,url,kind,r):web_session_resource(p->session,p->base,url,kind,p->cancel,r)):p->load(p->base,url,p->ctx,r);
     if(rc || !r->body || !r->url ||
@@ -96,7 +97,7 @@ static int resource(parser_t *p,const char *url,web_resource_kind_t kind,web_res
 }
 /* Reserve critical slots independently of images. Discover all resource
  * kinds in one pass, then start a single prioritized parallel batch. */
-#define PREFETCH_STYLES 12
+#define PREFETCH_STYLES 24
 #define PREFETCH_SCRIPTS 32
 #define PREFETCH_IMAGES 48
 typedef struct {
@@ -202,7 +203,7 @@ static void sheets(parser_t *p,lxb_dom_node_t *n,unsigned depth) {
                     char *copy=integrity&&il&&il<=2048&&!memchr(integrity,0,il)?strndup(integrity,il):NULL;
                     int valid=!integrity||(copy&&web_sri_verify(copy,r.body,r.size));
                     free(copy);
-                    if(valid&&mime(r.mime,"text/css")) web_cascade_add(&p->cascade,r.body,r.size);
+                    if(valid&&mime(r.mime,"text/css")){p->cascade.source_url=r.url;web_cascade_add(&p->cascade,r.body,r.size);p->cascade.source_url=NULL;}
                     else p->page->resources_failed++;
                     web_response_free(&r);
                 }
@@ -212,8 +213,24 @@ static void sheets(parser_t *p,lxb_dom_node_t *n,unsigned depth) {
     }
 }
 static int equal(web_style_t a,web_style_t b) {
-    return a.color==b.color && a.background==b.background && a.scale==b.scale && a.align==b.align && a.whitespace==b.whitespace && a.decoration==b.decoration && a.line_height==b.line_height && a.hidden==b.hidden && a.pointer_none==b.pointer_none && a.transform==b.transform && a.list_style==b.list_style && a.text_indent==b.text_indent && a.decoration_thickness==b.decoration_thickness && a.decoration_color==b.decoration_color && a.decoration_color_set==b.decoration_color_set && a.event_node==b.event_node &&
+    return a.color==b.color && a.background==b.background && a.scale==b.scale && a.font_px==b.font_px && a.font_weight==b.font_weight && a.font_italic==b.font_italic && !strcmp(a.font_family,b.font_family) && !strcmp(a.font_local,b.font_local) && a.font_remote==b.font_remote && a.align==b.align && a.whitespace==b.whitespace && a.decoration==b.decoration && a.line_height==b.line_height && a.hidden==b.hidden && a.pointer_none==b.pointer_none && a.transform==b.transform && a.list_style==b.list_style && a.text_indent==b.text_indent && a.decoration_thickness==b.decoration_thickness && a.decoration_color==b.decoration_color && a.decoration_color_set==b.decoration_color_set && a.event_node==b.event_node &&
         ((!a.href && !b.href) || (a.href && b.href && !strcmp(a.href,b.href)));
+}
+static unsigned load_font(parser_t *p,const char *url){
+    if(!url||!p->base||!web_same_origin(p->base,url)||(!p->session&&!p->load))return 0;
+    web_page_t *page=p->page;
+    for(unsigned i=0;i<page->font_count;i++)if(!strcmp(page->fonts[i].url,url))return page->fonts[i].data?i+1:0;
+    if(page->font_count>=WEB_FONT_MAX)return 0;
+    char *copy=strdup(url);if(!copy)return 0;
+    unsigned id=page->font_count++;web_font_resource_t *font=&page->fonts[id];font->url=copy;
+    web_response_t r;if(resource(p,url,WEB_RESOURCE_FONT,&r))return 0;
+    /* Reject non-font bodies before handing bytes to the application font parser. */
+    int valid=r.size>=12&&r.size<=WEB_FONT_BYTES_MAX&&
+        (!memcmp(r.body,"wOFF",4)||!memcmp(r.body,"wOF2",4)||!memcmp(r.body,"OTTO",4)||!memcmp(r.body,"ttcf",4)||
+         ((unsigned char)r.body[0]==0&&(unsigned char)r.body[1]==1&&r.body[2]==0&&r.body[3]==0));
+    if(valid){font->data=r.body;font->size=r.size;r.body=NULL;}
+    else page->resources_failed++;
+    web_response_free(&r);return font->data?id+1:0;
 }
 static web_block_t *append(parser_t *p,const char *text,size_t n,web_style_t style) {
     web_page_t *page=p->page;
@@ -229,9 +246,11 @@ static web_block_t *append(parser_t *p,const char *text,size_t n,web_style_t sty
     }
     web_block_t b={.text=strndup(text,n),.href=style.href?strdup(style.href):NULL,
         .color=style.color,.scale=style.scale,.align=style.align,.background=style.background,.break_before=p->pending_break,.event_node=style.event_node,.whitespace=style.whitespace,.decoration=style.decoration,.line_height=style.line_height,.hidden=style.hidden,.pointer_none=style.pointer_none,.transform=style.transform,.list_style=style.list_style,.text_indent=style.text_indent,.decoration_color=style.decoration_color,.decoration_color_set=style.decoration_color_set,.decoration_thickness=style.decoration_thickness};
+    memcpy(b.font_family,style.font_family,sizeof(b.font_family));memcpy(b.font_local,style.font_local,sizeof(b.font_local));b.font_weight=style.font_weight;b.font_italic=style.font_italic;b.font_px=style.font_px;
     if(!b.text || (style.href && !b.href)) {
         free(b.text); free(b.href); p->failed=1; return NULL;
     }
+    if(n&&style.font_remote&&!style.font_local[0])b.font_resource=load_font(p,style.font_remote);
     page->text_size+=strlen(b.text); p->pending_break=0;
     page->blocks[page->count]=b;
     return &page->blocks[page->count++];
@@ -366,6 +385,17 @@ int web_image_intrinsic(web_script_t *s,lxb_dom_node_t *n,int *w,int *h){
     if(!rc){*w=pixels.width;*h=pixels.height;}
     gd_rgba_free(&pixels);return complete;
 }
+static void background_image(parser_t *p,web_block_t *b,const char *url){
+    if(!url||!*url||!web_csp_allow(p->csp,CSP_IMAGE,p->base,url,NULL,0,NULL,0))return;
+    b->src=web_url(p->base,url);
+    if(!b->src||p->defer_images||(!p->load&&!p->session)||p->pixels>=WEB_IMAGE_PIXELS)return;
+    web_response_t r;
+    if(!resource(p,b->src,WEB_RESOURCE_IMAGE,&r)){
+        if(!r.mime||strncasecmp(r.mime,"image/",6)||decode_image(r.body,r.size,r.mime,WEB_IMAGE_PIXELS-p->pixels,&b->pixels))p->page->resources_failed++;
+        else p->pixels+=(size_t)b->pixels.width*b->pixels.height;
+        web_response_free(&r);
+    }
+}
 static void image(parser_t *p,lxb_dom_node_t *n,web_style_t style) {
     flush(p);
     if(p->space && p->page->count && !p->pending_break) append(p," ",1,style);
@@ -441,6 +471,9 @@ static void generated(parser_t *p,lxb_dom_node_t *n,web_style_t inherited,int af
     if(style.display==WEB_DISPLAY_BLOCK)linebreak(p,1);
 }
 static void html_defaults(uintptr_t tag,web_style_t *s){
+    if(tag==LXB_TAG_B||tag==LXB_TAG_STRONG||tag==LXB_TAG_TH||(tag>=LXB_TAG_H1&&tag<=LXB_TAG_H6))s->font_weight=700;
+    if(tag==LXB_TAG_I||tag==LXB_TAG_EM)s->font_italic=1;
+    if(tag==LXB_TAG_CODE||tag==LXB_TAG_PRE||tag==LXB_TAG_KBD||tag==LXB_TAG_SAMP)strcpy(s->font_family,"monospace");
     if(tag==LXB_TAG_PRE)s->whitespace=WEB_SPACE_PRE;
     if(tag==LXB_TAG_U||tag==LXB_TAG_INS||tag==LXB_TAG_A)s->decoration|=WEB_DECOR_UNDERLINE;
     if(tag==LXB_TAG_S||tag==LXB_TAG_DEL||tag==LXB_TAG_STRIKE)s->decoration|=WEB_DECOR_STRIKE;
@@ -469,11 +502,11 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
         if(tag==LXB_TAG_SCRIPT || tag==LXB_TAG_STYLE || tag==LXB_TAG_TEMPLATE ||
            tag==LXB_TAG_IFRAME || tag==LXB_TAG_OBJECT || tag==LXB_TAG_HEAD) continue;
         if(lxb_dom_element_has_attribute(lxb_dom_interface_element(n),(const lxb_char_t *)"hidden",6)) continue;
-        web_style_t inner=style; inner.display=WEB_DISPLAY_DEFAULT; inner.box=(web_box_style_t){0};
+        web_style_t inner=style; inner.display=WEB_DISPLAY_DEFAULT; inner.box=(web_box_style_t){0};inner.bg_url[0]=0;inner.animation_name[0]=0;
         if(p->page->document && p->page->document->script) inner.event_node=n;
         html_defaults(tag,&inner);
         if(tag==LXB_TAG_NOSCRIPT&&p->page->document&&p->page->document->script)continue;
-        if(tag==LXB_TAG_H1 || tag==LXB_TAG_H2) inner.scale=2;
+        if(tag==LXB_TAG_H1 || tag==LXB_TAG_H2) {inner.scale=2;inner.font_px=24;}
         if(tag==LXB_TAG_TH) inner.align=WEB_ALIGN_CENTER;
         if(tag==LXB_TAG_TD || tag==LXB_TAG_TH) {
             for(unsigned side=0;side<4;side++)inner.box.padding[side]=2;
@@ -518,7 +551,7 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
             free(href);
             continue;
         }
-        int boxed=inner.box.position || inner.box.radius || inner.box.gradient || inner.box.shadow || inner.box.mode || inner.box.width || inner.box.height || inner.box.min_height || inner.box.min_width || inner.box.has_max_height || inner.box.aspect_w || inner.box.order || inner.box.self_align || inner.box.has_max_width || inner.box.auto_margin || inner.box.border ||
+        int boxed=inner.bg_url[0] || inner.box.animation_defined || inner.box.transition_ms || inner.box.z_set || inner.box.position || inner.box.overflow_x || inner.box.overflow_y || inner.box.text_ellipsis || inner.box.translate_x || inner.box.translate_y || inner.box.transform_scale || inner.box.radius || inner.box.corner_mask || inner.box.gradient || inner.box.shadow || inner.box.mode || inner.box.width || inner.box.height || inner.box.min_height || inner.box.min_width || inner.box.has_max_height || inner.box.aspect_w || inner.box.order || inner.box.grid_col || inner.box.grid_row || inner.box.grid_span || inner.box.grid_row_span || inner.box.self_align || inner.box.has_max_width || inner.box.auto_margin || inner.box.border || inner.box.border_mask ||
             inner.box.margin[0] || inner.box.margin[1] || inner.box.margin[2] || inner.box.margin[3] ||
             inner.box.padding[0] || inner.box.padding[1] || inner.box.padding[2] || inner.box.padding[3] ||
             (gap && inner.background!=style.background) || style.box.mode;
@@ -526,7 +559,7 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
         if(boxed && tag!=LXB_TAG_BR && tag!=LXB_TAG_IMG) {
             linebreak(p,gap?gap:1);
             web_block_t *b=append(p,"",0,inner);
-            if(b) { opening=p->page->count-1; b->box_kind=1; b->box=inner.box; }
+            if(b) { opening=p->page->count-1; b->box_kind=1; b->box=inner.box; background_image(p,b,inner.bg_url); }
         } else if(gap) linebreak(p,gap);
         if(tag!=LXB_TAG_IMG)generated(p,n,inner,0);
         if(tag==LXB_TAG_LI)list_marker(p,n,inner);
@@ -574,9 +607,9 @@ int web_document_computed(lxb_html_document_t *doc,lxb_dom_node_t *node,const ch
     web_style_t s={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1};
     while(n) {
         lxb_dom_node_t *cur=chain[--n];uintptr_t tag=cur->local_name;
-        s.display=WEB_DISPLAY_DEFAULT;s.box=(web_box_style_t){0};
+        s.display=WEB_DISPLAY_DEFAULT;s.box=(web_box_style_t){0};s.bg_url[0]=0;s.animation_name[0]=0;
         html_defaults(tag,&s);
-        if(tag==LXB_TAG_H1 || tag==LXB_TAG_H2)s.scale=2;
+        if(tag==LXB_TAG_H1 || tag==LXB_TAG_H2){s.scale=2;s.font_px=24;}
         if(tag==LXB_TAG_TH)s.align=WEB_ALIGN_CENTER;
         if(tag==LXB_TAG_A)s.color=0x1559a1;
         web_cascade_apply(&p->cascade,cur,&s);

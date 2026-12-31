@@ -48,6 +48,11 @@ static int software_submit(void *target, const gui_draw_frame_t *frame) {
             gui_canvas_text_clipped(canvas, r.x, r.y, r.w, frame->strings + cmd->text_offset,
                                     cmd->color, cmd->scale);
             break;
+        case GUI_DRAW_TEXT_FACE:
+            if(cmd->font&&gui_font_set_size(cmd->font,(unsigned)cmd->scale)==GUI_FONT_OK&&gui_canvas_clip_push(canvas,r.x,r.y,r.w,r.h)>=0){
+                gui_font_draw_shaped(cmd->font,canvas,r.x,r.y+cmd->scale,frame->strings+cmd->text_offset,cmd->color);gui_canvas_clip_pop(canvas);
+            }
+            break;
         case GUI_DRAW_TEXT_SHAPED:
             gui_canvas_text_shaped(canvas,r.x,r.y,r.w,frame->strings+cmd->text_offset,cmd->color,cmd->scale);
             break;

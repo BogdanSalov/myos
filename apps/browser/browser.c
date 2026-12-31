@@ -67,7 +67,7 @@ static void status(const char *s) {
  * The cache is scoped to a layout pass (font/zoom cannot become stale). */
 #define MEASURE_SLOTS 512
 typedef struct {uint32_t hash;int scale,width;char text[256];} measure_entry_t;
-typedef struct {int zoom;measure_entry_t *entries;} measure_context_t;
+typedef struct {int zoom;measure_entry_t *entries;browser_tab_t *tab;} measure_context_t;
 static int measure(const char *s,int scale,void *ctx) {
     measure_context_t *m=ctx;scale*=m->zoom;
     size_t n=strlen(s);uint32_t hash=2166136261u^(unsigned)scale;
@@ -77,6 +77,11 @@ static int measure(const char *s,int scale,void *ctx) {
     if(e->scale==scale && e->hash==hash && !strcmp(e->text,s))return e->width;
     int w=gui_text_width_shaped(s,scale);
     e->hash=hash;e->scale=scale;e->width=w;memcpy(e->text,s,n+1);return w;
+}
+static int measure_styled(const char *text,const web_block_t *block,int zoom,void *ctx){
+    if(!block->font_px&&!block->font_family[0]&&!block->font_weight&&!block->font_italic)return measure(text,block->scale,ctx);
+    unsigned px=(unsigned)(block->font_px?block->font_px:12*block->scale)*zoom;
+    measure_context_t *m=ctx;return gui_text_face_width(browser_font_face(m->tab,block),text,px);
 }
 static void reflow(void) {
     browser_tab_t *t = tab();
@@ -89,10 +94,12 @@ static void reflow(void) {
         }
     }
     if(!t->layout_valid || t->layout.viewport_width!=width || t->layout_zoom!=t->zoom) {
-        web_layout_free(&t->layout);
-        measure_context_t m={.zoom=t->zoom,.entries=calloc(MEASURE_SLOTS,sizeof(measure_entry_t))};
-        t->layout_valid=!web_layout_zoom(&t->page,width,t->zoom,measure,&m,&t->layout);
-        free(m.entries);
+        web_layout_t previous=t->layout;t->layout=(web_layout_t){0};
+        browser_fonts_clear(t);
+        measure_context_t m={.zoom=t->zoom,.tab=t,.entries=calloc(MEASURE_SLOTS,sizeof(measure_entry_t))};
+        t->layout_valid=!web_layout_styled(&t->page,width,t->zoom,measure,measure_styled,&m,&t->layout);
+        if(t->layout_valid)web_layout_transitions(&t->layout,&previous);
+        web_layout_free(&previous);free(m.entries);
         t->layout_zoom=t->zoom;
         if(!t->layout_valid)status("Cannot lay out document");
         t->selected=-1;
@@ -322,7 +329,7 @@ static void finish_job(browser_job_t *j) {
         snprintf(t->status,sizeof(t->status),"Out of memory");
     else {
         if(view.tab==t) browser_forms_clear(&view);
-        web_page_free(&t->page); web_layout_free(&t->layout);t->layout_valid=0;
+        browser_fonts_clear(t);web_page_free(&t->page); web_layout_free(&t->layout);t->layout_valid=0;
         t->page=j->page; j->page=(web_page_t){0};committed=1;
         t->document_ms=j->started_ms && j->ready_ms>=j->started_ms?j->ready_ms-j->started_ms:0;
         t->offset=0; t->selected=-1; t->fragment_pending=1;
@@ -504,7 +511,8 @@ int main(int argc,char **argv) {
         }
         if(last_width!=win->canvas.width)reflow();
         else if(last_height!=win->canvas.height){last_height=win->canvas.height;browser_view_scroll(&view,0);browser_forms_position(&view);gui_widget_invalidate(&view.widget);}
-        if(gui_app_step(&app,NULL,0,(running() || web_page_has_script(&tab()->page))?20:-1)<0)result=-1;
+        if(web_layout_animate(&tab()->layout,(uint64_t)(mx_clock_get_monotonic()/1000000))){browser_forms_sync(&view);gui_widget_invalidate(&view.widget);}
+        if(gui_app_step(&app,NULL,0,(running() || web_page_has_script(&tab()->page)||tab()->layout.animated)?20:-1)<0)result=-1;
         if(pending_command){int id=pending_command;pending_command=0;if(!command_state(id,NULL))command(id,NULL);}
     }
     for(int i=0;i<TAB_MAX;i++)if(jobs[i].active)job_cancel(&jobs[i]);

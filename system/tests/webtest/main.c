@@ -502,6 +502,95 @@ static int image_and_text_properties(void){
     int a=-1,b=-1;for(size_t j=0;j<l.count;j++){if(l.lines[j].block==text_block(&p,"Left"))a=l.lines[j].x;if(l.lines[j].block==text_block(&p,"Right"))b=l.lines[j].x;}
     CHECK(a>b&&b>=0);web_layout_free(&l);web_page_free(&p);return 0;
 }
+static int nested_scroll(void){
+    char html[]="<div style='height:24px;width:100px;overflow:auto'><p>A</p><p>B</p><p>C</p></div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p)&&!web_layout(&p,200,measure,NULL,&l));
+    CHECK(l.box_count&&l.boxes[0].scroll_max_y>0&&l.count);
+    int y=l.lines[0].y;CHECK(web_layout_scroll_at(&l,5,5,0,10,0));
+    CHECK(l.boxes[0].scroll_y==10&&l.lines[0].y==y-10);
+    web_layout_free(&l);web_page_free(&p);return 0;
+}
+static int font_policy(void){
+    CHECK(web_resource_allowed("https://example.com/","https://example.com/f.woff2",WEB_RESOURCE_FONT,1));
+    CHECK(!web_resource_allowed("https://example.com/","https://cdn.example/f.woff2",WEB_RESOURCE_FONT,1));
+    return 0;
+}
+static int local_face_and_scale(void){
+    char html[]="<style>@font-face{font-family:MyAlias;src:local('DejaVu Sans')} div{font-family:MyAlias;width:80px;height:30px;transform:scale(2);transform-origin:left top}</style><div>Alias</div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p)&&!web_layout(&p,200,measure,NULL,&l));
+    size_t i=text_block(&p,"Alias");CHECK(i!=SIZE_MAX&&!strcmp(p.blocks[i].font_local,"DejaVu Sans"));
+    CHECK(l.box_count&&l.boxes[0].w==160&&l.boxes[0].x==0&&l.count&&l.lines[0].visual_scale==2000);
+    web_layout_free(&l);web_page_free(&p);return 0;
+}
+static int css_animation(void){
+    char html[]="<style>@keyframes move{from{transform:translateX(0px)}to{transform:translateX(40px)}}div{animation:move 1s linear forwards}</style><div>Move</div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p)&&!web_layout(&p,200,measure,NULL,&l)&&l.animated&&l.count);
+    int x=l.lines[0].x;web_layout_animate(&l,1000);CHECK(web_layout_animate(&l,1500)&&l.lines[0].x==x+20);
+    CHECK(web_layout_animate(&l,2000)&&l.lines[0].x==x+40&&!l.animated);
+    web_layout_free(&l);web_page_free(&p);return 0;
+}
+static int stacking_order(void){
+    char html[]="<div style='position:relative;z-index:2'><div style='position:relative;z-index:100'>Nested</div></div><div style='position:relative;z-index:3'>Top</div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p)&&!web_layout(&p,200,measure,NULL,&l));
+    size_t a=SIZE_MAX,b=SIZE_MAX;for(size_t i=0;i<l.paint_count;i++)if(!l.paint[i].is_box){
+        size_t block=l.lines[l.paint[i].index].block;
+        if(block==text_block(&p,"Nested"))a=i;if(block==text_block(&p,"Top"))b=i;
+    }
+    CHECK(a!=SIZE_MAX&&b!=SIZE_MAX&&a<b);web_layout_free(&l);web_page_free(&p);return 0;
+}
+static int independent_borders(void){
+    char html[]="<div style='width:100px;border:2px solid red;border-left:5px solid blue;border-bottom-color:green;border-radius:8px 4px 2px 1px;border-top-right-radius:12px'>Border</div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p)&&!web_layout(&p,200,measure,NULL,&l));
+    CHECK(l.box_count&&l.boxes[0].border_sides[0]==2&&l.boxes[0].border_sides[3]==5&&l.boxes[0].border_colors[3]==0x0000ff&&l.boxes[0].border_colors[2]==0x008000);
+    CHECK(l.boxes[0].corners[0]==8&&l.boxes[0].corners[1]==12&&l.boxes[0].corners[2]==2&&l.boxes[0].corners[3]==1);
+    web_layout_free(&l);web_page_free(&p);return 0;
+}
+static int css_fonts(void){
+    char html[]="<div style='font-family:monospace;font-size:20px;font-weight:700;font-style:italic'>Styled</div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};
+    CHECK(!web_parse(&r,&p));size_t i=text_block(&p,"Styled");
+    CHECK(i!=SIZE_MAX&&p.blocks[i].font_px==20&&p.blocks[i].font_weight==700&&p.blocks[i].font_italic&&!strcmp(p.blocks[i].font_family,"monospace"));
+    web_page_free(&p);return 0;
+}
+static int css_background(void){
+    char html[]="<style>div{background-image:url('/img.png');background-size:cover;background-position:center center;background-repeat:no-repeat;height:40px}</style><div>Image</div>";
+    web_response_t r={.body=html,.url="https://example.com/page",.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};
+    CHECK(!web_parse(&r,&p));
+    int found=0;for(size_t i=0;i<p.count;i++)if(p.blocks[i].box_kind==1&&p.blocks[i].src&&!strcmp(p.blocks[i].src,"https://example.com/img.png")&&p.blocks[i].box.bg_size==1&&p.blocks[i].box.bg_repeat==1&&p.blocks[i].box.bg_x==50)found=1;
+    CHECK(found);web_page_free(&p);return 0;
+}
+static int clip_and_translate(void){
+    char html[]="<div style='width:80px;height:20px;overflow:hidden;transform:translate(10px, 5px)'><p style='white-space:nowrap'>Long long long long text</p></div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p)&&!web_layout(&p,200,measure,NULL,&l));
+    CHECK(l.box_count&&l.boxes[0].x==10&&l.boxes[0].h==20&&l.boxes[0].overflow_x&&l.boxes[0].overflow_y);
+    CHECK(l.count&&l.lines[0].clip_parent==1);
+    int rect[4]={0,0,200,200};web_layout_clip(&l,1,0,rect);CHECK(rect[0]==10&&rect[2]==80&&rect[3]==20);
+    web_layout_free(&l);web_page_free(&p);return 0;
+}
+static int css_arithmetic(void){
+    char html[]="<style>#a{width:calc(20px + 10px * 2);height:clamp(10px,50px,30px)} #b{width:min(120px,90px);height:max(10px,20px)}</style>"
+        "<div id=a>A</div><div id=b>B</div><div style='width:calc(2rem + 8px)'>C</div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};CHECK(!web_parse(&r,&p));
+    int a=0,b=0,c=0;for(size_t i=0;i<p.count;i++)if(p.blocks[i].box_kind==1){
+        web_box_style_t *v=&p.blocks[i].box;if(v->width==40&&v->height==30)a=1;if(v->width==90&&v->height==20)b=1;if(v->width==40&&!v->height)c=1;
+    }
+    CHECK(a&&b&&c);web_page_free(&p);return 0;
+}
+static int multiline_layout(void){
+    char html[]="<div style='display:flex;flex-wrap:wrap;width:100px;gap:4px'><div style='width:60px'>Alpha</div><div style='width:60px'>Beta</div></div>"
+        "<div style='display:grid;grid-template-columns:40px 1fr;grid-template-rows:30px 40px'><div style='grid-column:2;grid-row:2'>Gamma</div></div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p)&&!web_layout(&p,200,measure,NULL,&l));
+    int a=-1,b=-1,g=-1;
+    for(size_t i=0;i<l.count;i++){if(l.lines[i].block==text_block(&p,"Alpha"))a=l.lines[i].y;if(l.lines[i].block==text_block(&p,"Beta"))b=l.lines[i].y;if(l.lines[i].block==text_block(&p,"Gamma"))g=l.lines[i].x;}
+    CHECK(a>=0&&b>a&&g>=40);web_layout_free(&l);web_page_free(&p);return 0;
+}
 static int modern_properties(void){
     char html[]="<style>#a{inline-size:180px;min-inline-size:120px;padding-inline:8px 12px;margin-block:4px 6px;aspect-ratio:2/1}"
         "#b{line-height:30px;text-transform:uppercase;visibility:hidden}#c{white-space:nowrap;pointer-events:none}"
@@ -711,6 +800,17 @@ int main(void) {
     CHECK(!js_form_state());
     CHECK(!complex_selectors());
     CHECK(!modern_properties());
+    CHECK(!multiline_layout());
+    CHECK(!css_arithmetic());
+    CHECK(!clip_and_translate());
+    CHECK(!css_background());
+    CHECK(!css_fonts());
+    CHECK(!independent_borders());
+    CHECK(!stacking_order());
+    CHECK(!css_animation());
+    CHECK(!local_face_and_scale());
+    CHECK(!font_policy());
+    CHECK(!nested_scroll());
     CHECK(!image_and_text_properties());
     web_shutdown();
     puts("webtest: OK");

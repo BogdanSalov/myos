@@ -3,6 +3,7 @@
 #include <web.h>
 #include <pthread.h>
 #include <gui_widget.h>
+#include <gui_font.h>
 
 #define HISTORY_MAX 32
 #define TAB_MAX 8
@@ -15,6 +16,7 @@ typedef struct {
     web_page_t page;
     web_session_t *session;
     web_layout_t layout;
+    gui_font_t *web_fonts[WEB_FONT_MAX];unsigned web_fonts_tried;
     history_entry_t history[HISTORY_MAX];
     int count, current, offset, zoom, selected, fragment_pending;
     int layout_zoom,layout_valid;
@@ -36,12 +38,15 @@ typedef struct {
 void browser_view_init(browser_view_t *,void (*navigate)(const char *));
 void browser_view_set(browser_view_t *,browser_tab_t *);
 void browser_view_scroll(browser_view_t *,int64_t delta);
+void browser_view_scroll_at(browser_view_t *,int x,int y,int delta,int horizontal);
 void browser_forms_sync(browser_view_t *);
 void browser_forms_clear(browser_view_t *);
 void browser_forms_position(browser_view_t *);
 void browser_forms_destroy(browser_view_t *);
 
 browser_tab_t *tab_create(void);
+void browser_fonts_clear(browser_tab_t *);
+gui_font_t *browser_font_face(browser_tab_t *,const web_block_t *);
 void tab_destroy(browser_tab_t *);
 int tab_commit(browser_tab_t *, const char *location, int local, int history_index);
 const history_entry_t *tab_location(const browser_tab_t *);

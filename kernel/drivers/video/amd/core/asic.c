@@ -16,7 +16,7 @@ static const amd_asic_t asics[] = {
           [AMD_IP_PSP] = "12", [AMD_IP_IH] = "4", [AMD_IP_SDMA] = "4",
           [AMD_IP_GFX] = "9.3", [AMD_IP_DISPLAY] = "DCN2",
           [AMD_IP_SMU] = "12", [AMD_IP_VCN] = "2" },
-      .sdma_firmware = "/config/firmware/amdgpu/renoir_sdma.bin" },
+      .sdma_firmware = "/system/firmware/amdgpu/renoir_sdma.bin" },
 };
 
 const pci_id_t amd_ids[] = {

@@ -7,24 +7,33 @@
 #include <lexbor/selectors/selectors.h>
 
 enum { WEB_DISPLAY_DEFAULT, WEB_DISPLAY_INLINE, WEB_DISPLAY_BLOCK, WEB_DISPLAY_NONE, WEB_DISPLAY_FLEX, WEB_DISPLAY_GRID, WEB_DISPLAY_CONTENTS, WEB_DISPLAY_INLINE_BLOCK };
+typedef struct web_css_var web_css_var_t;
+struct web_css_var {web_css_var_t *next,*allocated;uint64_t rank;char name[64],value[512];};
 typedef struct {
+    web_css_var_t *scope;
     uint32_t color,background;
     int scale,display,align,whitespace,decoration;
+    char font_family[64],font_local[64];const char *font_remote;int font_weight,font_italic,font_px;
     int line_height,hidden,pointer_none,transform,list_style;
     int text_indent,decoration_thickness;uint32_t decoration_color;int decoration_color_set;
+    char bg_url[1024],animation_name[64];
     const char *href;
     void *event_node;
     web_box_style_t box;
 } web_style_t;
 
-#define WEB_SHEET_MAX 16
-#define WEB_RULE_MAX 2048
+#define WEB_SHEET_MAX 512
+#define WEB_RULE_MAX 32768
 #define WEB_CSS_BYTES_MAX (512u * 1024u)
-#define WEB_CSS_CHECK_MAX 2000000u
+#define WEB_CSS_CHECK_MAX 8000000u
 typedef struct {
-    lxb_css_stylesheet_t *sheets[WEB_SHEET_MAX];
-    lxb_css_rule_style_t *rules[WEB_RULE_MAX];
-    const lxb_css_selector_t *rule_keys[WEB_RULE_MAX];
+    lxb_css_stylesheet_t **sheets;
+    char **sheet_urls;
+    const char **rule_urls,*pseudo_urls[256];
+    unsigned sheet_capacity,rule_capacity;size_t css_bytes;
+    const char *source_url;
+    lxb_css_rule_style_t **rules;
+    const lxb_css_selector_t **rule_keys;
     lxb_css_rule_style_t *pseudo_rules[256];
     unsigned pseudo_count,pseudo_checks;
     lxb_selectors_t *selectors;
@@ -32,13 +41,17 @@ typedef struct {
     int viewport;
     const web_csp_t *csp;
     const char *base;
-    struct { char name[64],value[256]; } vars[128];
-    unsigned var_count;
+    web_css_var_t *allocated_vars;unsigned var_count;
+    struct {char name[64];int from[2],to[2];} keyframes[32];
+    unsigned keyframe_count;
+    struct {char family[64],local[64];char *url;} font_faces[32];
+    unsigned font_face_count;
 } web_cascade_t;
 
 int web_cascade_init(web_cascade_t *);
 int web_selector_supported(const lxb_css_selector_list_t *);
 char *web_css_prepare(web_cascade_t *,const char *,size_t,size_t *);
+char *web_css_resolve(const web_css_var_t *,const char *,size_t,int);
 int web_css_media(const char *,size_t,int);
 int web_css_supports(const char *name,const char *value);
 int web_document_computed(lxb_html_document_t *,lxb_dom_node_t *,const char *,

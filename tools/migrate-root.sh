@@ -7,6 +7,18 @@
 set -e
 shopt -s nullglob
 root=${1:?usage: migrate-root.sh root-directory}
+# Firmware is a system resource, not configuration. Run independently of the
+# older /apps migration: current installations no longer have /apps/core/init.
+# Keep locally installed blobs; files already at the new location win.
+if [ -d "$root/config/firmware" ]; then
+    mkdir -p "$root/system"
+    if [ ! -e "$root/system/firmware" ]; then
+        mv -- "$root/config/firmware" "$root/system/firmware"
+    else
+        rsync -rlt --ignore-existing "$root/config/firmware/" "$root/system/firmware/"
+        rm -rf -- "$root/config/firmware"
+    fi
+fi
 # The user of the desktop was a word in init.cfg, which every update replaces. Now authd
 # keeps it: the last field of the account (system/services/authd/authd.c). Without
 # a chosen one it takes the first user, so only an account that is there counts
