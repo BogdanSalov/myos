@@ -75,6 +75,7 @@ static JSModuleDef *module_loader(JSContext *ctx,const char *name,void *opaque,J
     /* Only initial page loading may perform I/O. The GUI thread never
      * fetches a new module synchronously in a later event or timer. */
     if(!s->module_loading || !s->session || !s->base || !web_same_origin(s->base,name) ||
+       !web_csp_allow(s->csp,CSP_SCRIPT,s->base,name,NULL,0,NULL,0) ||
        s->module_count>=WEB_JS_MODULES || interrupt(s->rt,s)) {
         JS_ThrowTypeError(ctx,"module unavailable outside bounded document loading");return NULL;
     }
@@ -110,13 +111,13 @@ static void poll_modules(web_script_t *s) {
         s->module_pending[i]=s->module_pending[--s->module_pending_count];
     }
 }
-web_script_t *web_script_create(lxb_html_document_t *dom,const char *base) {
+web_script_t *web_script_create(lxb_html_document_t *dom,const char *base,const web_csp_t *csp) {
     web_script_t *s=calloc(1,sizeof(*s));
     if(!s) return NULL;
     s->pump=JS_UNDEFINED; s->dispatch=JS_UNDEFINED; s->viewport=1024;
     s->base=base?strdup(base):NULL;
     if(base && !s->base) goto fail;
-    s->dom=dom; s->deadline=UINT64_MAX; s->rt=JS_NewRuntime();
+    s->dom=dom;s->csp=csp; s->deadline=UINT64_MAX; s->rt=JS_NewRuntime();
     if(!s->rt) goto fail;
     JS_SetMemoryLimit(s->rt,32u*1024u*1024u);
     JS_SetMaxStackSize(s->rt,64u*1024u);
@@ -126,6 +127,7 @@ web_script_t *web_script_create(lxb_html_document_t *dom,const char *base) {
     s->ctx=JS_NewContext(s->rt);
     if(!s->ctx) goto fail;
     JS_SetContextOpaque(s->ctx,s);
+    JS_SetDynamicCodeAllowed(s->ctx,web_csp_allow(csp,CSP_EVAL,base,NULL,NULL,0,NULL,0));
     if(web_dom_install(s) || web_api_install(s)) goto fail;
     return s;
 fail:

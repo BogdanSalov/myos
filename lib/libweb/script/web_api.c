@@ -39,6 +39,7 @@ static JSValue request(JSContext *ctx,JSValueConst self,int argc,JSValueConst *a
     char *url=n<=WEB_URL_MAX && !memchr(raw,0,n)?web_url(s->base,raw):NULL;
     JS_FreeCString(ctx,raw);
     if(!url || !web_same_origin(s->base,url)) {free(url);return JS_ThrowTypeError(ctx,"same-origin requests only");}
+    if(!web_csp_allow(s->csp,CSP_CONNECT,s->base,url,NULL,0,NULL,0)){free(url);return JS_ThrowTypeError(ctx,"connect-src blocked request");}
     web_js_request_t *r=NULL;
     for(unsigned i=0;i<WEB_JS_REQUESTS;i++) if(!s->network[i].active){r=&s->network[i];break;}
     if(!r){free(url);return JS_ThrowRangeError(ctx,"concurrent request limit");}

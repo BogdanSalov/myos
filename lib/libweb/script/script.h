@@ -1,6 +1,7 @@
 #ifndef WEB_SCRIPT_INTERNAL_H
 #define WEB_SCRIPT_INTERNAL_H
 #include <web.h>
+#include "../security/csp.h"
 #include <lexbor/html/html.h>
 #include <quickjs/quickjs.h>
 #include <time.h>
@@ -22,6 +23,7 @@ typedef struct web_script {
     lxb_html_document_t *dom;
     uint64_t deadline;
     char *base;
+    const web_csp_t *csp; /* immutable, owned by document */
     JSValue pump,dispatch;
     unsigned requests,computed_queries,callback_errors;
     char last_error[160];
@@ -39,13 +41,13 @@ typedef struct web_script {
     size_t bytes,count;
     web_js_wrapper_t wrappers[WEB_JS_WRAPPERS];
 } web_script_t;
-web_script_t *web_script_create(lxb_html_document_t *,const char *base);
+web_script_t *web_script_create(lxb_html_document_t *,const char *base,const web_csp_t *);
 void web_script_destroy(web_script_t *);
 int web_script_eval(web_script_t *,const char *,size_t,const int *);
 int web_script_eval_named(web_script_t *,const char *,size_t,const int *,const char *);
 int web_script_eval_module(web_script_t *,const char *,size_t,const int *,const char *);
 void web_script_report(web_script_t *,const char *,const char *,size_t);
-char *web_script_resource_url(lxb_dom_node_t *,const char *base);
+char *web_script_resource_url(lxb_dom_node_t *,const char *base,const web_csp_t *);
 unsigned web_script_run_document(web_script_t *,const char *,web_session_t *,const int *);
 int web_dom_install(web_script_t *);
 JSValue web_dom_wrap(JSContext *,lxb_dom_node_t *);

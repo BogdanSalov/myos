@@ -399,7 +399,7 @@ static JSValue computed_style(JSContext *ctx,JSValueConst self,int argc,JSValueC
     if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT)return JS_ThrowTypeError(ctx,"element required");
     if(++s->computed_queries>128)return JS_ThrowRangeError(ctx,"computed style budget");
     web_style_t style;
-    if(web_document_computed(s->dom,n,s->base,s->session,s->viewport,&style))
+    if(web_document_computed(s->dom,n,s->base,s->session,s->viewport,s->csp,&style))
         return JS_ThrowInternalError(ctx,"style resolution failed");
     JSValue o=JS_NewObject(ctx);
     if(JS_IsException(o))return o;

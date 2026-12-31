@@ -8,6 +8,7 @@ extern "C" {
 #endif
 
 #define WEB_URL_MAX 4095
+#define WEB_CSP_MAX 8192
 #define WEB_BODY_MAX (8u * 1024u * 1024u)
 #define WEB_RESOURCE_BODY_MAX (2u * 1024u * 1024u)
 #define WEB_TEXT_MAX (512u * 1024u)
@@ -23,7 +24,8 @@ typedef struct {
     char *body, *url, *mime;
     size_t size;
     long status;
-    int has_csp;
+    int has_csp; /* 0 absent, 1 captured, 2 invalid/overflow */
+    char csp[WEB_CSP_MAX+1];
     char error[256];
 } web_response_t;
 
@@ -118,7 +120,7 @@ typedef int (*web_resource_loader_t)(const char *base,const char *url,void *ctx,
 int web_parse_resources(const web_response_t *,web_resource_loader_t,void *,web_page_t *);
 int web_parse_session(const web_response_t *,web_session_t *,const int *cancel,web_page_t *);
 /* Experimental opt-in classic scripts, same-origin ES modules and bounded
- * event loop. No OS bindings; CSP-bearing documents do not execute scripts yet.
+ * event loop. No OS bindings; supported CSP directives are enforced.
  * All calls must be serialized; a page may move between threads after join. */
 int web_parse_scripted(const web_response_t *,web_session_t *,const int *cancel,web_page_t *);
 int web_parse_viewport(const web_response_t *,web_session_t *,const int *cancel,int scripted,int width,web_page_t *);

@@ -606,7 +606,8 @@ void web_cascade_apply(web_cascade_t *c,lxb_dom_node_t *node,web_style_t *style)
     size_t len=0;
     const lxb_char_t *raw=lxb_dom_element_get_attribute(lxb_dom_interface_element(node),
                                     (const lxb_char_t *)"style",5,&len);
-    if(!raw || !len || len>2048 || c->inline_count>=512) goto finish;
+    if(!raw || !len || len>2048 || c->inline_count>=512 ||
+       !web_csp_allow(c->csp,CSP_STYLE_ATTR,c->base,NULL,NULL,0,(const char *)raw,len))goto finish;
     c->inline_count++;
     lxb_css_parser_t *p=lxb_css_parser_create();
     lxb_css_memory_t *memory=lxb_css_memory_create();

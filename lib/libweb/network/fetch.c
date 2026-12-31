@@ -1,5 +1,6 @@
 #include <web.h>
 #include "session.h"
+#include "../security/csp.h"
 #include <curl/curl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -64,8 +65,11 @@ static int progress(void *ctx, curl_off_t dt, curl_off_t dn, curl_off_t ut, curl
 static size_t headers(char *data,size_t size,size_t count,void *ctx) {
     transfer_t *t=ctx;
     size_t n=size*count;
-    if(n>=5 && !strncasecmp(data,"HTTP/",5)) t->r->has_csp=0;
-    if(n>=24 && !strncasecmp(data,"Content-Security-Policy:",24)) t->r->has_csp=1;
+    if(n>=5 && !strncasecmp(data,"HTTP/",5)){t->r->has_csp=0;t->r->csp[0]=0;}
+    if(n>=24 && !strncasecmp(data,"Content-Security-Policy:",24))
+        web_csp_append(t->r->csp,&t->r->has_csp,data+24,n-24);
+    /* Obsolete folded CSP headers are rejected rather than truncated. */
+    else if(n && (data[0]==' '||data[0]=='\t') && t->r->has_csp)t->r->has_csp=2;
     return n;
 }
 int web_fetch_reuse(const char *url,const int *cancel,web_response_t *out,
