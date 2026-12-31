@@ -80,21 +80,21 @@ enum amd_hw_status amd_graphics_submit(amd_gpu_t *g,const uint32_t *words,
                                      unsigned count,volatile uint64_t *fence,uint64_t seq){
     if(!g || g->hw_unsafe || !g->graphics.active || !words || !fence || !seq ||
        !amd_dma_healthy(&g->gart.allocator) || !count || count>=RING_DW ||
-       g->graphics.wptr)return AMD_HW_UNAVAILABLE;
+       (count&7U) || g->graphics.wptr>=RING_DW-count)return AMD_HW_UNAVAILABLE;
     amd_graphics_boot_t *q=&g->graphics;
     uint32_t r,w,hi;
-    if(rd(g,RPTR,&r)<0 || rd(g,WPTR,&w)<0 || rd(g,WPTR_HI,&hi)<0 || r || w || hi)
-        return uncertain(g);
-    uint32_t *ring=q->ring.cpu;
+    if(rd(g,RPTR,&r)<0 || rd(g,WPTR,&w)<0 || rd(g,WPTR_HI,&hi)<0 ||
+       r!=q->wptr || w!=q->wptr || hi)return uncertain(g);
+    uint32_t *ring=(uint32_t*)q->ring.cpu+q->wptr;
     if(words!=ring)for(unsigned i=0;i<count;i++)ring[i]=words[i];
-    *fence=0;q->wptr=count;dma_wmb();
-    if(amd_soc15_write(g,GC,WPTR,count)<0)return uncertain(g);
+    *fence=0;q->wptr+=count;dma_wmb();
+    if(amd_soc15_write(g,GC,WPTR,q->wptr)<0)return uncertain(g);
     amd_timeout_t wait=amd_timeout_start(2000000000ULL,20000000U);
     while(amd_timeout_next(&wait)){
         uint32_t status;
         if(rd(g,RPTR,&r)<0 || rd(g,4,&status)<0)return uncertain(g);
         uint64_t f=*fence;
-        if(f==seq && r==count && !(status&BUSY)){dma_rmb();return AMD_HW_READY;}
+        if(f==seq && r==q->wptr && !(status&BUSY)){dma_rmb();return AMD_HW_READY;}
         if(f && f!=seq)return uncertain(g);
         asm volatile("pause");
     }

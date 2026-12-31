@@ -133,6 +133,40 @@ int main(void){
     uint64_t expected;
     CHECK(amd_gfx9_pte(bo.dma,1,&expected)==0 && ptes[bo.offset/4096]==expected);
     CHECK(amd_bo_release(&g,&bo)==0 && !live && translated_allocs==translated_frees);
+    /* Fixed graphics packet and pixel verification; no mock GPU execution. */
+    amd_gpuvm_t drawvm={0};
+    CHECK(amd_gpuvm_init(&drawvm)==0);
+    CHECK(amd_gpuvm_map(&drawvm,0x100000,0x800000,2,AMD_GPUVM_READ|AMD_GPUVM_EXEC)==0);
+    CHECK(amd_gpuvm_map(&drawvm,0x200000,0x900000,4,AMD_GPUVM_READ|AMD_GPUVM_WRITE)==0);
+    CHECK(amd_gpuvm_map(&drawvm,0x300000,0xa00000,1,AMD_GPUVM_READ|AMD_GPUVM_WRITE)==0);
+    uint32_t draw_words[1024];amd_pm4_t draw;
+    CHECK(amd_pm4_init(&draw,draw_words,8)==0);
+    CHECK(amd_pm4_triangle(&draw,&drawvm,0x100000,0x101000,0x200000,0x300000)<0 && !draw.used);
+    CHECK(amd_pm4_init(&draw,draw_words,1024)==0);
+    CHECK(amd_pm4_triangle(&draw,&drawvm,0x100000,0x101000,0x200000,0x300000)==0 && !(draw.used&7));
+    unsigned draw_count=0,fence_count=0;
+    for(unsigned i=0;i<draw.used;){
+        uint32_t header=draw.words[i++];
+        if(header==0x80000000U)continue;
+        unsigned n=((header>>16)&0x3fffU)+1;
+        CHECK((header>>30)==3 && n<=draw.used-i);
+        if(header==0xc0012d00U){CHECK(n==2 && draw.words[i]==3 && draw.words[i+1]==2);draw_count++;}
+        if(header==0xc0064900U){CHECK(n==7 && draw.words[i+2]==0x300000);fence_count++;}
+        i+=n;
+    }
+    CHECK(draw_count==1 && fence_count==1);
+    CHECK(amd_pm4_triangle(&draw,&drawvm,0x200000,0x101000,0x200000,0x300000)<0);
+    CHECK(amd_gpuvm_fini(&drawvm)==0 && !live);
+    static uint32_t pixels[64*64];
+    unsigned red,bad;
+    CHECK(amd_triangle_verify(pixels,&red,&bad)<0 && !red);
+    for(unsigned y=8;y<56;y++)for(unsigned x=0;x<64;x++){
+        int dx=(int)(2*x+1)-64;if(dx<0)dx=-dx;
+        if(2*dx<=112-(int)(2*y+1))pixels[y*64+x]=0xff0000ffU;
+    }
+    CHECK(amd_triangle_verify(pixels,&red,&bad)==0 && red==1152 && !bad);
+    pixels[0]=0xff0000ffU;
+    CHECK(amd_triangle_verify(pixels,&red,&bad)<0 && bad);
     translated=(amd_gpuvm_t){.allocator=a};
     CHECK(amd_gpuvm_init(&translated)==0 && live==1);
     unmap_fail=1;

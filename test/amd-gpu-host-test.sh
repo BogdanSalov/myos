@@ -118,7 +118,8 @@ echo "AMD GPU HDP/SMU tests passed"
 ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
-    test/amd-gpu-gfx-test.c "$amd/memory/gpuvm.c" "$amd/memory/gpu_vm.c" \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    test/amd-gpu-gfx-test.c "$amd/gfx/triangle.c" "$amd/memory/gpuvm.c" "$amd/memory/gpu_vm.c" \
     "$amd/memory/bo.c" "$amd/memory/range.c" "$amd/memory/gart.c" \
     "$amd/gfx/pm4.c" "$amd/gfx/test_job.c" "$amd/psp/psp_queue.c" \
     "$amd/psp/psp_protocol.c" "$amd/core/lifecycle.c" -o "$tmp/amd-gfx"

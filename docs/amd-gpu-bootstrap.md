@@ -752,6 +752,8 @@ The target is offscreen: GOP/display state is untouched. Ring and context
 remain pinned until reboot because graphics reset/teardown is not provided.
 A posted nonempty or running graphics ring is refused, not reset.
 Stages: 1 ring memory, 2 RLC, 3 shaders/target/IB, 4 VMID1,
-5 CP, 6 publication, 7 fence/idle, 8 verified image.
+5 CP, 6 VMID0 ring writeback verified, 7 draw publication, 8 fence/idle,
+9 verified image. The verifier checks strict interior and exterior pixels,
+not just a completion flag or a count of writes.
 Hardware validation of color layout, cache flush and CP bring-up remains
 necessary. PSP failure or unavailable IOMMU attachment stops the path.

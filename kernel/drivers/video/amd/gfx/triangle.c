@@ -42,6 +42,7 @@ int amd_pm4_triangle(amd_pm4_t *p,const amd_gpuvm_t *vm,uint64_t vs,uint64_t ps,
     CT(0x318,(uint32_t)(color>>8));CT(0x319,(uint32_t)(color>>40));
     CT(0x31a,(63U<<14)|63U);CT(0x31b,0);
     CT(0x31c,(10U<<2)|(1U<<15)|(1U<<17));CT(0x31d,1U<<28);
+    CT(0x1e8,63); /* GFX9 CB_MRT0_EPITCH: pitch minus one */
     CT(0x31e,0);CT(0x31f,0);CT(0x320,0);CT(0x321,0);CT(0x322,0);
     CT(0x325,0);CT(0x326,0);
     /* Viewport: x/y scale and offset = 32.0; z range 0..1. */
@@ -59,6 +60,7 @@ int amd_pm4_triangle(amd_pm4_t *p,const amd_gpuvm_t *vm,uint64_t vs,uint64_t ps,
     CT(0x2fa,0x3f800000U);CT(0x2fb,0x3f800000U);
     CT(0x2fc,0x3f800000U);CT(0x2fd,0x3f800000U);
     /* Vertex / pixel shader resource metadata from LLVM. */
+    SH(0x46,0xffffU);SH(0x47,0);SH(0x07,0xffffU);
     SH(0x48,(uint32_t)(vs>>8));SH(0x49,(uint32_t)(vs>>40));
     SH(0x4a,0x2f0001U);SH(0x4b,0);
     SH(0x08,(uint32_t)(ps>>8));SH(0x09,(uint32_t)(ps>>40));
@@ -86,10 +88,16 @@ int amd_triangle_verify(const volatile uint32_t *pixels,unsigned *red,unsigned *
     *red=*bad=0;
     for(unsigned y=0;y<64;y++)for(unsigned x=0;x<64;x++){
         uint32_t p=pixels[y*64+x];
-        if(p==0xff0000ffU){
-            (*red)++;
-            if(x<7 || x>56 || y<7 || y>56)(*bad)++;
-        }else if(p)(*bad)++;
+        /* Pixel centers at half-integers. Allow a one-pixel edge
+         * tolerance, but require the entire strict interior and
+         * forbid writes outside the expanded triangle. */
+        int dx=(int)(2*x+1)-64, yy=(int)(2*y+1);
+        if(dx<0)dx=-dx;
+        int edge=112-yy-2*dx;
+        int inside=yy>=18 && yy<=110 && edge>=4;
+        int outside=yy<14 || yy>114 || edge< -4;
+        if(p==0xff0000ffU){(*red)++;if(outside)(*bad)++;}
+        else if(p || inside)(*bad)++;
     }
     return !*bad && *red>=1050 && *red<=1250 &&
         pixels[32*64+32]==0xff0000ffU &&
@@ -129,22 +137,36 @@ enum amd_hw_status amd_graphics_boot(amd_gpu_t *g){
     s=amd_graphics_start(g);
     if(s!=AMD_HW_READY)goto release;
     q->stage=5;
+    /* Prove PFP/ME ring DMA before any state or draw packet. This
+     * writeback lives in the ring's VMID0 BO, not the shader VM. */
+    uint32_t smoke[8];
+    amd_pm4_t probe;
+    volatile uint64_t *wb=(volatile uint64_t*)((uint8_t*)q->ring.cpu+AMD_GPU_PAGE+16);
+    if(amd_pm4_init(&probe,smoke,8)<0 ||
+       amd_pm4_write32(&probe,q->ring_va+AMD_GPU_PAGE+16,AMD_GFX_TEST_WORD)<0 ||
+       amd_pm4_pad(&probe,8)<0){s=AMD_HW_UNAVAILABLE;goto release;}
+    s=amd_graphics_submit(g,smoke,probe.used,wb,AMD_GFX_TEST_WORD);
+    if(s!=AMD_HW_READY)goto release;
+    q->stage=6;
     /* Real graphics IB (not MEC IB_VALID), private VMID1. */
     uint32_t draw[]={0xc0023f00U,(uint32_t)ib->va,(uint32_t)(ib->va>>32),
         commands.used|(AMD_CLIENT_VMID<<24),0x80000000U,0x80000000U,0x80000000U,0x80000000U};
     /* Submit the RLC clear-state preamble via the graphics ring first. */
-    uint32_t *ring=q->ring.cpu;
-    if(g->rlc.dwords>960 || !g->rlc.csb.cpu){s=AMD_HW_UNAVAILABLE;goto release;}
+    uint32_t *ring=(uint32_t*)q->ring.cpu+q->wptr;
+    if(q->wptr>32 || g->rlc.dwords>960 || !g->rlc.csb.cpu){s=AMD_HW_UNAVAILABLE;goto release;}
     const uint32_t *csb=g->rlc.csb.cpu;
     for(unsigned i=0;i<g->rlc.dwords;i++)ring[i]=csb[i];
     unsigned n=g->rlc.dwords;
     /* CE partition base, then graphics IB. */
     ring[n++]=0xc0021100U;ring[n++]=3;ring[n++]=0x8000;ring[n++]=0x8000;
+    ring[n++]=0xc0004200U;ring[n++]=0; /* PFP_SYNC_ME */
     for(unsigned i=0;i<8;i++)ring[n++]=draw[i];
-    c->published=1;q->stage=6;
+    /* The draw ends with a cache-flushing RELEASE_MEM fence. */
+    while(n&7U)ring[n++]=0x80000000U;
+    c->published=1;q->stage=7;
     s=amd_graphics_submit(g,ring,n,fence->cpu,1);
     if(s!=AMD_HW_READY)return s;
-    c->published=0;q->stage=7;
+    c->published=0;q->stage=8;
     dma_rmb();
     int result=amd_triangle_verify(color->cpu,&q->red_pixels,&q->unexpected_pixels);
     s=amd_graphics_stop(g);
@@ -152,7 +174,7 @@ enum amd_hw_status amd_graphics_boot(amd_gpu_t *g){
     /* Keep the completed context and surface pinned until reboot: graphics
      * context state still contains its addresses; no runtime reset yet. */
     if(result<0)return AMD_HW_REJECTED;
-    q->verified=1;q->stage=8;return AMD_HW_READY;
+    q->verified=1;q->stage=9;return AMD_HW_READY;
 release:
     if(g->hw_unsafe)return s;
     if(q->active && amd_graphics_stop(g)!=AMD_HW_READY)return AMD_HW_RESTORE_FAILED;

@@ -161,6 +161,11 @@ void amd_gpu_firmware_init(void) {
     if(cmdline_get("amdgpu_triangle",arg,sizeof(arg)) && strcmp(arg,"1")==0) {
         triangle=1;prepare=force_awake=gfx_load=sdma_prepare=gart_start=psp_start=tmr_setup=1;
     }
+    if(triangle) {
+        ih_start=gart_check=tmr_cycle=0;
+        mode=AMD_HW_SNAPSHOT;
+        printk(KERN_INFO "amdgpu: experimental offscreen graphics triangle requested\n");
+    }
     for(unsigned i = 0; i < gpu_count; i++) {
         amd_gpu_t *gpu = gpus[i];
         int awake_failed=0;
