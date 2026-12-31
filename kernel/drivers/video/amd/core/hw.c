@@ -29,9 +29,33 @@ void amd_hardware_inspect(amd_gpu_t *gpu, enum amd_hw_mode mode) {
         if(mode == AMD_HW_TEST_ROOT) gpu->hubs[i].root_test = AMD_HW_SKIPPED;
         if(mode == AMD_HW_TEST_CONTEXT) gpu->hubs[i].context_test = AMD_HW_SKIPPED;
     }
-    if(gpu->prepare_state == 1 && gpu->gmc.valid)
-        amd_gart_plan(gpu->gart.dma, gpu->gart.aperture, gpu->gmc.fb_base,
-                      gpu->gmc.fb_size, &gpu->gart_plan);
+    if(gpu->prepare_state == 1 && gpu->gmc.valid &&
+       amd_gart_plan(gpu->gart.dma, gpu->gart.aperture, gpu->gmc.fb_base,
+                     gpu->gmc.fb_size, &gpu->gart_plan)==0) {
+        /* Search only before BO addresses are assigned. Avoid both posted
+         * hubs' apertures without modifying firmware/display registers. */
+        amd_gart_plan_t *p=&gpu->gart_plan;
+        if(!amd_gart_plan_avoids_apertures(p,&gpu->hubs[0]) ||
+           !amd_gart_plan_avoids_apertures(p,&gpu->hubs[1])) {
+            uint64_t fb=gpu->gmc.fb_base, end=fb+gpu->gmc.fb_size;
+            uint64_t span=gpu->gart.aperture;
+            p->valid=0;
+            for(uint64_t va=0;va<(1ULL<<40);va+=(1ULL<<32)) {
+                if(va<end && fb<va+span)continue;
+                amd_gart_plan_t candidate={.root=p->root,.start=va,
+                    .end=va+span-1,.valid=1};
+                if(amd_gart_plan_avoids_apertures(&candidate,&gpu->hubs[0]) &&
+                   amd_gart_plan_avoids_apertures(&candidate,&gpu->hubs[1])) {
+                    *p=candidate;break;
+                }
+            }
+        }
+        if(p->valid)
+            printk(KERN_INFO "amdgpu: low GART MC range 0x%lx-0x%lx root=0x%lx\n",
+                   p->start,p->end,p->root);
+        else
+            printk(KERN_INFO "amdgpu: no safe low GART MC range\n");
+    }
     amd_ih_hw_inspect(gpu);
     amd_psp_hw_inspect(gpu);
     /* Extra explicit opt-in, and only after the offline resource tests passed.
