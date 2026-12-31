@@ -355,6 +355,36 @@ static int modern_web_apis(void){
     CHECK(!p.script_errors&&text_block(&p,"Modern APIs OK")!=SIZE_MAX);
     web_page_free(&p);return 0;
 }
+static int observers_and_geometry(void) {
+    char html[]="<style>#target{width:120px;height:80px;background:red} #gone{display:none}</style>"
+        "<div id='target'>Target</div><p id='out'>Old</p><div id='gone'>Hidden</div><script>"
+        "const target=document.getElementById('target'),out=document.getElementById('out');"
+        "const r=target.getBoundingClientRect();if(!(r instanceof DOMRect)||r.width!==120||r.height!==80)throw Error('rect '+JSON.stringify(r));"
+        "if(document.getElementById('gone').getBoundingClientRect().width!==0)throw Error('hidden');"
+        "const detached=document.createElement('div');if(detached.getBoundingClientRect().height!==0)throw Error('detached');"
+        "let delivered=0;const observer=new MutationObserver(records=>{"
+        " if(records.length!==3||records[0].type!=='attributes'||records[1].oldValue!=='one'||records[2].addedNodes.length!==1)throw Error('mutation records');"
+        " delivered++;out.textContent='Mutations OK';observer.disconnect();});"
+        "observer.observe(target,{attributes:true,attributeOldValue:true,childList:true});"
+        "target.setAttribute('data-test','one');target.setAttribute('data-test','two');target.appendChild(document.createElement('span'));"
+        "if(delivered)throw Error('synchronous mutation');"
+        "let visible=false;const io=new IntersectionObserver(entries=>{const e=entries[0];"
+        " if(e.target!==target||!(e.boundingClientRect instanceof DOMRectReadOnly))throw Error('entry');"
+        " if(e.isIntersecting&&e.intersectionRatio===1){visible=true;out.textContent='Intersection OK';}"
+        " else if(visible&&!e.isIntersecting){out.textContent='Scroll OK';io.disconnect();}}, {threshold:[0,0.5,1]});"
+        "io.observe(target);</script>";
+    web_response_t response={.body=html,.url="https://example.com/",.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};web_layout_t layout={0};
+    CHECK(!web_parse_scripted(&response,NULL,NULL,&p));
+    CHECK(!p.script_errors&&text_block(&p,"Mutations OK")!=SIZE_MAX);
+    CHECK(!web_layout(&p,1024,measure,NULL,&layout));
+    CHECK(web_page_tick_layout(&p,NULL,&layout,0,1)>0);
+    CHECK(!p.script_errors&&text_block(&p,"Intersection OK")!=SIZE_MAX);
+    web_layout_free(&layout);CHECK(!web_layout(&p,1024,measure,NULL,&layout));
+    CHECK(web_page_tick_layout(&p,NULL,&layout,1000,1)>0);
+    CHECK(!p.script_errors&&text_block(&p,"Scroll OK")!=SIZE_MAX);
+    web_layout_free(&layout);web_page_free(&p);return 0;
+}
 static int event_loop(void) {
     char html[]="<p id='target'>Initial</p><script>"
        "const p=document.getElementById('target');"
@@ -842,6 +872,7 @@ int main(void) {
     CHECK(!event_loop());
     CHECK(!web_interfaces());
     CHECK(!modern_web_apis());
+    CHECK(!observers_and_geometry());
     CHECK(!dom_legacy());
     CHECK(!extended_html_css());
     CHECK(!boxes());
