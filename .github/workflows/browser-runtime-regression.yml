@@ -1,0 +1,41 @@
+name: Browser runtime regression
+on:
+  workflow_dispatch:
+  push:
+    branches: [work]
+    paths:
+      - '.github/workflows/browser-runtime-regression.yml'
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build and QEMU dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm nasm qemu-system-x86 ovmf mtools dosfstools librsvg2-bin fdisk python3
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-unknown-uefi
+      - name: Build MyOS
+        run: make image ARCH=x86_64 -j"$(nproc)"
+      - name: Run QuickJS and libweb tests in the actual guest
+        env:
+          TEST_MEMORY: '512'
+          TEST_TIMEOUT: '180'
+        run: python3 test/run.py --cpus 2 --jobs 1 jstest webtest
+      - name: Print guest serial diagnostics
+        if: always()
+        run: |
+          for log in build/test-*.log; do
+            if [ -f "$log" ]; then tail -n 250 "$log"; fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-runtime-logs
+          path: |
+            build/test-*.log
+            build/test/*.txt
+          if-no-files-found: ignore

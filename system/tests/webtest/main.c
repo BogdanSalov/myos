@@ -424,6 +424,27 @@ static int script_render_invalidation(void) {
     CHECK(!p.script_errors&&text_block(&p,"Changed")!=SIZE_MAX);
     web_page_free(&p);return 0;
 }
+static int script_idle_and_styles(void) {
+    char html[]="<style>#target{display:inline-flex;color:red}</style><div id='target'>Idle</div><script>"
+        "const e=document.getElementById('target');"
+        "for(let i=0;i<8;i++){const s=getComputedStyle(e);if(s.display!=='inline-flex'||s.color!=='rgb(255, 0, 0)')throw Error('computed cache');}"
+        "</script>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(web_page_has_script(&p)&&!p.script_errors);
+    CHECK(!web_page_tick(&p,NULL));CHECK(web_page_script_wait(&p)==-1);
+    for(unsigned i=0;i<10;i++)CHECK(!web_page_tick(&p,NULL));
+    const char *js="setTimeout(()=>document.getElementById('target').textContent='Wake OK',20);";
+    CHECK(!web_page_eval(&p,js,strlen(js),NULL,NULL));
+    CHECK(web_page_script_wait(&p)>=0);
+    for(unsigned i=0;i<30&&text_block(&p,"Wake OK")==SIZE_MAX;i++){
+        struct timespec pause={0,20000000};nanosleep(&pause,NULL);
+        CHECK(web_page_tick(&p,NULL)>=0);
+    }
+    CHECK(text_block(&p,"Wake OK")!=SIZE_MAX&&!p.script_errors);
+    CHECK(web_page_script_wait(&p)==-1);
+    web_page_free(&p);return 0;
+}
 static int event_loop(void) {
     char html[]="<p id='target'>Initial</p><script>"
        "const p=document.getElementById('target');"
@@ -929,6 +950,7 @@ int main(void) {
     CHECK(!event_loop());
     CHECK(!script_watchdog());
     CHECK(!script_render_invalidation());
+    CHECK(!script_idle_and_styles());
     CHECK(!web_interfaces());
     CHECK(!modern_web_apis());
     CHECK(!observers_and_geometry());

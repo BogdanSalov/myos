@@ -33,7 +33,7 @@ typedef struct web_script {
     JSContext *ctx;
     lxb_html_document_t *dom;
     web_document_t *document; /* borrowed from the owning web page */
-    uint64_t deadline,next_pump;
+    uint64_t deadline,next_pump,wake_at;
     unsigned interrupt_fuel,watchdog_strikes,job_backlog;
     int timed_out,suspended,ui_turn,loading_document;
     uint64_t initial_js_ms;
@@ -41,6 +41,9 @@ typedef struct web_script {
     const web_csp_t *csp; /* immutable, owned by document */
     JSValue pump,dispatch,dom_types;
     unsigned requests,computed_queries,callback_errors;
+    void *computed_cache;
+    unsigned computed_revision;
+    int computed_width,computed_height,computed_turn;
     char last_error[160];
     unsigned log_count;
     unsigned module_count,module_pending_count;
@@ -80,6 +83,7 @@ unsigned web_script_run_document(web_script_t *,const char *,web_session_t *,con
 void web_dynamic_register(web_script_t *,lxb_dom_node_t *);
 void web_dynamic_scan(web_script_t *);
 void web_dynamic_pump(web_script_t *);
+int web_dynamic_pending(web_script_t *);
 void web_dynamic_destroy(web_script_t *);
 int web_image_intrinsic(web_script_t *,lxb_dom_node_t *,int *,int *);
 int web_dom_install(web_script_t *);
@@ -88,6 +92,7 @@ uint64_t web_script_now(void);
 int web_script_budget_expired(web_script_t *);
 void web_script_suspend(web_script_t *,const char *);
 int web_script_pump(web_script_t *);
+int web_script_wait(web_script_t *);
 int web_script_dispatch(web_script_t *,lxb_dom_node_t *,const char *);
 int web_api_install(web_script_t *);
 void web_api_destroy(web_script_t *);

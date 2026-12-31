@@ -5,6 +5,7 @@
 #endif
 #include "script.h"
 #include "../html/document.h"
+#include "../style/cascade.h"
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -64,7 +65,7 @@ static int interrupt(JSRuntime *rt,void *opaque) {
 static void reset_budget(web_script_t *s,uint64_t now,unsigned ms) {
     s->timed_out=0;s->interrupt_fuel=WEB_JS_INTERRUPT_FUEL;
     s->deadline=now==UINT64_MAX?now:now+ms;
-    s->geometry_queries=0;s->geometry_turn_reflows=0;
+    s->geometry_queries=0;s->geometry_turn_reflows=0;s->computed_turn=0;
 }
 static void finish_budget(web_script_t *s) {
     if(s->timed_out){
@@ -219,6 +220,7 @@ fail:
 void web_script_destroy(web_script_t *s) {
     if(!s) return;
     web_document_geometry_clear(s);
+    web_document_computed_clear(s);
     if(s->rt) JS_UpdateStackTop(s->rt);
     if(s->ctx) {
         web_dynamic_destroy(s);
@@ -277,7 +279,7 @@ static int evaluate(web_script_t *s,const char *source,size_t n,const int *cance
         }
     }
     JS_FreeValue(s->ctx,v);
-    s->module_loading=0;s->cancel=NULL;
+    s->module_loading=0;s->cancel=NULL;s->wake_at=0;
     if(s->loading_document){uint64_t end=web_script_now();if(end!=UINT64_MAX&&end>=start)s->initial_js_ms+=end-start;}
     if(!s->ui_turn)finish_budget(s);
     return failed?-1:0;
@@ -305,6 +307,7 @@ static int checkpoint(web_script_t *s) {
         if(web_script_budget_expired(s))break;
         JSContext *ctx=NULL;
         int rc=JS_ExecutePendingJob(s->rt,&ctx);
+        if(rc>0)s->wake_at=0;
         if(rc<0) { if(ctx) clear_exception(ctx);return -1; }
         if(!rc){s->job_backlog=0;return 0;}
     }
@@ -313,8 +316,23 @@ static int checkpoint(web_script_t *s) {
     }else s->job_backlog=0;
     return s->timed_out?-1:0;
 }
+/* This runs only on the serialized document owner. No idle VM entries and
+ * no fixed 20ms UI timer for pages with no actual work. */
+int web_script_wait(web_script_t *s){
+    if(!s||s->suspended)return -1;
+    uint64_t now=web_script_now();
+    if(now==UINT64_MAX)return 200;
+    uint64_t due=s->wake_at;
+    int pending=JS_IsJobPending(s->rt)||web_dynamic_pending(s)||s->module_pending_count;
+    for(unsigned i=0;i<WEB_JS_REQUESTS&&!pending;i++)pending=s->network[i].active;
+    if(pending&&due>now)due=now;
+    if(due==UINT64_MAX)return -1;
+    if(due<s->next_pump)due=s->next_pump;
+    if(due<=now)return 0;
+    uint64_t delta=due-now;return delta>2147483647u?2147483647:(int)delta;
+}
 int web_script_pump(web_script_t *s) {
-    if(!s||s->suspended)return 0;
+    if(!s||s->suspended||web_script_wait(s)!=0)return 0;
     uint64_t now=web_script_now();
     if(now!=UINT64_MAX&&now<s->next_pump)return 0;
     s->next_pump=now==UINT64_MAX?0:now+WEB_JS_PUMP_INTERVAL;
@@ -324,7 +342,14 @@ int web_script_pump(web_script_t *s) {
     if(!web_script_budget_expired(s))web_api_network_poll(s);
     if(!web_script_budget_expired(s)){
         JSValue v=JS_Call(s->ctx,s->pump,JS_UNDEFINED,0,NULL);
-        if(JS_IsException(v)){clear_exception(s->ctx);rc=-1;}
+        if(JS_IsException(v)){clear_exception(s->ctx);rc=-1;s->wake_at=now+200;}
+        else if(JS_IsNull(v)||JS_IsUndefined(v))s->wake_at=UINT64_MAX;
+        else {
+            double due=0;
+            if(JS_ToFloat64(s->ctx,&due,v)||!(due>=0&&due<9007199254740991.0)){
+                s->wake_at=now+200;rc=-1;
+            }else s->wake_at=(uint64_t)due;
+        }
         JS_FreeValue(s->ctx,v);
     }
     if(!web_script_budget_expired(s)&&checkpoint(s))rc=-1;
@@ -332,7 +357,7 @@ int web_script_pump(web_script_t *s) {
     s->ui_turn=0;finish_budget(s);
     if(s->timed_out){
         /* Back off even when GUI events continuously wake the app. */
-        now=web_script_now();if(now!=UINT64_MAX)s->next_pump=now+200;
+        now=web_script_now();if(now!=UINT64_MAX){s->next_pump=now+200;s->wake_at=now+200;}
         rc=-1;
     }
     return rc;
@@ -353,5 +378,6 @@ int web_script_dispatch(web_script_t *s,lxb_dom_node_t *node,const char *type) {
     JS_FreeValue(s->ctx,args[0]);JS_FreeValue(s->ctx,args[1]);
     if(!web_script_budget_expired(s))checkpoint(s);
     if(!nested)finish_budget(s);
+    s->wake_at=0;
     return prevented;
 }

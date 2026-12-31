@@ -1396,9 +1396,17 @@ static int pseudo_selector(const lxb_css_selector_list_t *list,int after,lxb_css
     copy->first=&nodes[0];copy->last=&nodes[n-1];
     return web_selector_supported(copy);
 }
+/* Rejected fast-path candidates still cost CPU. Previously only actual
+ * matcher calls counted, leaving O(elements * rules) scans effectively
+ * unbounded on documents with many unrelated class selectors. */
+static int cascade_stop(web_cascade_t *c){
+    if(c->stopped)return 1;
+    if(c->stop&&c->stop(c->stop_ctx)){c->stopped=1;return 1;}
+    return 0;
+}
 void web_cascade_generated(web_cascade_t *c,lxb_dom_node_t *node,int after,web_style_t *style,char out[256]) {
     out[0]=0;
-    if(!c->selectors)return;
+    if(!c->selectors||cascade_stop(c))return;
     match_t m={.style=style,.viewport=c->viewport,.viewport_height=c->viewport_height,.root_font_px=c->root_font_px,.inherited_scale=style->scale,.inherited_font_px=style->font_px?style->font_px:12*style->scale,.inherited_background=style->background,.opacity=255,.generated=out};
     for(unsigned i=0;i<c->pseudo_count && c->pseudo_checks<250000;i++,c->pseudo_checks++){
         lxb_css_selector_t nodes[12];lxb_css_selector_list_t list;
@@ -1411,7 +1419,7 @@ void web_cascade_generated(web_cascade_t *c,lxb_dom_node_t *node,int after,web_s
 }
 int web_cascade_init(web_cascade_t *c) {
     memset(c,0,sizeof(*c));
-    c->viewport=1024;c->viewport_height=768;c->root_font_px=16;
+    c->viewport=1024;c->viewport_height=768;c->root_font_px=16;c->scan_limit=WEB_CSS_CHECK_MAX;
     c->selectors=lxb_selectors_create();
     if(!c->selectors || lxb_selectors_init(c->selectors)!=LXB_STATUS_OK) {
         web_cascade_free(c); return -1;
@@ -1477,7 +1485,7 @@ static int reserve_rules(web_cascade_t *c){
     c->rule_capacity=n;return 1;
 }
 void web_cascade_add(web_cascade_t *c,const char *text,size_t length) {
-    if(!c->selectors || !length || length>WEB_CSS_BYTES_MAX || c->sheet_count==WEB_SHEET_MAX ||
+    if(cascade_stop(c)||!c->selectors || !length || length>WEB_CSS_BYTES_MAX || c->sheet_count==WEB_SHEET_MAX ||
        c->rule_count==WEB_RULE_MAX || length>8u*1024u*1024u-c->css_bytes || !reserve_sheets(c)) return;
     size_t prepared_len=0;
     char *prepared=web_css_prepare(c,text,length,&prepared_len);
@@ -1496,6 +1504,7 @@ void web_cascade_add(web_cascade_t *c,const char *text,size_t length) {
     lxb_css_rule_list_t *list=(lxb_css_rule_list_t *)sheet->root;
     sheet=NULL;
     for(lxb_css_rule_t *r=list->first;r && c->rule_count<WEB_RULE_MAX;r=r->next) {
+        if(c->stop&&(c->rule_count&255u)==0&&cascade_stop(c))break;
         if(r->type!=LXB_CSS_RULE_STYLE) continue;
         lxb_css_rule_style_t *rule=(lxb_css_rule_style_t *)r;
         if(web_selector_supported(rule->selector)) {
@@ -1515,6 +1524,7 @@ done:
     free(prepared);
 }
 void web_cascade_apply(web_cascade_t *c,lxb_dom_node_t *node,web_style_t *style) {
+    if(cascade_stop(c))return;
     match_t m={.style=style,.viewport=c->viewport,.viewport_height=c->viewport_height,.root_font_px=c->root_font_px,.inherited_scale=style->scale,.inherited_font_px=style->font_px?style->font_px:12*style->scale,.inherited_background=style->background,.opacity=255};
     element_key_t e={0};
     lxb_dom_element_t *el=lxb_dom_interface_element(node);
@@ -1534,7 +1544,8 @@ void web_cascade_apply(web_cascade_t *c,lxb_dom_node_t *node,web_style_t *style)
     }
     for(int pass=0;pass<2;pass++){
         m.collect_vars=pass==0;
-        if(c->selectors)for(unsigned i=0;i<c->rule_count&&c->checks<WEB_CSS_CHECK_MAX;i++){
+        if(c->selectors)for(unsigned i=0;i<c->rule_count&&c->checks<WEB_CSS_CHECK_MAX&&c->scans<c->scan_limit;i++){
+            if((c->scans++&255u)==0&&cascade_stop(c))break;
             if(!candidate(c->rule_keys[i],&e))continue;
             c->checks++;m.source_url=c->rule_urls[i];m.declarations=c->rules[i]->declarations;
             cascade_match(c,node,c->rules[i]->selector,&m);

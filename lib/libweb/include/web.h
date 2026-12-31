@@ -173,6 +173,8 @@ int web_page_eval(web_page_t *,const char *source,size_t length,web_session_t *,
  * Returns 1 when rendered content changed, 0 otherwise, -1 on failure. */
 int web_page_tick(web_page_t *,web_session_t *);
 int web_page_has_script(const web_page_t *);
+/* Milliseconds to next runnable JS work, -1 when idle. */
+int web_page_script_wait(const web_page_t *);
 /* Borrowed last diagnostic, or NULL. */
 const char *web_page_script_diagnostic(const web_page_t *);
 /* Dispatch a click, returning 1 when the default action was prevented. */
