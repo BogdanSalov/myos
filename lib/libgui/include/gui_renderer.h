@@ -16,7 +16,7 @@ typedef enum {
     GUI_DRAW_TEXT_ELLIPSIZED,
     GUI_DRAW_IMAGE,
     GUI_DRAW_PIXELS,
-    GUI_DRAW_TEXT_SHAPED
+    GUI_DRAW_TEXT_SHAPED, GUI_DRAW_TEXT_FACE
 } gui_draw_kind_t;
 
 typedef struct {
@@ -25,6 +25,7 @@ typedef struct {
     gui_rect_t bounds; /* For text, x/y is the top left and w is the width limit. */
     uint32_t color;
     int scale;
+    struct gui_font *font;
     size_t text_offset; /* Byte offset into the frame's NUL-terminated string data. */
     /* GUI_DRAW_IMAGE: source rectangle of the RGBA pixels scaled into bounds. */
     const uint8_t *image;
@@ -81,6 +82,7 @@ void gui_render_text_clipped(gui_renderer_t *, int x, int y, int width,
 void gui_render_text(gui_renderer_t *, int x, int y, int width,
                      const char *, uint32_t color, int scale);
 /* Opt-in shaping for document text; does not change existing widget metrics. */
+void gui_render_text_face(gui_renderer_t *,int x,int y,int width,int height,const char *,uint32_t color,struct gui_font *,unsigned px);
 void gui_render_text_shaped(gui_renderer_t *,int x,int y,int width,
                             const char *,uint32_t color,int scale);
 /* Scale the source rectangle of RGBA8888 pixels (stride in pixels) into dst,

@@ -62,6 +62,11 @@ static int measured(web_measure_t measure,void *ctx,const char *s,size_t n,int s
     int w=measure(buf,scale,ctx);
     return w>0?w:1;
 }
+static int styled_measure(web_layout_t *out,web_measure_t measure,void *ctx,const web_block_t *b,const char *s,size_t n,int scale,int zoom){
+    if(!out->style_measure)return measured(measure,ctx,s,n,scale);
+    char text[256];memcpy(text,s,n);text[n]=0;
+    int w=out->style_measure(text,b,zoom,ctx);return w>0?w:1;
+}
 static int layout_range(const web_page_t *,size_t,size_t,int,int,web_measure_t,void *,
                         web_layout_t *,int,int,unsigned,int *);
 static int minimum(int a,int b){return a<b?a:b;}
@@ -509,7 +514,8 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
         const char *s=block->text;
         size_t n=strlen(s),at=0;
         int scale=block->scale<1?1:block->scale>3?3:block->scale;
-        int height=(block->line_height?block->line_height:16*scale)*zoom;
+        int font_px=block->font_px?block->font_px:12*scale;
+        int height=(block->line_height?block->line_height:out->style_measure?font_px+(font_px+2)/3:16*scale)*zoom;
         int preserve=block->whitespace==WEB_SPACE_PRE||block->whitespace==WEB_SPACE_PRESERVE;
         if(n&&!f.x&&(b==start||block->break_before)&&block->text_indent)f.x=minimum(width-1,block->text_indent*zoom);
         while(at<n) {
@@ -518,14 +524,14 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
                 end_line(&f,0);at++;continue;
             }
             if(s[at]==' '&&preserve){
-                int w=measured(measure,ctx," ",1,scale);
+                int w=styled_measure(out,measure,ctx,block," ",1,scale,zoom);
                 rc=fragment(&f,b,at,1,w,height,block->align);if(rc)goto done;
                 at++;continue;
             }
             if(s[at]==' ') {
                 size_t end=at+1;
                 while(end<n && s[end]==' ') end++;
-                int w=measured(measure,ctx," ",1,scale);
+                int w=styled_measure(out,measure,ctx,block," ",1,scale,zoom);
                 if(f.x && (f.nowrap||w<width-f.x)) f.x+=w;
                 else if(f.x) end_line(&f,0);
                 at=end; continue;
@@ -539,7 +545,7 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
                 end=k;
             }
             if(end==at) { rc=-1; goto done; }
-            int w=measured(measure,ctx,s+at,end-at,scale);
+            int w=styled_measure(out,measure,ctx,block,s+at,end-at,scale,zoom);
             if(!f.nowrap&&f.x && w>width-f.x) end_line(&f,0);
             if(f.nowrap||w<=width) {
                 /* Extend the run by complete words while it fits. */
@@ -554,7 +560,7 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
                         k=j;
                     }
                     if(k<=trial || k-at>255 || (k<n && s[k]!=' ' && s[k]!='\n')) break;
-                    int more=measured(measure,ctx,s+at,k-at,scale);
+                    int more=styled_measure(out,measure,ctx,block,s+at,k-at,scale,zoom);
                     if(!f.nowrap&&more>width-f.x) break;
                     trial=k; end=k; w=more;
                 }
@@ -564,11 +570,11 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
                 size_t lo=0,hi=count;
                 while(lo<hi) {
                     size_t mid=lo+(hi-lo)/2;
-                    if(measured(measure,ctx,s+at,bounds[mid]-at,scale)<=width) lo=mid+1;
+                    if(styled_measure(out,measure,ctx,block,s+at,bounds[mid]-at,scale,zoom)<=width) lo=mid+1;
                     else hi=mid;
                 }
                 end=bounds[lo?lo-1:0];
-                w=measured(measure,ctx,s+at,end-at,scale);
+                w=styled_measure(out,measure,ctx,block,s+at,end-at,scale,zoom);
             }
             rc=fragment(&f,b,at,end-at,w,height,block->align);
             if(rc) goto done;
@@ -579,11 +585,11 @@ done:
     end_line(&f,0); *height=f.y;
     return rc;
 }
-int web_layout_zoom(const web_page_t *p,int width,int zoom,web_measure_t measure,void *ctx,web_layout_t *out) {
+int web_layout_styled(const web_page_t *p,int width,int zoom,web_measure_t measure,web_style_measure_t styled,void *ctx,web_layout_t *out) {
     if(!out)return -1;
     memset(out,0,sizeof(*out));
     if(!p || !measure || width<=0 || width>32768 || zoom<1 || zoom>2)return -1;
-    out->viewport_width=width;
+    out->viewport_width=width;out->style_measure=styled;
     int rc=layout_range(p,0,p->count,width,zoom,measure,ctx,out,0,0,0,&out->height);
     if(rc<0){web_layout_free(out);return -1;}
     if(rc>0) out->truncated=1;
@@ -591,8 +597,9 @@ int web_layout_zoom(const web_page_t *p,int width,int zoom,web_measure_t measure
         for(size_t i=0;i<out->count;i++) if(out->lines[i].position!=WEB_POSITION_FIXED&&!out->lines[i].clip_parent)out->height=maximum(out->height,out->lines[i].y+out->lines[i].h);
         for(size_t i=0;i<out->box_count;i++) if(out->boxes[i].position!=WEB_POSITION_FIXED&&!out->boxes[i].clip_parent)out->height=maximum(out->height,out->boxes[i].y+out->boxes[i].h);
     }
-    return 0;
+    out->style_measure=NULL;return 0;
 }
+int web_layout_zoom(const web_page_t *p,int width,int zoom,web_measure_t measure,void *ctx,web_layout_t *out){return web_layout_styled(p,width,zoom,measure,NULL,ctx,out);}
 int web_layout(const web_page_t *p,int width,web_measure_t measure,void *ctx,web_layout_t *out) {
     return web_layout_zoom(p,width,1,measure,ctx,out);
 }

@@ -78,6 +78,11 @@ static int measure(const char *s,int scale,void *ctx) {
     int w=gui_text_width_shaped(s,scale);
     e->hash=hash;e->scale=scale;e->width=w;memcpy(e->text,s,n+1);return w;
 }
+static int measure_styled(const char *text,const web_block_t *block,int zoom,void *ctx){
+    if(!block->font_px&&!block->font_family[0]&&!block->font_weight&&!block->font_italic)return measure(text,block->scale,ctx);
+    unsigned px=(unsigned)(block->font_px?block->font_px:12*block->scale)*zoom;
+    return gui_text_face_width(gui_text_face(block->font_family,block->font_weight,block->font_italic),text,px);
+}
 static void reflow(void) {
     browser_tab_t *t = tab();
     int width = win->canvas.width-BROWSER_CONTENT_INSET;
@@ -91,7 +96,7 @@ static void reflow(void) {
     if(!t->layout_valid || t->layout.viewport_width!=width || t->layout_zoom!=t->zoom) {
         web_layout_free(&t->layout);
         measure_context_t m={.zoom=t->zoom,.entries=calloc(MEASURE_SLOTS,sizeof(measure_entry_t))};
-        t->layout_valid=!web_layout_zoom(&t->page,width,t->zoom,measure,&m,&t->layout);
+        t->layout_valid=!web_layout_styled(&t->page,width,t->zoom,measure,measure_styled,&m,&t->layout);
         free(m.entries);
         t->layout_zoom=t->zoom;
         if(!t->layout_valid)status("Cannot lay out document");

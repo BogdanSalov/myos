@@ -10,6 +10,7 @@ enum { WEB_DISPLAY_DEFAULT, WEB_DISPLAY_INLINE, WEB_DISPLAY_BLOCK, WEB_DISPLAY_N
 typedef struct {
     uint32_t color,background;
     int scale,display,align,whitespace,decoration;
+    char font_family[64];int font_weight,font_italic,font_px;
     int line_height,hidden,pointer_none,transform,list_style;
     int text_indent,decoration_thickness;uint32_t decoration_color;int decoration_color_set;
     char bg_url[1024];

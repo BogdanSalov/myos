@@ -230,3 +230,25 @@ int gui_canvas_text_shaped(gui_canvas_t *canvas,int x,int y,int width,const char
     gui_canvas_clip_pop(canvas);
     return result<0?x:result;
 }
+
+/* A bounded fontd face cache; never evict a face borrowed by recorded draw
+ * commands. Unknown families use the default face, avoiding repeated IPC. */
+gui_font_t *gui_text_face(const char *family,unsigned weight,int italic){
+    static struct {char family[64];unsigned weight;int italic;gui_font_t *font;} cache[32];
+    static unsigned count;
+    if(!family)family="";
+    if(!weight)weight=400;
+    if(!*family&&weight==400&&!italic)return load_system_font()?system_font:NULL;
+    for(unsigned i=0;i<count;i++)if(cache[i].weight==weight&&cache[i].italic==italic&&!strcmp(cache[i].family,family))return cache[i].font?cache[i].font:load_system_font()?system_font:NULL;
+    if(count<32&&strlen(family)<64){
+        unsigned i=count++;strcpy(cache[i].family,family);cache[i].weight=weight;cache[i].italic=italic;
+        mx_handle_t root;
+        if(mx_svc_root(&root)==MX_OK)cache[i].font=gui_font_load_match(root,*family?family:"sans-serif",weight,italic,NULL,0,16);
+        if(cache[i].font)return cache[i].font;
+    }
+    return load_system_font()?system_font:NULL;
+}
+int gui_text_face_width(gui_font_t *font,const char *text,unsigned px){
+    if(!font||!text||!px||gui_font_set_size(font,px)!=GUI_FONT_OK)return 0;
+    int width=gui_font_width_shaped(font,text);return width<0?gui_font_width(font,text):width;
+}

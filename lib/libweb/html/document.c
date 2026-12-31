@@ -212,7 +212,7 @@ static void sheets(parser_t *p,lxb_dom_node_t *n,unsigned depth) {
     }
 }
 static int equal(web_style_t a,web_style_t b) {
-    return a.color==b.color && a.background==b.background && a.scale==b.scale && a.align==b.align && a.whitespace==b.whitespace && a.decoration==b.decoration && a.line_height==b.line_height && a.hidden==b.hidden && a.pointer_none==b.pointer_none && a.transform==b.transform && a.list_style==b.list_style && a.text_indent==b.text_indent && a.decoration_thickness==b.decoration_thickness && a.decoration_color==b.decoration_color && a.decoration_color_set==b.decoration_color_set && a.event_node==b.event_node &&
+    return a.color==b.color && a.background==b.background && a.scale==b.scale && a.font_px==b.font_px && a.font_weight==b.font_weight && a.font_italic==b.font_italic && !strcmp(a.font_family,b.font_family) && a.align==b.align && a.whitespace==b.whitespace && a.decoration==b.decoration && a.line_height==b.line_height && a.hidden==b.hidden && a.pointer_none==b.pointer_none && a.transform==b.transform && a.list_style==b.list_style && a.text_indent==b.text_indent && a.decoration_thickness==b.decoration_thickness && a.decoration_color==b.decoration_color && a.decoration_color_set==b.decoration_color_set && a.event_node==b.event_node &&
         ((!a.href && !b.href) || (a.href && b.href && !strcmp(a.href,b.href)));
 }
 static web_block_t *append(parser_t *p,const char *text,size_t n,web_style_t style) {
@@ -229,6 +229,7 @@ static web_block_t *append(parser_t *p,const char *text,size_t n,web_style_t sty
     }
     web_block_t b={.text=strndup(text,n),.href=style.href?strdup(style.href):NULL,
         .color=style.color,.scale=style.scale,.align=style.align,.background=style.background,.break_before=p->pending_break,.event_node=style.event_node,.whitespace=style.whitespace,.decoration=style.decoration,.line_height=style.line_height,.hidden=style.hidden,.pointer_none=style.pointer_none,.transform=style.transform,.list_style=style.list_style,.text_indent=style.text_indent,.decoration_color=style.decoration_color,.decoration_color_set=style.decoration_color_set,.decoration_thickness=style.decoration_thickness};
+    memcpy(b.font_family,style.font_family,sizeof(b.font_family));b.font_weight=style.font_weight;b.font_italic=style.font_italic;b.font_px=style.font_px;
     if(!b.text || (style.href && !b.href)) {
         free(b.text); free(b.href); p->failed=1; return NULL;
     }
@@ -452,6 +453,9 @@ static void generated(parser_t *p,lxb_dom_node_t *n,web_style_t inherited,int af
     if(style.display==WEB_DISPLAY_BLOCK)linebreak(p,1);
 }
 static void html_defaults(uintptr_t tag,web_style_t *s){
+    if(tag==LXB_TAG_B||tag==LXB_TAG_STRONG||tag==LXB_TAG_TH||(tag>=LXB_TAG_H1&&tag<=LXB_TAG_H6))s->font_weight=700;
+    if(tag==LXB_TAG_I||tag==LXB_TAG_EM)s->font_italic=1;
+    if(tag==LXB_TAG_CODE||tag==LXB_TAG_PRE||tag==LXB_TAG_KBD||tag==LXB_TAG_SAMP)strcpy(s->font_family,"monospace");
     if(tag==LXB_TAG_PRE)s->whitespace=WEB_SPACE_PRE;
     if(tag==LXB_TAG_U||tag==LXB_TAG_INS||tag==LXB_TAG_A)s->decoration|=WEB_DECOR_UNDERLINE;
     if(tag==LXB_TAG_S||tag==LXB_TAG_DEL||tag==LXB_TAG_STRIKE)s->decoration|=WEB_DECOR_STRIKE;
@@ -484,7 +488,7 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
         if(p->page->document && p->page->document->script) inner.event_node=n;
         html_defaults(tag,&inner);
         if(tag==LXB_TAG_NOSCRIPT&&p->page->document&&p->page->document->script)continue;
-        if(tag==LXB_TAG_H1 || tag==LXB_TAG_H2) inner.scale=2;
+        if(tag==LXB_TAG_H1 || tag==LXB_TAG_H2) {inner.scale=2;inner.font_px=24;}
         if(tag==LXB_TAG_TH) inner.align=WEB_ALIGN_CENTER;
         if(tag==LXB_TAG_TD || tag==LXB_TAG_TH) {
             for(unsigned side=0;side<4;side++)inner.box.padding[side]=2;
@@ -587,7 +591,7 @@ int web_document_computed(lxb_html_document_t *doc,lxb_dom_node_t *node,const ch
         lxb_dom_node_t *cur=chain[--n];uintptr_t tag=cur->local_name;
         s.display=WEB_DISPLAY_DEFAULT;s.box=(web_box_style_t){0};s.bg_url[0]=0;
         html_defaults(tag,&s);
-        if(tag==LXB_TAG_H1 || tag==LXB_TAG_H2)s.scale=2;
+        if(tag==LXB_TAG_H1 || tag==LXB_TAG_H2){s.scale=2;s.font_px=24;}
         if(tag==LXB_TAG_TH)s.align=WEB_ALIGN_CENTER;
         if(tag==LXB_TAG_A)s.color=0x1559a1;
         web_cascade_apply(&p->cascade,cur,&s);

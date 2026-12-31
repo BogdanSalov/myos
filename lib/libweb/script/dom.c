@@ -571,7 +571,9 @@ static JSValue computed_style(JSContext *ctx,JSValueConst self,int argc,JSValueC
        put_px(ctx,o,"column-gap",style.box.column_gap_set?style.box.column_gap:style.box.gap)<0 ||
        put_style(ctx,o,"box-sizing",style.box.border_box?"border-box":"content-box")<0 ||
        put_color(ctx,o,"color",style.color)<0 || put_color(ctx,o,"background-color",style.background)<0 ||
-       put_px(ctx,o,"font-size",style.scale*16)<0 || put_px(ctx,o,"border-radius",style.box.radius)<0 ||
+       put_px(ctx,o,"font-size",style.font_px?style.font_px:12*style.scale)<0 ||
+       put_style(ctx,o,"font-family",style.font_family[0]?style.font_family:"sans-serif")<0 ||
+       put_style(ctx,o,"font-style",style.font_italic?"italic":"normal")<0 || put_px(ctx,o,"border-radius",style.box.radius)<0 ||
        put_px(ctx,o,"gap",style.box.gap)<0)goto fail;
     for(unsigned i=0;i<4;i++) {
         if((style.box.auto_margin&(1u<<i)?put_style(ctx,o,margins[i],"auto"):put_px(ctx,o,margins[i],style.box.margin[i]))<0 ||

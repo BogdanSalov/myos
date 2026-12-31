@@ -203,7 +203,12 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
             while(n&&gui_text_width_shaped(text,scale)+dots>box.w){do{n--;}while(n&&((unsigned char)text[n]&0xc0)==0x80);text[n]=0;}
             if(n+3<sizeof(text))memcpy(text+n,"…",4);
         }
-        gui_render_text_shaped(r,box.x,box.y,box.w,text,block->color,scale);
+        if(block->font_px||block->font_family[0]||block->font_weight||block->font_italic){
+            unsigned px=(unsigned)(block->font_px?block->font_px:12*block->scale)*t->zoom;
+            gui_font_t *font=gui_text_face(block->font_family,block->font_weight,block->font_italic);
+            if(font)gui_render_text_face(r,box.x,box.y,box.w,box.h,text,block->color,font,px);
+            else gui_render_text_shaped(r,box.x,box.y,box.w,text,block->color,scale);
+        }else gui_render_text_shaped(r,box.x,box.y,box.w,text,block->color,scale);
         int thick=block->decoration_thickness?block->decoration_thickness*t->zoom:1;
         if(thick>box.h)thick=box.h;
         uint32_t dc=block->decoration_color_set?block->decoration_color:block->color;

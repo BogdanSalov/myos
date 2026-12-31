@@ -144,6 +144,11 @@ void gui_render_text_shaped(gui_renderer_t *r,int x,int y,int width,
     record_text(r,GUI_DRAW_TEXT_SHAPED,x,y,width,text,color,scale);
 }
 
+void gui_render_text_face(gui_renderer_t *r,int x,int y,int width,int height,const char *text,uint32_t color,struct gui_font *font,unsigned px){
+    if(!font||!text||!*text||width<=0||height<=0||!px||px>256)return;
+    gui_draw_command_t *cmd=record(r,GUI_DRAW_TEXT_FACE,(gui_rect_t){x,y,width,height},color,(int)px,text);
+    if(cmd)cmd->font=font;
+}
 static void record_image(gui_renderer_t *renderer, gui_draw_kind_t kind, gui_rect_t dst,
                          const uint8_t *rgba, const uint32_t *pixels, uint32_t stride,
                          gui_rect_t source) {

@@ -7,10 +7,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, BASIS, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, GRADIENT, SHADOW, OPACITY, WHITE_SPACE, DECORATION, MIN_HEIGHT, MIN_WIDTH, MAX_HEIGHT, ROW_GAP, COLUMN_GAP, ORDER, SELF_ALIGN, LINE_HEIGHT, VISIBILITY, POINTER_EVENTS, TEXT_TRANSFORM, LIST_STYLE, ASPECT_RATIO, BG_SIZE, BG_POSITION, BG_REPEAT, OVERFLOW_X, OVERFLOW_Y, TEXT_OVERFLOW, TRANSLATE, WRAP, GRID_ROWS, GRID_COL, GRID_ROW, OBJECT_FIT, OBJECT_POSITION, TEXT_INDENT, DECOR_COLOR, DECOR_THICKNESS, PROPERTIES };
+enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, BASIS, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, GRADIENT, SHADOW, OPACITY, WHITE_SPACE, DECORATION, MIN_HEIGHT, MIN_WIDTH, MAX_HEIGHT, ROW_GAP, COLUMN_GAP, ORDER, SELF_ALIGN, LINE_HEIGHT, VISIBILITY, POINTER_EVENTS, TEXT_TRANSFORM, LIST_STYLE, ASPECT_RATIO, BG_SIZE, BG_POSITION, BG_REPEAT, OVERFLOW_X, OVERFLOW_Y, TEXT_OVERFLOW, TRANSLATE, WRAP, GRID_ROWS, GRID_COL, GRID_ROW, OBJECT_FIT, OBJECT_POSITION, TEXT_INDENT, DECOR_COLOR, DECOR_THICKNESS, FONT_FAMILY, FONT_WEIGHT, FONT_STYLE, PROPERTIES };
 typedef struct {
     web_style_t *style;
-    int inherited_scale,viewport;
+    int inherited_scale,viewport,inherited_font_px;
     uint32_t inherited_background;
     int opacity;
     char *generated;
@@ -761,25 +761,52 @@ static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_
             default: continue;
             }
             break;
+        case LXB_CSS_PROPERTY_FONT_FAMILY:{
+            const lxb_css_property_font_family_t *s=d->u.user;
+            if(!s||!s->first)continue;
+            const lxb_css_property_family_name_t *f=s->first;
+            char name[64]={0};
+            if(f->generic){
+                const char *g=f->u.type==LXB_CSS_VALUE_MONOSPACE?"monospace":f->u.type==LXB_CSS_VALUE_SERIF?"serif":f->u.type==LXB_CSS_VALUE_SANS_SERIF?"sans-serif":NULL;
+                if(!g)continue;strcpy(name,g);
+            }else{
+                if(!f->u.str.length||f->u.str.length>=sizeof(name))continue;
+                memcpy(name,f->u.str.data,f->u.str.length);
+            }
+            if(rank_set(m,FONT_FAMILY,rank))strcpy(m->style->font_family,name);
+            continue;
+        }
+        case LXB_CSS_PROPERTY_FONT_WEIGHT:{
+            const lxb_css_property_font_weight_t *s=d->u.user;if(!s)continue;k=FONT_WEIGHT;
+            if(s->type==LXB_CSS_VALUE_NORMAL)v=400;
+            else if(s->type==LXB_CSS_VALUE_BOLD)v=700;
+            else if(s->type==LXB_CSS_VALUE__NUMBER&&s->number.num>=1&&s->number.num<=1000)v=(unsigned)s->number.num;
+            else continue;break;
+        }
+        case LXB_CSS_PROPERTY_FONT_STYLE:{
+            const lxb_css_property_font_style_t *s=d->u.user;if(!s)continue;k=FONT_STYLE;
+            if(s->type==LXB_CSS_VALUE_NORMAL)v=0;
+            else if(s->type==LXB_CSS_VALUE_ITALIC||s->type==LXB_CSS_VALUE_OBLIQUE)v=1;
+            else continue;break;
+        }
         case LXB_CSS_PROPERTY_FONT_SIZE: {
             k=SCALE;
             const lxb_css_property_font_size_t *s=d->u.font_size;
             if(!s || (s->type!=LXB_CSS_VALUE__LENGTH && s->type!=LXB_CSS_VALUE__PERCENTAGE)) continue;
             double px=0;
-            if(s->length.type==LXB_CSS_VALUE__PERCENTAGE) px=16.0*m->inherited_scale*s->length.u.percentage.num/100.0;
+            if(s->length.type==LXB_CSS_VALUE__PERCENTAGE) px=(m->inherited_font_px?m->inherited_font_px:16)*s->length.u.percentage.num/100.0;
             else if(s->length.type==LXB_CSS_VALUE__LENGTH) {
                 px=s->length.u.length.num;
                 switch((unsigned)s->length.u.length.unit) {
                 case LXB_CSS_UNIT_PX: break;
-                case LXB_CSS_UNIT_EM: px*=16.0*m->inherited_scale; break;
+                case LXB_CSS_UNIT_EM: px*=m->inherited_font_px?m->inherited_font_px:16; break;
                 case LXB_CSS_UNIT_REM: px*=16.0; break;
                 case LXB_CSS_UNIT_PT: px*=96.0/72.0; break;
                 default: continue;
                 }
             } else continue;
             if(!(px>=1 && px<=96)) continue;
-            /* Existing GUI text API measures in 12px scale units. */
-            v=px<18?1:px<30?2:3;
+            v=(uint32_t)(px+0.5);
             break;
         }
         default: continue;
@@ -788,7 +815,9 @@ static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_
         m->rank[k]=rank;
         if(k==COLOR) m->style->color=v;
         else if(k==BACKGROUND) m->style->background=v;
-        else if(k==SCALE) m->style->scale=(int)v;
+        else if(k==SCALE){m->style->font_px=(int)v;m->style->scale=v<18?1:v<30?2:3;}
+        else if(k==FONT_WEIGHT)m->style->font_weight=(int)v;
+        else if(k==FONT_STYLE)m->style->font_italic=(int)v;
         else if(k==ALIGN) m->style->align=(int)v;
         else if(k==WHITE_SPACE)m->style->whitespace=(int)v;
         else if(k==DECORATION)m->style->decoration=(int)v;
@@ -919,7 +948,7 @@ static int pseudo_selector(const lxb_css_selector_list_t *list,int after,lxb_css
 void web_cascade_generated(web_cascade_t *c,lxb_dom_node_t *node,int after,web_style_t *style,char out[256]) {
     out[0]=0;
     if(!c->selectors)return;
-    match_t m={.style=style,.viewport=c->viewport,.inherited_scale=style->scale,.inherited_background=style->background,.opacity=255,.generated=out};
+    match_t m={.style=style,.viewport=c->viewport,.inherited_scale=style->scale,.inherited_font_px=style->font_px?style->font_px:12*style->scale,.inherited_background=style->background,.opacity=255,.generated=out};
     for(unsigned i=0;i<c->pseudo_count && c->pseudo_checks<250000;i++,c->pseudo_checks++){
         lxb_css_selector_t nodes[12];lxb_css_selector_list_t list;
         lxb_css_rule_style_t *rule=c->pseudo_rules[i];
@@ -1014,7 +1043,7 @@ done:
     free(prepared);
 }
 void web_cascade_apply(web_cascade_t *c,lxb_dom_node_t *node,web_style_t *style) {
-    match_t m={.style=style,.viewport=c->viewport,.inherited_scale=style->scale,.inherited_background=style->background,.opacity=255};
+    match_t m={.style=style,.viewport=c->viewport,.inherited_scale=style->scale,.inherited_font_px=style->font_px?style->font_px:12*style->scale,.inherited_background=style->background,.opacity=255};
     element_key_t e={0};
     lxb_dom_element_t *el=lxb_dom_interface_element(node);
     e.tag=lxb_dom_element_local_name(el,&e.tag_len);

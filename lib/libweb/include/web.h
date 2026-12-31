@@ -105,6 +105,7 @@ typedef struct {
     char *text, *href, *anchor;
     uint32_t color;
     int scale;
+    char font_family[64];int font_weight,font_italic,font_px;
     uint32_t background;
     int align; /* inherited CSS text-align */
     int whitespace,decoration;
@@ -189,10 +190,12 @@ typedef struct { int x,y,w,h,border; uint32_t background,border_color; int radiu
     int gradient,shadow,shadow_x,shadow_y,shadow_blur;
     uint32_t gradient_start,gradient_end,shadow_color;
 } web_box_rect_t;
-typedef struct { web_line_t *lines; size_t count, capacity; int truncated, height, viewport_width; web_box_rect_t *boxes; size_t box_count,box_capacity; } web_layout_t;
+typedef int (*web_style_measure_t)(const char *,const web_block_t *,int zoom,void *);
+typedef struct { web_line_t *lines; size_t count, capacity; int truncated, height, viewport_width; web_box_rect_t *boxes; size_t box_count,box_capacity; web_style_measure_t style_measure; } web_layout_t;
 typedef int (*web_measure_t)(const char *text, int scale, void *context);
 int web_layout(const web_page_t *, int width, web_measure_t, void *, web_layout_t *);
 int web_layout_zoom(const web_page_t *,int width,int zoom,web_measure_t,void *,web_layout_t *);
+int web_layout_styled(const web_page_t *,int width,int zoom,web_measure_t,web_style_measure_t,void *,web_layout_t *);
 void web_layout_free(web_layout_t *);
 /* Convert document Y to viewport Y consistently for paint and hit testing. */
 int web_viewport_y(int y,int position,int pin_top,int pin_origin,int scroll);

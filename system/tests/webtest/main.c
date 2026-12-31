@@ -502,6 +502,13 @@ static int image_and_text_properties(void){
     int a=-1,b=-1;for(size_t j=0;j<l.count;j++){if(l.lines[j].block==text_block(&p,"Left"))a=l.lines[j].x;if(l.lines[j].block==text_block(&p,"Right"))b=l.lines[j].x;}
     CHECK(a>b&&b>=0);web_layout_free(&l);web_page_free(&p);return 0;
 }
+static int css_fonts(void){
+    char html[]="<div style='font-family:monospace;font-size:20px;font-weight:700;font-style:italic'>Styled</div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};
+    CHECK(!web_parse(&r,&p));size_t i=text_block(&p,"Styled");
+    CHECK(i!=SIZE_MAX&&p.blocks[i].font_px==20&&p.blocks[i].font_weight==700&&p.blocks[i].font_italic&&!strcmp(p.blocks[i].font_family,"monospace"));
+    web_page_free(&p);return 0;
+}
 static int css_background(void){
     char html[]="<style>div{background-image:url('/img.png');background-size:cover;background-position:center center;background-repeat:no-repeat;height:40px}</style><div>Image</div>";
     web_response_t r={.body=html,.url="https://example.com/page",.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};
@@ -749,6 +756,7 @@ int main(void) {
     CHECK(!css_arithmetic());
     CHECK(!clip_and_translate());
     CHECK(!css_background());
+    CHECK(!css_fonts());
     CHECK(!image_and_text_properties());
     web_shutdown();
     puts("webtest: OK");
