@@ -455,6 +455,13 @@ static int window_request(int i, const gui_msg_t *m, mx_handle_t surface) {
             }
             return err;
         }
+        case GUI_SUBSCRIBE_METRICS:
+            if(w->role!=GUI_ROLE_WINDOW&&w->role!=GUI_ROLE_DIALOG)return EPERM;
+            if(m->value!=0&&m->value!=1)return EINVAL;
+            w->metrics_subscribed=1;
+            window_send_metrics(w,1);
+            w->metrics_subscribed=m->value;
+            return 0;
         case GUI_DAMAGE:
             return commit(i, m);
         case GUI_MOVE:
@@ -515,7 +522,7 @@ static void hello(client_t *c, const gui_msg_t *m) {
     memset(&a, 0, sizeof(a));
     a.type = GUI_WELCOME;
     a.code = GUI_PROTOCOL_VERSION;
-    a.mods = GUI_FEATURE_SCENE | GUI_FEATURE_WINDOW_TILE | GUI_FEATURE_REGIONS | GUI_FEATURE_BUFFER_RELEASE | GUI_FEATURE_CONFIGURE_SERIAL | GUI_FEATURE_VIEWPORT | GUI_FEATURE_SURFACE_FILTER | GUI_FEATURE_AFFINE | GUI_FEATURE_ANIMATION;
+    a.mods = GUI_FEATURE_SCENE | GUI_FEATURE_WINDOW_TILE | GUI_FEATURE_REGIONS | GUI_FEATURE_BUFFER_RELEASE | GUI_FEATURE_CONFIGURE_SERIAL | GUI_FEATURE_VIEWPORT | GUI_FEATURE_SURFACE_FILTER | GUI_FEATURE_AFFINE | GUI_FEATURE_ANIMATION | GUI_FEATURE_WINDOW_METRICS;
     a.w = SCREEN_W;
     a.h = SCREEN_H;
     client_send(c, &a);
