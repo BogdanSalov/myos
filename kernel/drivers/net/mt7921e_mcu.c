@@ -98,11 +98,11 @@ static uint16_t load_le16(const void *ptr) {
  * Submit a validated Connac2 CHANNEL_SWITCH request. The pure payload builder
  * lives in mt7921e_mcu_sta.c, where test/mt7921e-wpa2-test.c runs it.
  */
-int mt7921e_mcu_set_channel(uint8_t band, uint8_t channel,
-                            uint8_t spatial_streams, uint32_t timeout_ms) {
+int mt7921e_mcu_set_channel_width(uint8_t band,uint8_t channel,uint8_t center,
+                                  uint8_t spatial_streams,uint32_t timeout_ms) {
     uint8_t payload[MT7921E_MCU_CHANNEL_SWITCH_PAYLOAD_SIZE];
-    int length = mt7921e_mcu_build_channel_switch(
-        payload, sizeof(payload), band, channel, spatial_streams);
+    int length = mt7921e_mcu_build_channel_width(
+        payload, sizeof(payload), band, channel, center, spatial_streams);
     if(length < 0)
         return -1;
     uint8_t response[16];
@@ -123,6 +123,10 @@ int mt7921e_mcu_set_channel(uint8_t band, uint8_t channel,
  * only the initial RX-path configuration, not a regulatory channel list.
  */
 /* Connac2 CE SET_CHAN_DOMAIN encodes channels grouped by band. */
+int mt7921e_mcu_set_channel(uint8_t band,uint8_t channel,uint8_t spatial_streams,uint32_t timeout_ms) {
+    return mt7921e_mcu_set_channel_width(band,channel,channel,spatial_streams,timeout_ms);
+}
+
 int mt7921e_mcu_set_channel_domain(const char country[2], int band_5ghz, uint32_t timeout_ms) {
     enum { HEADER_SIZE = 12U, CHANNEL_SIZE = 8U };
     uint8_t payload[HEADER_SIZE + CHANNEL_SIZE * MT7921E_SCAN_MAX_CHANNELS] = {0};

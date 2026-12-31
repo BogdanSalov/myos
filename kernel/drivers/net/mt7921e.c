@@ -1174,6 +1174,7 @@ typedef struct {
     uint8_t wpa2_armed;
     uint8_t open_network;
     uint8_t ht_requested;
+    uint8_t ht_center;
     mt7921e_scan_result_t bss;
     mt7921e_resource_handle_t resources;
     mt7921e_mcu_bss_config_t bss_config;
@@ -1268,6 +1269,23 @@ static int mt7921e_disconnect(void) {
 static uint16_t mt7921e_management_rate(uint8_t band) {
     /* mt76 legacy rates: 1 Mbps CCK on 2.4 GHz, 6 Mbps OFDM on 5 GHz. */
     return band == 2U ? (1U << 6) | 11U : 0U;
+}
+
+/* Only enable HT40 for a known non-DFS 5 GHz pair. 2.4 GHz stays HT20
+ * until overlapping-BSS coexistence and dynamic width changes are supported. */
+static uint8_t mt7921e_ht_center(const mt7921e_scan_result_t *bss,const mt7921e_ht_info_t *ht) {
+    if(bss->band!=2U || !mt7921e_capabilities.max_bandwidth || !ht->present ||
+       !(ht->capability&MT7921E_HT_CAP_40MHZ) || ht->primary_channel!=bss->channel ||
+       !(ht->operation&4U))return bss->channel;
+    int secondary=(int)bss->channel;
+    if((ht->operation&3U)==1U)secondary+=4;
+    else if((ht->operation&3U)==3U)secondary-=4;
+    else return bss->channel;
+    int lower=secondary<bss->channel?secondary:bss->channel;
+    if(lower!=36 && lower!=44 && lower!=149 && lower!=157)return bss->channel;
+    if(!mt7921e_reg_can_connect(mt7921e_country,mt7921e_capabilities.band_5ghz,
+         (mt7921e_scan_channel_t){2U,(uint8_t)secondary}))return bss->channel;
+    return (uint8_t)((secondary+bss->channel)/2);
 }
 
 static int mt7921e_connect_start(const wifi_connect_request_t *request) {
@@ -1408,6 +1426,7 @@ static int mt7921e_connect_start(const wifi_connect_request_t *request) {
     mt7921e_join.tx_sequence = 1U;
     mt7921e_join.open_network = (uint8_t)open_network;
     mt7921e_join.ht_requested = (uint8_t)ht_requested;
+    mt7921e_join.ht_center = ht_requested?mt7921e_ht_center(&bss,&bss.ht):bss.channel;
     memcpy(&mt7921e_join.bss, &bss, sizeof(bss));
     memcpy(&mt7921e_join.resources, &resources, sizeof(resources));
     memcpy(&mt7921e_join.bss_config, &bss_config, sizeof(bss_config));
@@ -1593,7 +1612,8 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
         uint8_t local_ht[MT7921E_HT_CAP_SIZE];
         const uint8_t *ht_ie=NULL;
         if(snapshot.ht_requested && mt7921e_ht_local_cap(local_ht,
-             mt7921e_capabilities.spatial_streams,mt7921e_capabilities.rx_ldpc,0)==0)
+             mt7921e_capabilities.spatial_streams,mt7921e_capabilities.rx_ldpc,
+             snapshot.ht_center!=snapshot.bss.channel)==0)
             ht_ie=local_ht;
         int assoc_length = mt7921e_assoc_build_request_ht(
             assoc_frame, sizeof(assoc_frame), snapshot.bss.bssid,
@@ -1663,10 +1683,26 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
         station.wlan_index = snapshot.resources.station_wlan_index;
         station.association_id = response.association_id;
         station.qos = snapshot.bss.qos && response.qos;
+        uint8_t ht_center=mt7921e_ht_center(&snapshot.bss,&response.ht);
+        if(ht_center!=snapshot.ht_center)ht_center=snapshot.bss.channel;
         if(snapshot.ht_requested && station.qos && response.ht.present &&
            (!response.ht.primary_channel || response.ht.primary_channel==snapshot.bss.channel) &&
            mt7921e_ht_negotiate(&station.ht,&response.ht,
-               mt7921e_capabilities.spatial_streams,mt7921e_capabilities.tx_ldpc,0)==0) {
+               mt7921e_capabilities.spatial_streams,mt7921e_capabilities.tx_ldpc,
+               ht_center!=snapshot.bss.channel)==0) {
+            if(ht_center!=snapshot.bss.channel && mt7921e_mcu_set_channel_width(
+                 snapshot.bss.band,snapshot.bss.channel,ht_center,
+                 mt7921e_capabilities.spatial_streams,MT7921E_JOIN_MCU_TIMEOUT_MS)<0) {
+                if(mt7921e_mcu_set_channel(snapshot.bss.band,snapshot.bss.channel,
+                       mt7921e_capabilities.spatial_streams,MT7921E_JOIN_MCU_TIMEOUT_MS)<0) {
+                    mt7921e_crypto_wipe(&station,sizeof(station));
+                    mt7921e_crypto_wipe(frame,sizeof(frame));
+                    mt7921e_crypto_wipe(&snapshot,sizeof(snapshot));
+                    mt7921e_join_fail(-EIO);return;
+                }
+                ht_center=snapshot.bss.channel;
+                station.ht.capability&=(uint16_t)~(MT7921E_HT_CAP_40MHZ|MT7921E_HT_CAP_SGI40);
+            }
             station.band=snapshot.bss.band;
             int rcpi=2*(snapshot.bss.rssi_dbm+110);
             station.rcpi=(uint8_t)(rcpi<0?0:rcpi>220?220:rcpi);
@@ -1704,7 +1740,8 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
             mt7921e_join.bss.qos = station.qos;
             mt7921e_join.bss_config = snapshot.bss_config;
             if(station.ht.present)
-                printk("mt7921e: HT20 negotiated, MCS masks %02x/%02x\n",station.ht.mcs[0],station.ht.mcs[1]);
+                printk("mt7921e: HT%u negotiated, MCS masks %02x/%02x\n",
+                    ht_center!=snapshot.bss.channel?40U:20U,station.ht.mcs[0],station.ht.mcs[1]);
         }
         spin_unlock_irqrestore(&mt7921e_join_lock, flags);
 
