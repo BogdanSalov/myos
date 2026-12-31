@@ -76,7 +76,7 @@ The ATOM master data-table accessor validates each requested table's bounds.
 Expected IP families are static profile metadata, not measured hardware IP
 versions or CU masks. GPU MC address ranges and GART remain unconfigured.
 
-After root mount, Lucienne checks `/config/firmware/amdgpu/renoir_sdma.bin`
+After root mount, Lucienne checks `/system/firmware/amdgpu/renoir_sdma.bin`
 (the Renoir firmware family for PCI ID 164c). Install the uncompressed file
 from a trusted linux-firmware package in the system image at that path.
 Missing firmware is nonfatal. Only common-header/payload bounds are checked;
@@ -200,7 +200,7 @@ The root-test remains experimental and does not activate GART or PSP.
 
 Optional uncompressed firmware files may be placed in
 `kernel/drivers/video/amd/firmware/blobs/amdgpu/`. The image staging script
-copies .bin files to /config/firmware/amdgpu/ and tracks them as image
+copies .bin files to /system/firmware/amdgpu/ and tracks them as image
 dependencies. Binaries are not redistributed by this change.
 
 `sh test/amd-gpu-host-test.sh` now syntax-checks every driver C file, then

@@ -7,7 +7,7 @@ linux-firmware) and place them here:
 - `kernel/drivers/net/firmware/mediatek/WIFI_MT7961_patch_mcu_1_2_hdr.bin`
 - `kernel/drivers/net/firmware/mediatek/WIFI_RAM_CODE_MT7961_1.bin`
 
-The build copies this firmware tree into the system root, making the images available at `/config/firmware/mediatek/` at runtime.
+The build copies this firmware tree into the system root, making the images available at `/system/firmware/mediatek/` at runtime.
 
 The driver uploads both files before registering `wlan0`. In MyOS, use
 `wifi scan` and check `dmesg | grep mt7921e` for initialization and scan status.
