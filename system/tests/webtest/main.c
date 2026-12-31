@@ -818,6 +818,24 @@ static int alpha_and_affine(void){
     CHECK(l.box_count&&l.boxes[0].opacity_set&&l.boxes[0].opacity==128&&l.boxes[0].affine_set&&l.boxes[0].background_alpha>=63&&l.boxes[0].background_alpha<=64);
     CHECK(l.paint_count&&l.paint[l.paint_count-1].is_box==2);web_layout_free(&l);web_page_free(&p);return 0;
 }
+static int interaction_css(void){
+    char html[]="<style>span{color:#111111}.group:hover span{color:#ff0000}span:active{color:#0000ff}.group:focus-within span{background-color:#eeeeee}span:focus-visible{font-weight:700}</style><div class=group><span>Interactive</span></div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};
+    CHECK(!web_parse(&r,&p));size_t k=text_block(&p,"Interactive");CHECK(k!=SIZE_MAX&&p.blocks[k].color==0x111111);
+    CHECK(web_page_interaction(&p,NULL,k,SIZE_MAX,SIZE_MAX,0)==1);
+    k=text_block(&p,"Interactive");CHECK(k!=SIZE_MAX&&p.blocks[k].color==0xff0000);
+    CHECK(web_page_interaction(&p,NULL,k,k,k,1)==1);
+    k=text_block(&p,"Interactive");CHECK(k!=SIZE_MAX&&p.blocks[k].color==0x0000ff&&p.blocks[k].background==0xeeeeee&&p.blocks[k].font_weight==700);
+    CHECK(web_page_interaction(&p,NULL,SIZE_MAX,SIZE_MAX,SIZE_MAX,0)==1);
+    k=text_block(&p,"Interactive");CHECK(k!=SIZE_MAX&&p.blocks[k].color==0x111111);web_page_free(&p);return 0;
+}
+static int styled_form_geometry(void){
+    char html[]="<input style='width:100px;height:24px;padding:4px;border:2px solid red;box-sizing:content-box'>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p)&&!web_layout(&p,400,measure,NULL,&l));
+    int found=0;for(size_t i=0;i<l.count;i++)if(p.blocks[l.lines[i].block].control){CHECK(l.lines[i].w==112&&l.lines[i].h==36);found=1;}
+    CHECK(found);web_layout_free(&l);web_page_free(&p);return 0;
+}
 int main(void) {
     CHECK(web_init()==0);
     char *url=web_url("https://example.com/a/b","../next");
@@ -903,6 +921,8 @@ int main(void) {
     CHECK(!css_shorthand_text());
     CHECK(!svg_references());
     CHECK(!alpha_and_affine());
+    CHECK(!interaction_css());
+    CHECK(!styled_form_geometry());
     CHECK(!image_and_text_properties());
     web_shutdown();
     puts("webtest: OK");
