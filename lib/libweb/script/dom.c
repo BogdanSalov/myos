@@ -29,6 +29,7 @@ static unsigned interface_index(lxb_dom_node_t *n){
     if(n->type==LXB_DOM_NODE_TYPE_DOCUMENT_FRAGMENT)return 2;
     if(n->type==LXB_DOM_NODE_TYPE_COMMENT)return 3;
     if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT)return 4;
+    if(n->ns==LXB_NS_SVG)return 31;
     if(n->ns!=LXB_NS_HTML)return 5;
     switch(n->local_name){
     case LXB_TAG_IMG:return 7;case LXB_TAG_SCRIPT:return 8;case LXB_TAG_A:return 9;
@@ -126,6 +127,14 @@ static JSValue local_name(JSContext *ctx,JSValueConst self) {
     size_t len=0;const lxb_char_t *v=lxb_dom_element_local_name(lxb_dom_interface_element(n),&len);
     return v?JS_NewStringLen(ctx,(const char *)v,len):JS_NULL;
 }
+static JSValue namespace_uri(JSContext *ctx,JSValueConst self){
+    lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
+    if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT)return JS_NULL;
+    const char *uri=n->ns==LXB_NS_HTML?"http://www.w3.org/1999/xhtml":
+        n->ns==LXB_NS_SVG?"http://www.w3.org/2000/svg":
+        n->ns==LXB_NS_MATH?"http://www.w3.org/1998/Math/MathML":NULL;
+    return uri?JS_NewString(ctx,uri):JS_NULL;
+}
 static JSValue node_type(JSContext *ctx,JSValueConst self) {
     lxb_dom_node_t *n=node(ctx,self); return n?JS_NewInt32(ctx,n->type):JS_EXCEPTION;
 }
@@ -217,6 +226,23 @@ static JSValue make_node(JSContext *ctx,JSValueConst self,int argc,JSValueConst 
 }
 static JSValue create_element(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
     return make_node(ctx,self,argc,argv,0);
+}
+static JSValue create_element_ns(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
+    if(!node(ctx,self))return JS_EXCEPTION;
+    if(argc<2)return JS_ThrowTypeError(ctx,"namespace and name required");
+    size_t nl=0,len=0;const char *ns=JS_ToCStringLen(ctx,&nl,argv[0]);if(!ns)return JS_EXCEPTION;
+    const char *name=JS_ToCStringLen(ctx,&len,argv[1]);
+    if(!name){JS_FreeCString(ctx,ns);return JS_EXCEPTION;}
+    lxb_dom_node_t *n=NULL;
+    int supported=!strcmp(ns,"http://www.w3.org/1999/xhtml")||!strcmp(ns,"http://www.w3.org/2000/svg")||!strcmp(ns,"http://www.w3.org/1998/Math/MathML");
+    if(supported&&nl==strlen(ns)&&len&&len<=128&&!memchr(name,0,len)&&!memchr(name,':',len)&&!mutation(ctx,len)){
+        lxb_dom_element_t *el=lxb_dom_element_create(&state(ctx)->dom->dom_document,(const lxb_char_t *)name,len,
+            (const lxb_char_t *)ns,nl,NULL,0,NULL,0,false);
+        if(el)n=lxb_dom_interface_node(el);
+    }
+    JS_FreeCString(ctx,name);JS_FreeCString(ctx,ns);
+    if(!n)return JS_ThrowTypeError(ctx,"unsupported namespace or invalid qualified name");
+    web_dynamic_register(state(ctx),n);return web_dom_wrap(ctx,n);
 }
 static JSValue create_text(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
     return make_node(ctx,self,argc,argv,1);
@@ -544,7 +570,7 @@ fail:
 }
 static const JSCFunctionListEntry methods[]={
     JS_CGETSET_DEF("body",body,NULL), JS_CGETSET_DEF("head",head,NULL), JS_CGETSET_DEF("documentElement",root,NULL),
-    JS_CGETSET_DEF("nodeName",node_name,NULL), JS_CGETSET_DEF("tagName",tag_name,NULL), JS_CGETSET_DEF("localName",local_name,NULL),
+    JS_CGETSET_DEF("namespaceURI",namespace_uri,NULL), JS_CGETSET_DEF("nodeName",node_name,NULL), JS_CGETSET_DEF("tagName",tag_name,NULL), JS_CGETSET_DEF("localName",local_name,NULL),
     JS_CGETSET_DEF("ownerDocument",owner_document,NULL), JS_CGETSET_DEF("lastChild",last_child,NULL),
     JS_CGETSET_DEF("previousSibling",previous_sibling,NULL), JS_CGETSET_DEF("childNodes",child_nodes,NULL),
     JS_CGETSET_DEF("currentScript",current_script,NULL), JS_CGETSET_DEF("title",title,NULL), JS_CGETSET_DEF("nodeType",node_type,NULL),
@@ -560,7 +586,7 @@ static const JSCFunctionListEntry methods[]={
     JS_CFUNC_DEF("getAttributeNames",0,attribute_names),
     JS_CFUNC_DEF("getElementById",1,by_id), JS_CFUNC_DEF("querySelector",1,query_one),
     JS_CFUNC_DEF("querySelectorAll",1,query_all), JS_CFUNC_DEF("createElement",1,create_element),
-    JS_CFUNC_DEF("cloneNode",1,clone_node), JS_CFUNC_DEF("createComment",1,create_comment),
+    JS_CFUNC_DEF("createElementNS",2,create_element_ns), JS_CFUNC_DEF("cloneNode",1,clone_node), JS_CFUNC_DEF("createComment",1,create_comment),
     JS_CFUNC_DEF("createTextNode",1,create_text), JS_CFUNC_DEF("appendChild",1,append_child),
     JS_CFUNC_DEF("removeChild",1,remove_child), JS_CFUNC_DEF("getAttribute",1,get_attr),
     JS_CFUNC_DEF("hasAttribute",1,has_attr), JS_CFUNC_DEF("setAttribute",2,set_attr), JS_CFUNC_DEF("removeAttribute",1,remove_attr)

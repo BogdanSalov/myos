@@ -252,6 +252,14 @@ static void stop(void *u) {
     if(j){free(j->next_location);j->next_location=NULL;job_cancel(j);status("Cancelling...");}
 }
 static void reload_or_stop(void *u){if(tab_job(tab()))stop(u);else reload(u);}
+static void page_status(browser_tab_t *t){
+    if(t->http_status)snprintf(t->status,sizeof(t->status),"HTTP %ld%s; doc %llums; images %llums%s; %u resource / %u script failures",
+        t->http_status,t->page.truncated?" (truncated)":"",(unsigned long long)t->document_ms,(unsigned long long)t->image_ms,
+        t->images_stopped?" (stopped)":"",t->page.resources_failed,t->page.script_errors);
+    else snprintf(t->status,sizeof(t->status),"Local document; %u script failures",t->page.script_errors);
+    const char *diagnostic=web_page_script_diagnostic(&t->page);
+    if(diagnostic){size_t n=strlen(t->status);snprintf(t->status+n,sizeof(t->status)-n,"; %.150s",diagnostic);}
+}
 static void finish_job(browser_job_t *j) {
     if(!job_finished(j))return;
     job_join(j);
@@ -272,11 +280,7 @@ static void finish_job(browser_job_t *j) {
         } else {
             if(view.tab==t)browser_forms_clear(&view);
             if(web_page_refresh_cached(&t->page,t->session)>0)t->layout_valid=0;
-            snprintf(t->status,sizeof(t->status),"HTTP %ld%s; doc %llums; images %llums%s; %u resource / %u script failures",http,
-                t->page.truncated?" (truncated)":"",(unsigned long long)t->document_ms,(unsigned long long)elapsed,
-                cancelled?" (stopped)":"",t->page.resources_failed,t->page.script_errors);
-            const char *diagnostic=web_page_script_diagnostic(&t->page);
-            if(diagnostic){size_t n=strlen(t->status);snprintf(t->status+n,sizeof(t->status)-n,"; %.150s",diagnostic);}
+            t->http_status=http;t->image_ms=elapsed;t->images_stopped=cancelled;page_status(t);
         }
         if(t==tab()) {
             if(tab_job(t))show_tab();
@@ -302,11 +306,7 @@ static void finish_job(browser_job_t *j) {
         t->document_ms=j->started_ms && j->ready_ms>=j->started_ms?j->ready_ms-j->started_ms:0;
         t->offset=0; t->selected=-1; t->fragment_pending=1;
         snprintf(t->label,sizeof(t->label),"%.60s",t->page.title);
-        if(j->local) snprintf(t->status,sizeof(t->status),"Local document%s",t->page.truncated?" (truncated)":"");
-        else snprintf(t->status,sizeof(t->status),"HTTP %ld%s; doc %llums; %u resource / %u script failures",j->status,t->page.truncated?" (truncated)":"",
-            (unsigned long long)t->document_ms,t->page.resources_failed,t->page.script_errors);
-        const char *diagnostic=web_page_script_diagnostic(&t->page);
-        if(diagnostic){size_t n=strlen(t->status);snprintf(t->status+n,sizeof(t->status)-n,"; %.150s",diagnostic);}
+        t->http_status=j->local?0:j->status;t->image_ms=0;t->images_stopped=0;page_status(t);
     }
     job_clear(j);
     if(committed && !local && job_start_images(j,t,http)>0) {
@@ -477,8 +477,9 @@ int main(int argc,char **argv) {
             gui_set_title(win,tab()->label); gui_widget_invalidate(&tabs.widget); reflow();
         }
         if(tab()->page.script_errors!=previous_errors) {
-            const char *diagnostic=web_page_script_diagnostic(&tab()->page);
-            if(diagnostic)status(diagnostic);
+            page_status(tab());
+            snprintf(status_text,sizeof(status_text),"%s",tab()->status);
+            gui_status_bar_set_text(&status_bar,status_text);
         }
         if(last_width!=win->canvas.width)reflow();
         else if(last_height!=win->canvas.height){last_height=win->canvas.height;browser_view_scroll(&view,0);browser_forms_position(&view);gui_widget_invalidate(&view.widget);}

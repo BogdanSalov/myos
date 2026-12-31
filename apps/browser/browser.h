@@ -18,7 +18,9 @@ typedef struct {
     history_entry_t history[HISTORY_MAX];
     int count, current, offset, zoom, selected, fragment_pending;
     int layout_zoom,layout_valid;
-    uint64_t document_ms;
+    uint64_t document_ms,image_ms;
+    long http_status;
+    int images_stopped;
     char label[64], status[256];
 } browser_tab_t;
 

@@ -140,7 +140,7 @@ unsigned web_script_run_document(web_script_t *s,const char *base,web_session_t 
                 }
                 s->current_script=items[i].module?NULL:items[i].node;
                 errors+=(items[i].module?web_script_eval_module(s,r.body,r.size,cancel,items[i].url):
-                         web_script_eval_named(s,r.body,r.size,cancel,items[i].url))!=0;
+                         web_script_eval_named(s,r.body,r.size,cancel,r.url?r.url:items[i].url))!=0;
                 s->current_script=NULL;
                 web_response_free(&r);
             }

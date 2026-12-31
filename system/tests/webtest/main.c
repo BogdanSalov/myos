@@ -305,6 +305,8 @@ static int dom_legacy(void){
         "const d=document.getElementById('source');const c=d.cloneNode(true);"
         "if(c===d||c.firstChild===d.firstChild||c.textContent!=='Hello')throw Error('clone');"
         "if(document.getElementsByName('n').length!==1)throw Error('name');"
+        "const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');"
+        "if(!(svg instanceof SVGElement)||svg instanceof HTMLElement||svg.namespaceURI!=='http://www.w3.org/2000/svg')throw Error('SVG namespace');"
         "d.appendChild(document.createComment('comment'));if(d.lastChild.nodeType!==8)throw Error('comment');"
         "if(d.childElementCount!==1||!d.toggleAttribute('hidden')||d.toggleAttribute('hidden'))throw Error('element API');"
         "document.getElementById('out').textContent='Legacy OK';</script>";

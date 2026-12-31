@@ -140,7 +140,21 @@ static int mime_ok(const char *mime,web_resource_kind_t kind) {
 static void transfer(web_session_t *s,cache_entry_t *e,const int *cancel,unsigned lane) {
     if(cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE)) return;
     CURLSH *cookies=web_same_origin(s->origin,e->url) && web_same_origin(s->base,e->url)?s->cookies:NULL;
-    if(web_fetch_reuse(e->url,cancel,&e->response,1,0,cookies,WEB_RESOURCE_BODY_MAX,client_for(s,lane,cookies))) return;
+    char *target=strdup(e->url);
+    if(!target)return;
+    for(unsigned hop=0;;hop++){
+        if(web_fetch_reuse(target,cancel,&e->response,1,0,cookies,WEB_RESOURCE_BODY_MAX,client_for(s,lane,cookies))){free(target);return;}
+        /* Same-origin only, and check every redirect against document CSP.
+         * Script metadata is unavailable in this cache layer, so nonce/hash
+         * only redirects conservatively remain blocked. */
+        web_response_t *r=&e->response;
+        if(hop>=3||r->status<300||r->status>=400||!r->redirect||
+           !web_same_origin(e->url,r->redirect)||
+           !web_csp_allow(&s->csp,e->kind==WEB_RESOURCE_SCRIPT?CSP_SCRIPT:e->kind==WEB_RESOURCE_STYLE?CSP_STYLE:CSP_IMAGE,
+                           s->base,r->redirect,NULL,0,NULL,0))break;
+        free(target);target=r->redirect;r->redirect=NULL;web_response_free(r);
+    }
+    free(target);
     if(e->response.status>=200 && e->response.status<300 &&
        web_same_origin(e->url,e->response.url) && mime_ok(e->response.mime,e->kind)) {
         size_t size=e->response.size,used=__atomic_load_n(&s->cache_bytes,__ATOMIC_RELAXED);
