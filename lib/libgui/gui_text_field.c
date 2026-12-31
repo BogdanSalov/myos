@@ -58,7 +58,7 @@ static int selection(const gui_text_field_t *field, size_t *lo, size_t *hi) {
 static int insert(gui_text_field_t *field, uint32_t cp) {
     char bytes[4];
     field->dragged = 0;
-    if(!keymap_is_text(cp)) return 0;
+    if((field->flags&GUI_TEXT_FIELD_READONLY)||!keymap_is_text(cp)) return 0;
     if(field->flags & GUI_TEXT_FIELD_ASCII && cp > 126) return 0;
     size_t n = (size_t)keymap_utf8(cp, bytes);
     if(!n || field->length + n >= field->capacity) return 0;
@@ -74,7 +74,9 @@ static int insert(gui_text_field_t *field, uint32_t cp) {
 static void erase(gui_text_field_t *field, size_t from, size_t to) {
     field->dragged = 0;     /* The selection isn't what it was. */
     if(to > from) memmove(field->text + from, field->text + to, field->length - to + 1);
+    size_t old_length=field->length;
     field->length -= to - from;
+    if(field->flags&GUI_TEXT_FIELD_PASSWORD)explicit_bzero(field->text+field->length+1,old_length-field->length);
     field->cursor = field->anchor = from;
 }
 
@@ -87,12 +89,13 @@ static int can(const gui_widget_t *widget, int command) {
     size_t lo, hi;
     switch(command) {
     case GUI_EDIT_CUT:
+        return !(field->flags&GUI_TEXT_FIELD_READONLY)&&selection(field,&lo,&hi)&&!hidden(field);
     case GUI_EDIT_COPY:
         return selection(field, &lo, &hi) && !hidden(field);
     case GUI_EDIT_DELETE:
-        return selection(field, &lo, &hi);
+        return !(field->flags&GUI_TEXT_FIELD_READONLY)&&selection(field, &lo, &hi);
     case GUI_EDIT_PASTE:
-        return gui_clipboard_has_text();
+        return !(field->flags&GUI_TEXT_FIELD_READONLY)&&gui_clipboard_has_text();
     case GUI_EDIT_SELECT_ALL:
         return field->length != 0;
     }
@@ -130,6 +133,7 @@ static int run(gui_widget_t *widget, int command) {
     gui_text_field_t *field = (gui_text_field_t *)widget;
     size_t lo, hi;
     int selected = selection(field, &lo, &hi);
+    if((field->flags&GUI_TEXT_FIELD_READONLY)&&(command==GUI_EDIT_CUT||command==GUI_EDIT_DELETE||command==GUI_EDIT_PASTE))return 0;
     switch(command) {
     case GUI_EDIT_CUT:
     case GUI_EDIT_COPY:
@@ -215,7 +219,7 @@ static void drag_selection(gui_text_field_t *field) {
     selection(field, &lo, &hi);
     gui_drag_data_t data = {GUI_KIND_TEXT, field->text + lo, hi - lo};
     gui_drag_label(&label, field->text + lo, hi - lo);
-    field->dragged = gui_widget_drag(&field->widget, &data, 1, GUI_DRAG_COPY | GUI_DRAG_MOVE, &label,
+    field->dragged = gui_widget_drag(&field->widget, &data, 1, (field->flags&GUI_TEXT_FIELD_READONLY)?GUI_DRAG_COPY:GUI_DRAG_COPY | GUI_DRAG_MOVE, &label,
                                      GUI_DRAG_LABEL_X, GUI_DRAG_LABEL_Y) == 0;
     gui_buffer_free(&label);
 }
@@ -251,6 +255,7 @@ static void drop_text(gui_text_field_t *field, size_t pos, unsigned action) {
 static int field_drag(gui_widget_t *widget, const gui_event_t *event) {
     gui_text_field_t *field = (gui_text_field_t *)widget;
     size_t pos, lo, hi;
+    if((field->flags&GUI_TEXT_FIELD_READONLY)&&(event->type==GUI_DRAG_OVER||event->type==GUI_DROP))return 0;
     switch(event->type) {
     case GUI_DRAG_OVER: {
         unsigned action = gui_drag_take(event, GUI_KIND_TEXT, field->dragged ? GUI_DRAG_MOVE : GUI_DRAG_COPY);
@@ -268,7 +273,7 @@ static int field_drag(gui_widget_t *widget, const gui_event_t *event) {
         drop_text(field, cursor_at(field, event->x), event->code);
         return 1;
     case GUI_DRAG_END:
-        if(field->dragged && event->code == GUI_DRAG_MOVE && selection(field, &lo, &hi)) {
+        if(!(field->flags&GUI_TEXT_FIELD_READONLY)&&field->dragged && event->code == GUI_DRAG_MOVE && selection(field, &lo, &hi)) {
             erase(field, lo, hi);
             changed(field);
         }
@@ -359,12 +364,14 @@ static int field_event(gui_widget_t *widget, const gui_event_t *event) {
         field->cursor = field->length;
         break;
     case KC_BACKSPACE:
+        if(field->flags&GUI_TEXT_FIELD_READONLY)return 1;
         if(selected) erase(field, lo, hi);
         else if(event->mods & INPUT_MOD_CTRL) erase(field, 0, field->cursor);
         else erase(field, gui_edit_prev(field->text, field->cursor), field->cursor);
         changed(field);
         return 1;
     case KC_DELETE:
+        if(field->flags&GUI_TEXT_FIELD_READONLY)return 1;
         if(selected) erase(field, lo, hi);
         else erase(field, field->cursor, gui_edit_next(field->text, field->length, field->cursor));
         changed(field);
@@ -376,6 +383,7 @@ static int field_event(gui_widget_t *widget, const gui_event_t *event) {
         if(event->mods & (INPUT_MOD_CTRL | INPUT_MOD_ALT)) return 0;
         /* Keys without a character (arrows, page keys) stay with the window. */
         if(!keymap_is_text(event->ch)) return 0;
+        if(field->flags&GUI_TEXT_FIELD_READONLY)return 1;
         if(selected) erase(field, lo, hi);
         if(insert(field, event->ch) || selected) changed(field);
         return 1;

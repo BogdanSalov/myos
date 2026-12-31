@@ -492,6 +492,20 @@ static int modern_layout(void) {
     web_page_free(&p);
     return 0;
 }
+static int js_form_state(void){
+    char html[]="<p id=out>Old</p><input id=q value=old><input id=c type=checkbox>"
+        "<select id=s><option value=a>A</option><option value=b>B</option></select>"
+        "<script>const q=document.getElementById('q'),c=document.getElementById('c'),s=document.getElementById('s');"
+        "q.value='new';c.checked=true;s.value='b';"
+        "if(q.value!=='new'||q.getAttribute('value')!=='old'||!c.checked||s.selectedIndex!==1)throw Error('form state');"
+        "q.addEventListener('input',()=>document.getElementById('out').textContent=q.value);</script>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};
+    CHECK(!web_parse_scripted(&r,NULL,NULL,&p)&&!p.script_errors);
+    unsigned input=0;web_form_info_t info;
+    for(size_t i=0;i<p.count;i++)if(p.blocks[i].control&&!web_form_info(&p,p.blocks[i].control,&info)&&info.kind==WEB_FORM_TEXT){input=info.id;CHECK(!strcmp(info.value,"new"));}
+    CHECK(input&&!web_form_set(&p,input,"From GUI",0));
+    CHECK(web_page_tick(&p,NULL)>0&&text_block(&p,"From GUI")!=SIZE_MAX);web_page_free(&p);return 0;
+}
 static int secure_form(void){
     char html[]="<form method=post action='/session'><input type=hidden name=token value=abc>"
         "<input type=password name=password required><button>Login</button></form>";
@@ -655,6 +669,7 @@ int main(void) {
     CHECK(!forms());
     CHECK(!form_controls());
     CHECK(!secure_form());
+    CHECK(!js_form_state());
     web_shutdown();
     puts("webtest: OK");
     return 0;

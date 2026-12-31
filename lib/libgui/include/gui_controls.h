@@ -56,6 +56,7 @@ int gui_list_view_is_selected(const gui_list_view_t *,int row);
 #define GUI_TEXT_FIELD_MAX 4095
 #define GUI_TEXT_FIELD_PASSWORD 1 /* Shown as '*' unless revealed. */
 #define GUI_TEXT_FIELD_ASCII    2 /* Accept only printable ASCII. */
+#define GUI_TEXT_FIELD_READONLY 4 /* Select and copy, but do not edit. */
 
 typedef struct {
     gui_widget_t widget;

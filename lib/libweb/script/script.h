@@ -32,6 +32,7 @@ typedef struct web_script {
     JSRuntime *rt;
     JSContext *ctx;
     lxb_html_document_t *dom;
+    web_document_t *document; /* borrowed from the owning web page */
     uint64_t deadline;
     char *base;
     const web_csp_t *csp; /* immutable, owned by document */

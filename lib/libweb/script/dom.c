@@ -1,6 +1,7 @@
 /* A small, live DOM bridge. Every wrapper references a Lexbor node owned
  * by the document; detached nodes stay alive until the document is destroyed. */
 #include "script.h"
+#include "../html/document.h"
 #include "../style/cascade.h"
 #include <lexbor/dom/interfaces/document.h>
 #include <lexbor/dom/interfaces/element.h>
@@ -568,6 +569,56 @@ static JSValue computed_style(JSContext *ctx,JSValueConst self,int argc,JSValueC
 fail:
     JS_FreeValue(ctx,o);return JS_EXCEPTION;
 }
+/* JS and native widgets share document-owned form state. Unlike the
+ * value/checked attributes, these are current values, not reset defaults. */
+static web_control_t *form_state(JSContext *ctx,JSValueConst self){
+    lxb_dom_node_t *n=node(ctx,self);if(!n)return NULL;
+    return web_form_node(state(ctx)->document,n);
+}
+static JSValue form_value(JSContext *ctx,JSValueConst self){
+    web_control_t *c=form_state(ctx,self);
+    if(!c)return JS_UNDEFINED;
+    if(c->kind!=WEB_FORM_TEXT&&c->kind!=WEB_FORM_PASSWORD&&c->kind!=WEB_FORM_SELECT)return JS_UNDEFINED;
+    return JS_NewString(ctx,c->value?c->value:"");
+}
+static JSValue form_value_set(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
+    if(!argc)return JS_FALSE;JSValueConst val=argv[0];
+    web_control_t *c=form_state(ctx,self);
+    if(!c)return JS_FALSE;
+    if(c->kind!=WEB_FORM_TEXT&&c->kind!=WEB_FORM_PASSWORD&&c->kind!=WEB_FORM_SELECT)return JS_FALSE;
+    size_t len=0;const char *s=JS_ToCStringLen(ctx,&len,val);if(!s)return JS_EXCEPTION;
+    int rc=-1;
+    if(!memchr(s,0,len)&&len<=WEB_FORM_VALUE_MAX&&!mutation(ctx,len)){
+        if(c->kind==WEB_FORM_SELECT){
+            int selected=-1;for(unsigned i=0;i<c->option_count;i++)if(!strcmp(c->option_values[i],s)){selected=(int)i;break;}
+            rc=web_form_update_selection(c,selected);
+        }else rc=web_form_update_node(state(ctx)->document,c,s,0);
+    }
+    JS_FreeCString(ctx,s);
+    return rc?JS_ThrowRangeError(ctx,"form value budget"):JS_TRUE;
+}
+static JSValue form_checked(JSContext *ctx,JSValueConst self){
+    web_control_t *c=form_state(ctx,self);return c&&(c->kind==WEB_FORM_CHECKBOX||c->kind==WEB_FORM_RADIO)?JS_NewBool(ctx,c->checked):JS_UNDEFINED;
+}
+static JSValue form_checked_set(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
+    if(!argc)return JS_FALSE;JSValueConst val=argv[0];
+    web_control_t *c=form_state(ctx,self);
+    if(!c||(c->kind!=WEB_FORM_CHECKBOX&&c->kind!=WEB_FORM_RADIO))return JS_FALSE;
+    int checked=JS_ToBool(ctx,val);if(checked<0||mutation(ctx,0))return JS_EXCEPTION;
+    return web_form_update_node(state(ctx)->document,c,NULL,checked)?JS_FALSE:JS_TRUE;
+}
+static JSValue form_selected(JSContext *ctx,JSValueConst self){
+    web_control_t *c=form_state(ctx,self);return JS_NewInt32(ctx,c&&c->kind==WEB_FORM_SELECT?c->selected:-1);
+}
+static JSValue form_selected_set(JSContext *ctx,JSValueConst self,JSValueConst val){
+    web_control_t *c=form_state(ctx,self);int32_t index;
+    if(JS_ToInt32(ctx,&index,val)||mutation(ctx,0))return JS_EXCEPTION;
+    if(c&&c->kind==WEB_FORM_SELECT){
+        if(index<0||(unsigned)index>=c->option_count)index=-1;
+        if(web_form_update_selection(c,index))return JS_ThrowInternalError(ctx,"selection failed");
+    }
+    return JS_UNDEFINED;
+}
 static const JSCFunctionListEntry methods[]={
     JS_CGETSET_DEF("body",body,NULL), JS_CGETSET_DEF("head",head,NULL), JS_CGETSET_DEF("documentElement",root,NULL),
     JS_CGETSET_DEF("namespaceURI",namespace_uri,NULL), JS_CGETSET_DEF("nodeName",node_name,NULL), JS_CGETSET_DEF("tagName",tag_name,NULL), JS_CGETSET_DEF("localName",local_name,NULL),
@@ -579,6 +630,9 @@ static const JSCFunctionListEntry methods[]={
     JS_CGETSET_DEF("parentNode",parent,NULL), JS_CGETSET_DEF("firstChild",first_child,NULL),
     JS_CGETSET_DEF("nextSibling",next_sibling,NULL), JS_CGETSET_DEF("textContent",get_text,set_text),
     JS_CGETSET_DEF("innerHTML",get_html,set_html),
+    JS_CGETSET_DEF("__formValue",form_value,NULL), JS_CFUNC_DEF("__setFormValue",1,form_value_set),
+    JS_CGETSET_DEF("__formChecked",form_checked,NULL), JS_CFUNC_DEF("__setFormChecked",1,form_checked_set),
+    JS_CGETSET_DEF("__formSelected",form_selected,form_selected_set),
     JS_CFUNC_DEF("createDocumentFragment",0,create_fragment), JS_CFUNC_DEF("insertBefore",2,insert_before),
     JS_CGETSET_DEF("isConnected",is_connected,NULL), JS_CFUNC_DEF("getRootNode",0,root_node),
     JS_CFUNC_DEF("replaceChild",2,replace_child), JS_CFUNC_DEF("matches",1,matches_selector),

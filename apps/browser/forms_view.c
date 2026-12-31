@@ -106,7 +106,7 @@ static int init(browser_view_t *v) {
     v->forms=f;return 0;
 }
 static unsigned widget_kind(const web_form_info_t *i) {
-    return i->disabled || i->readonly?WEB_FORM_UNSUPPORTED:i->kind;
+    return i->disabled || (i->readonly&&!text_kind(i->kind))?WEB_FORM_UNSUPPORTED:i->kind;
 }
 static slot_t *create(browser_view_t *v,const web_form_info_t *i,const web_block_t *b) {
     slot_t *s=calloc(1,sizeof(*s));if(!s)return NULL;
@@ -115,7 +115,7 @@ static slot_t *create(browser_view_t *v,const web_form_info_t *i,const web_block
     snprintf(s->label,sizeof(s->label),"%s",i->kind==WEB_FORM_PASSWORD?"********":i->kind==WEB_FORM_TEXT?i->value:i->label);
     snprintf(s->placeholder,sizeof(s->placeholder),"%s",i->placeholder);
     if(text_kind(s->kind)){
-        gui_text_field_init(&s->u.field,(gui_rect_t){0},s->text,i->capacity,s->kind==WEB_FORM_PASSWORD?GUI_TEXT_FIELD_PASSWORD:0);
+        gui_text_field_init(&s->u.field,(gui_rect_t){0},s->text,i->capacity,(s->kind==WEB_FORM_PASSWORD?GUI_TEXT_FIELD_PASSWORD:0)|(i->readonly?GUI_TEXT_FIELD_READONLY:0));
         s->u.field.placeholder=s->placeholder;s->u.field.data=s;
         s->u.field.changed=changed;s->u.field.activate=submit;
         s->u.field.background=b->background==WEB_TRANSPARENT?0xffffff:b->background;
@@ -160,7 +160,13 @@ void browser_forms_sync(browser_view_t *v) {
         if(!s)continue;
         s->used=1;s->position=l->position;s->pin_top=l->pin_top;s->pin_origin=l->pin_origin;s->document_bounds=(gui_rect_t){l->x,l->y,l->w,l->h};
         if(s->kind==WEB_FORM_CHECKBOX||s->kind==WEB_FORM_RADIO)s->u.check.checked=i.checked;
-        if(s->kind==WEB_FORM_SELECT)gui_combo_set(&s->u.combo,i.selected);
+        if(s->kind==WEB_FORM_SELECT){
+            s->u.combo.count=(int)i.option_count;s->u.combo.selected=i.selected;
+            for(unsigned n=0;n<i.option_count;n++){snprintf(s->option_text[n],sizeof(s->option_text[n]),"%s",i.options[n]);s->option_labels[n]=s->option_text[n];}
+        }
+        if(text_kind(s->kind)){
+            s->u.field.flags=(s->kind==WEB_FORM_PASSWORD?GUI_TEXT_FIELD_PASSWORD:0)|(i.readonly?GUI_TEXT_FIELD_READONLY:0);
+        }
         if(text_kind(s->kind)&&strcmp(s->text,i.value)){s->restoring=1;gui_text_field_set_text(&s->u.field,i.value);s->restoring=0;}
     }
     for(unsigned i=0;i<WEB_FORM_MAX;i++)if(f->slots[i]&&!f->slots[i]->used)remove_slot(f,i);

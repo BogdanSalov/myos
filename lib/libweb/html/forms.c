@@ -104,7 +104,10 @@ unsigned web_form_register(web_document_t *d,lxb_dom_node_t *n) {
     if(k==WEB_FORM_NONE)return 0;
     web_control_t *c=find(d,n);
     if(c){
-        c->disabled=disabled(n) || k!=c->kind;
+        /* JS may toggle input.type between password and text. The native
+         * widget must follow the new type so a password is never painted as text. */
+        if(text_kind(k)&&text_kind(c->kind))c->kind=k;
+        c->disabled=disabled(n) || k!=c->kind || (k==WEB_FORM_SELECT&&!c->option_count);
         c->readonly=has(n,"readonly");
         return (unsigned)(c-d->controls)+1;
     }
@@ -116,6 +119,10 @@ unsigned web_form_register(web_document_t *d,lxb_dom_node_t *n) {
         n->local_name==LXB_TAG_BUTTON?node_text(n,255):
         (k==WEB_FORM_SUBMIT||k==WEB_FORM_BUTTON||k==WEB_FORM_RESET)?attribute(n,"value",255):strdup("");
     char *placeholder=attribute(n,"placeholder",255);
+    if(label&&!*label&&(k==WEB_FORM_BUTTON||k==WEB_FORM_RESET||k==WEB_FORM_SUBMIT)){
+        char *accessible=attribute(n,"aria-label",255);
+        if(accessible&&*accessible){free(label);label=accessible;}else free(accessible);
+    }
     if(label && !*label&&(k==WEB_FORM_SUBMIT||k==WEB_FORM_RESET||k==WEB_FORM_BUTTON)){free(label);label=strdup(k==WEB_FORM_SUBMIT?"Submit":k==WEB_FORM_RESET?"Reset":"Button");}
     if(!value || !label || !placeholder){free(value);free(label);free(placeholder);return 0;}
     /* Search textareas are deliberately a single-line entry in this version. */
@@ -147,14 +154,16 @@ int web_form_info(const web_page_t *p,unsigned id,web_form_info_t *out) {
         .option_count=c->option_count,.selected=c->selected,.options=(const char *const *)c->options};
     return 0;
 }
-int web_form_set(web_page_t *p,unsigned id,const char *value,int checked) {
-    web_control_t *c=control(p,id);
-    if(!c || c->disabled || c->readonly || disabled(c->node) || kind(c->node)!=c->kind)return -1;
+web_control_t *web_form_node(web_document_t *d,lxb_dom_node_t *n){
+    if(!d||!n||n->type!=LXB_DOM_NODE_TYPE_ELEMENT||n->ns!=LXB_NS_HTML)return NULL;
+    unsigned id=web_form_register(d,n);return id?&d->controls[id-1]:NULL;
+}
+int web_form_update_node(web_document_t *d,web_control_t *c,const char *value,int checked){
+    if(!c||kind(c->node)!=c->kind)return -1;
     if(c->kind==WEB_FORM_CHECKBOX){c->checked=!!checked;return 0;}
     if(c->kind==WEB_FORM_RADIO){
-        if(!checked)return 0;
+        if(!checked){c->checked=0;return 0;}
         size_t len=0;const char *name=attr(c->node,"name",&len);
-        web_document_t *d=p->document;
         if(len)for(unsigned i=0;i<d->control_count;i++){
             web_control_t *other=&d->controls[i];size_t n=0;
             if(other==c||other->kind!=WEB_FORM_RADIO||owner(other->node)!=owner(c->node))continue;
@@ -165,15 +174,35 @@ int web_form_set(web_page_t *p,unsigned id,const char *value,int checked) {
     }
     if(!text_kind(c->kind) || !value || strlen(value)>=c->capacity ||
        strpbrk(value,"\r\n"))return -1;
-    if(!strcmp(value,c->value))return 0;
+    if(c->value&&!strcmp(value,c->value))return 0;
     char *s=strdup(value);if(!s)return -1;
     secure_free(c->value);c->value=s;return 0;
 }
+static void edit_events(web_document_t *d,web_control_t *c,int change){
+    if(!d->script)return;
+    web_script_dispatch(d->script,c->node,"input");
+    if(change)web_script_dispatch(d->script,c->node,"change");
+}
+int web_form_set(web_page_t *p,unsigned id,const char *value,int checked){
+    web_control_t *c=control(p,id);
+    if(!c||c->disabled||c->readonly||disabled(c->node))return -1;
+    if(c->kind==WEB_FORM_RADIO&&!checked)return 0;
+    if(web_form_update_node(p->document,c,value,checked))return -1;
+    unsigned old=p->document->script?p->document->script->callback_errors:0;
+    edit_events(p->document,c,!text_kind(c->kind));
+    if(p->document->script)p->script_errors+=p->document->script->callback_errors-old;return 0;
+}
+int web_form_update_selection(web_control_t *c,int selected){
+    if(!c||c->kind!=WEB_FORM_SELECT||selected<-1||(selected>=0&&(unsigned)selected>=c->option_count))return -1;
+    char *value=strdup(selected<0?"":c->option_values[selected]);if(!value)return -1;
+    secure_free(c->value);c->value=value;c->selected=selected;return 0;
+}
 int web_form_select(web_page_t *p,unsigned id,int selected){
     web_control_t *c=control(p,id);
-    if(!c||c->kind!=WEB_FORM_SELECT||c->disabled||disabled(c->node)||selected<0||(unsigned)selected>=c->option_count)return -1;
-    char *value=strdup(c->option_values[selected]);if(!value)return -1;
-    secure_free(c->value);c->value=value;c->selected=selected;return 0;
+    if(!c||c->disabled||disabled(c->node)||selected<0||web_form_update_selection(c,selected))return -1;
+    unsigned old=p->document->script?p->document->script->callback_errors:0;
+    edit_events(p->document,c,1);
+    if(p->document->script)p->script_errors+=p->document->script->callback_errors-old;return 0;
 }
 static lxb_dom_node_t *owner(lxb_dom_node_t *n) {
     if(has(n,"form"))return NULL; /* External form association not yet supported. */
@@ -300,6 +329,16 @@ static char *form_build(web_page_t *p,unsigned id,char *error,size_t size,char *
         if(k==WEB_FORM_SUBMIT && n!=submitter)continue;
         if((k==WEB_FORM_CHECKBOX||k==WEB_FORM_RADIO) && !(state?state->checked:has(n,"checked"))){
             if(k==WEB_FORM_CHECKBOX&&has(n,"required")){free(url);return fail(error,size,"A required checkbox is unchecked");}
+            if(k==WEB_FORM_RADIO&&has(n,"required")){
+                int chosen=0;
+                for(unsigned i=0;i<d->control_count;i++){
+                    web_control_t *a=&d->controls[i];size_t an=0;
+                    if(a->kind!=WEB_FORM_RADIO||!a->checked||disabled(a->node)||owner(a->node)!=form)continue;
+                    const char *key=attr(a->node,"name",&an);
+                    if(nl&&key&&nl==an&&!memcmp(name,key,nl)){chosen=1;break;}
+                }
+                if(!chosen){free(url);return fail(error,size,"A required radio group has no selection");}
+            }
             continue;
         }
         char *temp=NULL;

@@ -628,6 +628,7 @@ static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,we
         if(scripted && !csp && visited<16384 && !(cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE))) {
             d->script=web_script_create(doc,d->base,&d->csp);
             if(d->script) {
+                d->script->document=d;
                 d->script->viewport=viewport>0?viewport:1024;
                 d->script->session=session;
                 out->script_errors=web_script_run_document(d->script,d->base,session,cancel);

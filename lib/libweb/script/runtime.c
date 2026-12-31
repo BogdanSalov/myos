@@ -1,6 +1,8 @@
 /* QuickJS core only. Modules are bounded, same-origin JavaScript resources;
  * no std/os bindings, native modules, filesystem or arbitrary module paths. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "script.h"
 #include <stdlib.h>
 #include <string.h>
