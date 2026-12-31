@@ -1,7 +1,6 @@
 #include <web.h>
 #include "../style/cascade.h"
 #include "document.h"
-#include "../network/session.h"
 #include "../image/svg.h"
 #include <lexbor/html/serialize.h>
 #include <lexbor/dom/interfaces/character_data.h>

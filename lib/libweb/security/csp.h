@@ -7,6 +7,7 @@ typedef enum {
     CSP_EVAL, CSP_FORM
 } web_csp_kind_t;
 /* state 0: absent, 1: complete, 2: invalid or overflowed (fail closed). */
+void web_session_set_csp(web_session_t *,const web_csp_t *);
 void web_csp_append(char *,int *,const char *,size_t);
 int web_csp_runtime_allowed(const web_csp_t *);
 int web_csp_has_directive(const web_csp_t *,const char *);
