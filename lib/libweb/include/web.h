@@ -78,6 +78,7 @@ typedef struct {
     int overflow_x,overflow_y,text_ellipsis;
     int translate_x,translate_y,translate_percent;
     int transform_scale,origin_x,origin_y,origin_set;
+    int opacity_set,opacity,affine_set;double affine[6];
     int z_index,z_set;
     int animation_ms,animation_delay,animation_repeat,animation_fill,animation_ease;
     int animation_defined,animation_from[2],animation_to[2];
@@ -111,6 +112,7 @@ typedef struct {
 typedef struct {
     char *text, *href, *anchor;
     uint32_t color;
+    unsigned char color_alpha,background_alpha,color_alpha_set,background_alpha_set;
     int scale;
     char font_family[64],font_local[64];int font_weight,font_italic,font_px;
     unsigned font_resource;
@@ -201,6 +203,7 @@ int web_session_submit(web_session_t *,const web_form_request_t *,const int *can
 typedef struct { size_t block, start, length; int x,y,w,h; int position,pin_top,pin_origin; size_t clip_parent,stack_parent; int ellipsis,visual_scale,vertical_align; } web_line_t;
 typedef struct { int x,y,w,h,border; uint32_t background,border_color; int radius; int position,pin_top,pin_origin; int hidden;
     size_t clip_parent,block,stack_parent; int overflow_x,overflow_y,z_index,stack_context;
+    int opacity_set,opacity,affine_set,origin_x,origin_y;double affine[6];unsigned char background_alpha,background_alpha_set;
     int corners[4],border_sides[4];uint32_t border_colors[4];
     size_t line_first,line_end,box_end;
     void *node;
@@ -221,6 +224,7 @@ int web_layout_styled(const web_page_t *,int width,int zoom,web_measure_t,web_st
 void web_layout_free(web_layout_t *);
 /* In-place paint geometry animation. No HTML parse or layout is performed. */
 int web_layout_animate(web_layout_t *,uint64_t now_ms);
+void web_layout_local_point(const web_layout_t *,size_t parent,int scroll,int *x,int *y);
 int web_layout_scroll_at(web_layout_t *,int x,int y,int page_scroll,int delta,int horizontal);
 void web_layout_transitions(web_layout_t *next,const web_layout_t *previous);
 /* Convert document Y to viewport Y consistently for paint and hit testing. */

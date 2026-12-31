@@ -6,6 +6,7 @@
 #include <strings.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 
 enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, BASIS, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, GRADIENT, SHADOW, OPACITY, WHITE_SPACE, DECORATION, MIN_HEIGHT, MIN_WIDTH, MAX_HEIGHT, ROW_GAP, COLUMN_GAP, ORDER, SELF_ALIGN, LINE_HEIGHT, VISIBILITY, POINTER_EVENTS, TEXT_TRANSFORM, LIST_STYLE, ASPECT_RATIO, BG_SIZE, BG_POSITION, BG_REPEAT, OVERFLOW_X, OVERFLOW_Y, TEXT_OVERFLOW, TRANSLATE, WRAP, GRID_ROWS, GRID_COL, GRID_ROW, OBJECT_FIT, OBJECT_POSITION, TEXT_INDENT, DECOR_COLOR, DECOR_THICKNESS, FONT_FAMILY, FONT_WEIGHT, FONT_STYLE, CORNER_TL, CORNER_TR, CORNER_BR, CORNER_BL, BORDER_T, BORDER_R, BORDER_B, BORDER_L, BORDER_CT, BORDER_CR, BORDER_CB, BORDER_CL, Z_INDEX, ANIM_NAME, ANIM_DURATION, ANIM_DELAY, ANIM_REPEAT, ANIM_FILL, ANIM_EASE, TRANSITION, TRANSFORM_ORIGIN, LETTER_SPACING, WORD_SPACING, VERTICAL_ALIGN, LINE_CLAMP, SVG_FILL, SVG_STROKE, PROPERTIES };
 typedef struct {
@@ -20,15 +21,6 @@ typedef struct {
     const lxb_css_rule_declaration_list_t *declarations;
 } match_t;
 
-static uint32_t blend(uint32_t color,uint32_t base,unsigned alpha) {
-    if(base==WEB_TRANSPARENT)base=0xffffff;
-    uint32_t out=0;
-    for(unsigned shift=0;shift<24;shift+=8) {
-        unsigned a=(color>>shift)&255,b=(base>>shift)&255;
-        out|=((a*alpha+b*(255-alpha)+127)/255)<<shift;
-    }
-    return out;
-}
 static int component(const lxb_css_value_number_percentage_t *v,double scale) {
     double n;
     if(v->type==LXB_CSS_VALUE__PERCENTAGE)n=v->u.percentage.num*scale/100.0;
@@ -231,6 +223,44 @@ static int animation_name(const char *s){
     for(;*s;s++)if(!((*s>='a'&&*s<='z')||(*s>='A'&&*s<='Z')||(*s>='0'&&*s<='9')||*s=='_'||*s=='-'))return 0;
     return 1;
 }
+/* CSS 2D transform list; matrix multiplication is in declaration order. */
+static void affine_mul(double a[6],const double b[6]){
+    double r[6]={a[0]*b[0]+a[2]*b[1],a[1]*b[0]+a[3]*b[1],a[0]*b[2]+a[2]*b[3],a[1]*b[2]+a[3]*b[3],a[0]*b[4]+a[2]*b[5]+a[4],a[1]*b[4]+a[3]*b[5]+a[5]};
+    memcpy(a,r,sizeof(r));
+}
+static int affine_parse(match_t *m,const char *s,double out[6]){
+    double a[6]={1,0,0,1,0,0};unsigned count=0;
+    while(*s){
+        while(*s==' '||*s=='\t')s++;if(!*s)break;if(++count>12)return 0;
+        const char *open=strchr(s,'('),*close=open?strchr(open+1,')'):NULL;if(!open||!close||open-s>16||close-open>200)return 0;
+        char name[17],args[201];memcpy(name,s,open-s);name[open-s]=0;memcpy(args,open+1,close-open-1);args[close-open-1]=0;
+        double b[6]={1,0,0,1,0,0},num[6];char unit[6][12];unsigned n=0;char *p=args;
+        while(*p){
+            while(*p==' '||*p=='\t'||*p==',')p++;if(!*p)break;if(n==6)return 0;
+            char *end;double v=strtod(p,&end);if(end==p||!isfinite(v)||fabs(v)>100000)return 0;num[n]=v;p=end;
+            size_t u=0;while(*p&&*p!=' '&&*p!='\t'&&*p!=','){if(u==11)return 0;unit[n][u++]=*p++;}unit[n][u]=0;n++;
+        }
+        if(!strcmp(name,"matrix")&&n==6){for(unsigned i=0;i<6;i++){if(unit[i][0])return 0;b[i]=num[i];}}
+        else if(!strcmp(name,"rotate")&&n==1){
+            double angle=num[0];if(!strcmp(unit[0],"deg"))angle*=3.141592653589793/180;else if(!strcmp(unit[0],"turn"))angle*=6.283185307179586;else if(strcmp(unit[0],"rad")&&(unit[0][0]||angle))return 0;
+            b[0]=b[3]=cos(angle);b[1]=sin(angle);b[2]=-b[1];
+        }else if((!strcmp(name,"scale")||!strcmp(name,"scaleX")||!strcmp(name,"scaleY"))&&(n==1||(!strcmp(name,"scale")&&n==2))){
+            if(unit[0][0]||(n==2&&unit[1][0]))return 0;
+            b[0]=!strcmp(name,"scaleY")?1:num[0];b[3]=!strcmp(name,"scaleX")?1:n==2?num[1]:num[0];
+        }else if((!strcmp(name,"translate")||!strcmp(name,"translateX")||!strcmp(name,"translateY"))&&(n==1||(!strcmp(name,"translate")&&n==2))){
+            int v[2]={0};for(unsigned i=0;i<n;i++){
+                char len[64];int pct;snprintf(len,sizeof(len),"%.5f%s",num[i],unit[i]);if(!signed_length(m,len,&v[i],&pct)||pct)return 0;
+            }
+            b[4]=!strcmp(name,"translateY")?0:v[0];b[5]=!strcmp(name,"translateY")?v[0]:v[1];
+        }else if((!strcmp(name,"skewX")||!strcmp(name,"skewY"))&&n==1){
+            double angle=num[0];if(!strcmp(unit[0],"deg"))angle*=3.141592653589793/180;else if(strcmp(unit[0],"rad"))return 0;
+            double k=tan(angle);if(!isfinite(k)||fabs(k)>16)return 0;b[!strcmp(name,"skewX")?2:1]=k;
+        }else return 0;
+        affine_mul(a,b);for(unsigned i=0;i<6;i++)if(!isfinite(a[i])||fabs(a[i])>(i<4?16:32768))return 0;
+        s=close+1;
+    }
+    double det=a[0]*a[3]-a[1]*a[2];if(!count||fabs(det)<0.0001)return 0;memcpy(out,a,sizeof(a));return 1;
+}
 static int logical(match_t *m,const char *name,const char *value,uint64_t rank){
     web_box_style_t *b=&m->style->box;int n=0,pct=0,automatic=0;
     const char *p=value;
@@ -384,11 +414,18 @@ static int logical(match_t *m,const char *name,const char *value,uint64_t rank){
     }
     if(!strcmp(name,"transform")||!strcmp(name,"translate")){
         int x=0,y=0,xp=0,yp=0,scale=0;
+        if(!strcmp(name,"transform")&&strcmp(value,"none")){
+            const char *end=strchr(value,')');int multiple=end&&end[1];
+            if(multiple||!strncmp(value,"rotate(",7)||!strncmp(value,"matrix(",7)||!strncmp(value,"skew",4)||!strncmp(value,"scaleX(",7)||!strncmp(value,"scaleY(",7)||(!strncmp(value,"scale(",6)&&strchr(value,','))){
+                double a[6];if(!affine_parse(m,value,a))return 0;
+                if(rank_set(m,TRANSLATE,rank)){memcpy(b->affine,a,sizeof(a));b->affine_set=1;b->translate_x=b->translate_y=b->translate_percent=b->transform_scale=0;}return 1;
+            }
+        }
         if(!strcmp(name,"transform")&&!strncmp(value,"scale(",6)){
             char *end;double n=strtod(value+6,&end);
             if(end==value+6||strcmp(end,")")||!(n>=0.25&&n<=4))return 0;
             scale=(int)(n*1000+0.5);
-            if(rank_set(m,TRANSLATE,rank)){b->transform_scale=scale;b->translate_x=b->translate_y=b->translate_percent=0;}return 1;
+            if(rank_set(m,TRANSLATE,rank)){b->transform_scale=scale;b->affine_set=0;b->translate_x=b->translate_y=b->translate_percent=0;}return 1;
         }
         if(strcmp(value,"none")){
             char a[48],z[48];int used=0;
@@ -403,7 +440,7 @@ static int logical(match_t *m,const char *name,const char *value,uint64_t rank){
             }
             if(!signed_length(m,a,&x,&xp)||!signed_length(m,z,&y,&yp))return 0;
         }
-        if(rank_set(m,TRANSLATE,rank)){b->translate_x=x;b->translate_y=y;b->translate_percent=xp|(yp<<1);b->transform_scale=0;}
+        if(rank_set(m,TRANSLATE,rank)){b->translate_x=x;b->translate_y=y;b->translate_percent=xp|(yp<<1);b->transform_scale=0;b->affine_set=0;}
         return 1;
     }
     if(!strcmp(name,"grid-template-columns")||!strcmp(name,"grid-template-rows")){
@@ -1053,12 +1090,11 @@ static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_
         }
         case LXB_CSS_PROPERTY_COLOR:
             k=COLOR; if(!rgba(d->u.color,&v,&alpha)) continue;
-            if(v==WEB_TRANSPARENT)v=m->inherited_background==WEB_TRANSPARENT?0xffffff:m->inherited_background;
-            else v=blend(v,m->inherited_background,alpha);
+            if(v==WEB_TRANSPARENT){v=0;alpha=0;}
             break;
         case LXB_CSS_PROPERTY_BACKGROUND_COLOR:
             k=BACKGROUND; if(!rgba(d->u.background_color,&v,&alpha)) continue;
-            if(v!=WEB_TRANSPARENT){if(!alpha)v=WEB_TRANSPARENT;else v=blend(v,m->inherited_background,alpha);}
+            if(v==WEB_TRANSPARENT||!alpha){v=WEB_TRANSPARENT;alpha=0;}
             break;
         case LXB_CSS_PROPERTY_DISPLAY:
             k=DISPLAY;
@@ -1142,8 +1178,8 @@ static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_
         }
         if(rank<m->rank[k]) continue;
         m->rank[k]=rank;
-        if(k==COLOR) m->style->color=v;
-        else if(k==BACKGROUND) m->style->background=v;
+        if(k==COLOR){m->style->color=v;m->style->color_alpha_set=1;m->style->color_alpha=(unsigned char)alpha;}
+        else if(k==BACKGROUND){m->style->background=v;m->style->background_alpha_set=1;m->style->background_alpha=(unsigned char)alpha;}
         else if(k==SCALE){m->style->font_px=(int)v;m->style->scale=v<18?1:v<30?2:3;}
         else if(k==FONT_WEIGHT)m->style->font_weight=(int)v;
         else if(k==FONT_STYLE)m->style->font_italic=(int)v;
@@ -1425,16 +1461,13 @@ void web_cascade_apply(web_cascade_t *c,lxb_dom_node_t *node,web_style_t *style)
         style->box.animation_defined=1;memcpy(style->box.animation_from,c->keyframes[i].from,sizeof(style->box.animation_from));memcpy(style->box.animation_to,c->keyframes[i].to,sizeof(style->box.animation_to));break;
     }
     if(node->local_name==LXB_TAG_HTML&&style->font_px)c->root_font_px=style->font_px;
-    if(m.opacity<255) {
-        style->color=blend(style->color,m.inherited_background,(unsigned)m.opacity);
-        if(style->background!=WEB_TRANSPARENT)style->background=blend(style->background,m.inherited_background,(unsigned)m.opacity);
-    }
+    if(m.opacity<255){style->box.opacity_set=1;style->box.opacity=m.opacity;}
 }
 
 int web_css_keyframe_translation(const char *s,size_t n,int xy[2]){
     if(!s||!n||n>256)return 0;
     char value[257];memcpy(value,s,n);value[n]=0;
     web_style_t style={0};match_t m={.style=&style,.inherited_scale=1,.viewport=1024};
-    if(!logical(&m,"transform",value,1)||style.box.translate_percent||style.box.transform_scale)return 0;
+    if(!logical(&m,"transform",value,1)||style.box.translate_percent||style.box.transform_scale||style.box.affine_set)return 0;
     xy[0]=style.box.translate_x;xy[1]=style.box.translate_y;return 1;
 }

@@ -781,6 +781,13 @@ static int svg_references(void){
     int found=0;for(size_t i=0;i<p.count;i++)if(p.blocks[i].pixels.rgba){const gd_rgba_t *v=&p.blocks[i].pixels;CHECK(v->width==12&&v->height==12);const unsigned char *pixel=v->rgba+(3*v->width+3)*4;CHECK(pixel[0]>240&&pixel[1]<10&&pixel[2]<10&&pixel[3]>240);found=1;}
     CHECK(found);web_page_free(&p);return 0;
 }
+static int alpha_and_affine(void){
+    char html[]="<div style='width:80px;height:40px;opacity:.5;background-color:rgba(255,0,0,.25);transform:rotate(90deg) translateX(5px)'>Turn</div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p)&&!web_layout(&p,200,measure,NULL,&l));
+    CHECK(l.box_count&&l.boxes[0].opacity_set&&l.boxes[0].opacity==128&&l.boxes[0].affine_set&&l.boxes[0].background_alpha>=63&&l.boxes[0].background_alpha<=64);
+    CHECK(l.paint_count&&l.paint[l.paint_count-1].is_box==2);web_layout_free(&l);web_page_free(&p);return 0;
+}
 int main(void) {
     CHECK(web_init()==0);
     char *url=web_url("https://example.com/a/b","../next");
@@ -864,6 +871,7 @@ int main(void) {
     CHECK(!root_layout());
     CHECK(!css_shorthand_text());
     CHECK(!svg_references());
+    CHECK(!alpha_and_affine());
     CHECK(!image_and_text_properties());
     web_shutdown();
     puts("webtest: OK");

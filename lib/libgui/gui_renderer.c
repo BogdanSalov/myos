@@ -33,7 +33,7 @@ int gui_renderer_begin(gui_renderer_t *renderer, gui_rect_t damage) {
     release_images(renderer);
     renderer->clip = renderer->damage = damage;
     renderer->count = renderer->strings_size = 0;
-    renderer->failed = 0;
+    renderer->failed = 0;renderer->alpha=255;
     renderer->drawing = 1;
     return 0;
 }
@@ -103,7 +103,7 @@ static gui_draw_command_t *record(gui_renderer_t *renderer, gui_draw_kind_t kind
 
     renderer->commands[renderer->count++] = (gui_draw_command_t){
         .kind = kind, .clip = clip, .bounds = bounds, .color = color,
-        .scale = scale, .text_offset = offset,
+        .scale = scale, .text_offset = offset,.alpha=renderer->alpha,
     };
     return &renderer->commands[renderer->count - 1];
 
@@ -112,6 +112,16 @@ out_of_memory:
     return NULL;
 }
 
+void gui_render_alpha(gui_renderer_t *r,unsigned a){r->alpha=a>255?255:a;}
+void gui_render_layer_begin(gui_renderer_t *r,unsigned a,const double m[6]){
+    gui_rect_t clip=r->clip;r->clip=r->damage;
+    gui_draw_command_t *cmd=record(r,GUI_DRAW_LAYER_BEGIN,r->damage,0,0,NULL);
+    if(cmd){cmd->alpha=a>255?255:a;cmd->clip=clip;if(m)memcpy(cmd->matrix,m,sizeof(cmd->matrix));else{cmd->matrix[0]=1;cmd->matrix[3]=1;}}
+    r->clip=clip;
+}
+void gui_render_layer_end(gui_renderer_t *r){
+    gui_rect_t clip=r->clip;r->clip=r->damage;record(r,GUI_DRAW_LAYER_END,r->damage,0,0,NULL);r->clip=clip;
+}
 void gui_render_fill(gui_renderer_t *renderer, gui_rect_t rect, uint32_t color) {
     record(renderer, GUI_DRAW_FILL, rect, color, 0, NULL);
 }

@@ -12,6 +12,7 @@ struct web_css_var {web_css_var_t *next,*allocated;uint64_t rank;char name[64],v
 typedef struct {
     web_css_var_t *scope;
     uint32_t color,background;
+    unsigned char color_alpha,background_alpha,color_alpha_set,background_alpha_set;
     int scale,display,parent_display,align,whitespace,decoration;
     char font_family[64],font_local[64];const char *font_remote;int font_weight,font_italic,font_px;
     int line_height,hidden,pointer_none,transform,list_style;
