@@ -265,6 +265,7 @@ static int loop_once(mx_handle_t service, int limit) {
     }
     clients_drop_dead();
     draw_frame(ticks());
+    window_notify_metrics();
     return 0;
 }
 
