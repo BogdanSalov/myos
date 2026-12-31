@@ -492,6 +492,22 @@ static int modern_layout(void) {
     web_page_free(&p);
     return 0;
 }
+static int secure_form(void){
+    char html[]="<form method=post action='/session'><input type=hidden name=token value=abc>"
+        "<input type=password name=password required><button>Login</button></form>";
+    web_response_t r={.body=html,.url="https://example.com/login",.mime="text/html",.size=sizeof(html)-1,.has_csp=1,.csp="form-action 'self'"};
+    web_page_t p={0};CHECK(!web_parse(&r,&p));unsigned pass=0,submit=0;web_form_info_t info;char error[128];
+    for(size_t i=0;i<p.count;i++)if(p.blocks[i].control&&!web_form_info(&p,p.blocks[i].control,&info)){
+        if(info.kind==WEB_FORM_PASSWORD)pass=info.id;if(info.kind==WEB_FORM_SUBMIT)submit=info.id;
+    }
+    CHECK(pass&&submit&&!web_form_set(&p,pass,"a+b & c",0));
+    web_form_request_t *q=web_form_prepare(&p,submit,error,sizeof(error));
+    CHECK(q&&q->body&&!strcmp(q->body,"token=abc&password=a%2Bb+%26+c")&&!strcmp(q->url,"https://example.com/session"));
+    web_form_request_free(q);web_page_free(&p);
+    strcpy(r.csp,"form-action 'none'");CHECK(!web_parse(&r,&p));CHECK(!web_form_prepare(&p,submit,error,sizeof(error)));web_page_free(&p);
+    r.url="http://example.com/login";strcpy(r.csp,"form-action 'self'");CHECK(!web_parse(&r,&p));CHECK(!web_form_prepare(&p,submit,error,sizeof(error)));web_page_free(&p);
+    return 0;
+}
 static int form_controls(void){
     char html[]="<form action='/search'><input type=password name=p><button type=button>Menu</button>"
         "<select name=lang><option value=uk>Ukrainian</option><option value=en selected>English</option></select>"
@@ -545,6 +561,8 @@ static int forms(void) {
     url=web_form_submit(&p,submit,error,sizeof(error));
     CHECK(url && !strstr(url,"exact="));free(url);
     CHECK(!web_form_submit(&p,post,error,sizeof(error)));
+    web_form_request_t *request=web_form_prepare(&p,post,error,sizeof(error));
+    CHECK(request&&request->body&&!strcmp(request->body,"q=Old")&&!strcmp(request->url,"https://example.com/other"));web_form_request_free(request);
     CHECK(!web_form_submit(&p,cross,error,sizeof(error)));
     CHECK(!web_layout(&p,400,measure,NULL,&l));
     unsigned found=0;
@@ -636,6 +654,7 @@ int main(void) {
     CHECK(!modern_layout());
     CHECK(!forms());
     CHECK(!form_controls());
+    CHECK(!secure_form());
     web_shutdown();
     puts("webtest: OK");
     return 0;

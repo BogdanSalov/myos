@@ -49,11 +49,10 @@ static void submit(void *data) {
         }
         return;
     }
-    char error[160];
-    char *url=web_form_submit(&s->view->tab->page,s->id,error,sizeof(error));
-    if(!url){report(s,error);return;}
-    if(s->view->navigate)s->view->navigate(url);
-    free(url);
+    char error[160]={0};
+    web_form_request_t *r=web_form_prepare(&s->view->tab->page,s->id,error,sizeof(error));
+    if(!r){report(s,error[0]?error:"Cannot submit form");return;}
+    if(s->view->navigate_form)s->view->navigate_form(r);else web_form_request_free(r);
 }
 static void changed(void *data) {
     slot_t *s=data;

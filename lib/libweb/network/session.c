@@ -105,6 +105,38 @@ int web_session_fetch(web_session_t *s,const char *url,const int *cancel,web_res
     }
     return 0;
 }
+/* Only explicit form navigation may issue a credential-bearing POST. Keep
+ * the cookie jar on the exact origin and validate every redirect before I/O.
+ * 307/308 retain the body only on the same HTTPS origin. */
+int web_session_submit(web_session_t *s,const web_form_request_t *r,const int *cancel,web_response_t *out){
+    if(!out)return -1;memset(out,0,sizeof(*out));
+    if(!s||!r||!r->url||!r->base||!web_same_origin(r->base,r->url)||
+       (r->body&&(strncasecmp(r->base,"https://",8)||strlen(r->body)>WEB_URL_MAX))||
+       !memchr(r->csp,0,sizeof(r->csp))){
+        snprintf(out->error,sizeof(out->error),"Unsafe form request");return -1;
+    }
+    web_csp_t policy={.state=r->csp_state};memcpy(policy.text,r->csp,sizeof(policy.text));
+    if(!web_csp_allow(&policy,CSP_FORM,r->base,r->url,NULL,0,NULL,0)){
+        snprintf(out->error,sizeof(out->error),"Form blocked by CSP");return -1;
+    }
+    char *next=strdup(r->url);if(!next)return -1;
+    clear_cache(s);free(s->base);s->base=NULL;s->passive=0;reset_origin(s,r->base);
+    const char *body=r->body;
+    for(unsigned hop=0;hop<=5;hop++){
+        if(cancel&&__atomic_load_n(cancel,__ATOMIC_ACQUIRE)){free(next);return -1;}
+        if(web_fetch_request(next,cancel,out,0,0,s->cookies,WEB_BODY_MAX,client_for(s,0,s->cookies),body,r->base)){free(next);return -1;}
+        long status=out->status;
+        if(status<300||status>=400){free(next);return 0;}
+        if(hop==5||!out->redirect||!web_same_origin(r->base,out->redirect)||
+           !web_csp_allow(&policy,CSP_FORM,r->base,out->redirect,NULL,0,NULL,0)){
+            web_response_free(out);free(next);snprintf(out->error,sizeof(out->error),"Form redirect blocked");return -1;
+        }
+        if(status==301||status==302||status==303)body=NULL;
+        else if(status!=307&&status!=308){web_response_free(out);free(next);snprintf(out->error,sizeof(out->error),"Unsupported form redirect");return -1;}
+        free(next);next=out->redirect;out->redirect=NULL;web_response_free(out);
+    }
+    free(next);return -1;
+}
 void web_session_begin_document(web_session_t *s,const char *base,int passive) {
     if(!s) return;
     clear_cache(s); free(s->base); s->base=base?strdup(base):NULL;

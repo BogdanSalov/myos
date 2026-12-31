@@ -72,8 +72,8 @@ static size_t headers(char *data,size_t size,size_t count,void *ctx) {
     else if(n && (data[0]==' '||data[0]=='\t') && t->r->has_csp)t->r->has_csp=2;
     return n;
 }
-int web_fetch_reuse(const char *url,const int *cancel,web_response_t *out,
-                    int resource,int redirects,CURLSH *cookies,size_t limit,CURL *client) {
+int web_fetch_request(const char *url,const int *cancel,web_response_t *out,
+                    int resource,int redirects,CURLSH *cookies,size_t limit,CURL *client,const char *post,const char *base) {
     if(!out) return -1;
     memset(out, 0, sizeof(*out));
     char *safe = web_url(NULL, url);
@@ -83,8 +83,27 @@ int web_fetch_reuse(const char *url,const int *cancel,web_response_t *out,
     if(client) curl_easy_reset(c);
     transfer_t t = {out, cancel, 0, limit};
     CURLcode code;
+    struct curl_slist *request_headers=NULL;
 #define SET(k, v) do { code = curl_easy_setopt(c, k, v); if(code) goto finish; } while(0)
     SET(CURLOPT_URL, safe);
+    if(post){
+        SET(CURLOPT_POST,1L);
+        SET(CURLOPT_POSTFIELDSIZE_LARGE,(curl_off_t)strlen(post));
+        SET(CURLOPT_POSTFIELDS,post);
+        if(base&&web_same_origin(base,safe)){
+            const char *host=strstr(base,"://");
+            if(host){
+                size_t len=(size_t)(host+3-base)+strcspn(host+3,"/?#");
+                char origin[WEB_URL_MAX+16];
+                if(len<=WEB_URL_MAX){
+                    snprintf(origin,sizeof(origin),"Origin: %.*s",(int)len,base);
+                    request_headers=curl_slist_append(NULL,origin);
+                    if(!request_headers){code=CURLE_OUT_OF_MEMORY;goto finish;}
+                    SET(CURLOPT_HTTPHEADER,request_headers);
+                }
+            }
+        }
+    }
     SET(CURLOPT_PROTOCOLS_STR, "http,https");
     SET(CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
     SET(CURLOPT_DISALLOW_USERNAME_IN_URL, 1L);
@@ -132,6 +151,7 @@ finish:
     }
     if(client) curl_easy_reset(c);
     else curl_easy_cleanup(c);
+    curl_slist_free_all(request_headers);
     free(safe);
     if(code != CURLE_OK) {
         web_response_free(out);
@@ -141,6 +161,9 @@ finish:
     return 0;
 }
 
+int web_fetch_reuse(const char *url,const int *cancel,web_response_t *out,int resource,int redirects,CURLSH *cookies,size_t limit,CURL *client){
+    return web_fetch_request(url,cancel,out,resource,redirects,cookies,limit,client,NULL,NULL);
+}
 int web_fetch_internal(const char *url,const int *cancel,web_response_t *out,
                        int resource,int redirects,CURLSH *cookies,size_t limit) {
     return web_fetch_reuse(url,cancel,out,resource,redirects,cookies,limit,NULL);

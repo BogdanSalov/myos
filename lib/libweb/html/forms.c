@@ -211,6 +211,7 @@ int web_form_activate(web_page_t *p,unsigned id){
     return 0;
 }
 typedef struct {char data[WEB_URL_MAX+1];size_t n;} query_t;
+static void wipe_query(query_t *q){explicit_bzero(q,sizeof(*q));}
 static int put(query_t *q,char c) {
     if(q->n==WEB_URL_MAX)return -1;
     q->data[q->n++]=c;q->data[q->n]=0;return 0;
@@ -233,18 +234,19 @@ static char *fail(char *error,size_t size,const char *msg) {
     if(error && size)snprintf(error,size,"%s",msg);
     return NULL;
 }
-char *web_form_submit(web_page_t *p,unsigned id,char *error,size_t size) {
+static char *form_build(web_page_t *p,unsigned id,char *error,size_t size,char **post_body) {
+    if(post_body)*post_body=NULL;
     if(error && size)*error=0;
     web_control_t *c=control(p,id);
     if(!c || c->disabled || disabled(c->node) || kind(c->node)!=c->kind ||
-       (c->kind!=WEB_FORM_TEXT && c->kind!=WEB_FORM_SUBMIT))
+       (!text_kind(c->kind) && c->kind!=WEB_FORM_SUBMIT))
         return fail(error,size,"Not a submit control");
     web_document_t *d=p->document;
     lxb_dom_node_t *form=owner(c->node),*submitter=c->kind==WEB_FORM_SUBMIT?c->node:NULL;
     if(!form || !d->base)return fail(error,size,"No network form");
     /* Redirect navigation is not yet policy-aware. Fail closed for constrained
      * form submissions until redirect targets can also be checked. */
-    if(web_csp_has_directive(&d->csp,"form-action")||web_csp_has_directive(&d->csp,"sandbox"))return fail(error,size,"Form blocked by CSP (redirect enforcement unavailable)");
+    if(!post_body&&(web_csp_has_directive(&d->csp,"form-action")||web_csp_has_directive(&d->csp,"sandbox")))return fail(error,size,"Form blocked by CSP (redirect enforcement unavailable)");
     /* Do not submit detached controls or forms. */
     lxb_dom_node_t *root=form;
     while(root->parent)root=root->parent;
@@ -256,15 +258,26 @@ char *web_form_submit(web_page_t *p,unsigned id,char *error,size_t size) {
             submitter=n;break;
         }
     }
+    if(post_body&&d->script&&web_script_dispatch(d->script,form,"submit"))return fail(error,size,"Form submission canceled");
+    if(owner(c->node)!=form||disabled(c->node))return fail(error,size,"Form changed during submission");
+    root=form;while(root->parent)root=root->parent;
+    if(root!=lxb_dom_interface_node(d->dom))return fail(error,size,"Detached form");
     size_t len=0;
     const char *method=submitter && has(submitter,"formmethod")?attr(submitter,"formmethod",&len):attr(form,"method",&len);
-    if(len && !eq(method,len,"get"))return fail(error,size,"Only GET forms supported");
+    int post=eq(method,len,"post");
+    if((post&&!post_body)||(len&&!post&&!eq(method,len,"get")))return fail(error,size,"Unsupported form method");
+    if(post){
+        const char *encoding=submitter&&has(submitter,"formenctype")?attr(submitter,"formenctype",&len):attr(form,"enctype",&len);
+        if(len&&!eq(encoding,len,"application/x-www-form-urlencoded"))return fail(error,size,"Unsupported POST encoding");
+    }
     const char *action=submitter && has(submitter,"formaction")?attr(submitter,"formaction",&len):attr(form,"action",&len);
     if(len>WEB_URL_MAX || (len && memchr(action,0,len)))return fail(error,size,"Invalid form action");
     char *raw=len?strndup(action,len):strdup(d->base);
     char *url=raw?web_url(d->base,raw):NULL;free(raw);
     if(!url || !web_same_origin(d->base,url)){free(url);return fail(error,size,"Only same-origin HTTP(S) forms supported");}
-    query_t q={0};visited=0;
+    if(post&&(strncasecmp(d->base,"https://",8)||strncasecmp(url,"https://",8))){free(url);return fail(error,size,"POST requires HTTPS");}
+    if(post_body&&!web_csp_allow(&d->csp,CSP_FORM,d->base,url,NULL,0,NULL,0)){free(url);return fail(error,size,"Form action blocked by CSP");}
+    query_t q __attribute__((cleanup(wipe_query)))={0};visited=0;
     for(lxb_dom_node_t *n=form->first_child;n;n=next(n,form)){
         if(++visited>8192){free(url);return fail(error,size,"Form too large");}
         if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT ||
@@ -283,17 +296,17 @@ char *web_form_submit(web_page_t *p,unsigned id,char *error,size_t size) {
             continue;
         }
         if(k==WEB_FORM_BUTTON||k==WEB_FORM_RESET)continue;
-        if(k==WEB_FORM_PASSWORD){free(url);return fail(error,size,"Password fields require HTTPS POST");}
+        if(k==WEB_FORM_PASSWORD&&!post){free(url);return fail(error,size,"Password fields require HTTPS POST");}
         if(k==WEB_FORM_SUBMIT && n!=submitter)continue;
         if((k==WEB_FORM_CHECKBOX||k==WEB_FORM_RADIO) && !(state?state->checked:has(n,"checked"))){
-            if(has(n,"required")){free(url);return fail(error,size,"A required checkbox is unchecked");}
+            if(k==WEB_FORM_CHECKBOX&&has(n,"required")){free(url);return fail(error,size,"A required checkbox is unchecked");}
             continue;
         }
         char *temp=NULL;
         if(k==WEB_FORM_SELECT){
             if(!state||state->selected<0||state->disabled){free(url);return fail(error,size,"Select options unavailable");}
             value=state->value;vl=strlen(value);
-        }else if(k==WEB_FORM_TEXT && state){value=state->value;vl=strlen(value);}
+        }else if(text_kind(k) && state){value=state->value;vl=strlen(value);}
         else if(k==WEB_FORM_TEXT && n->local_name==LXB_TAG_TEXTAREA){
             temp=node_text(n,WEB_FORM_VALUE_MAX);value=temp;vl=temp?strlen(temp):0;
             if(!temp){free(url);return fail(error,size,"Out of memory");}
@@ -301,10 +314,15 @@ char *web_form_submit(web_page_t *p,unsigned id,char *error,size_t size) {
             value=attr(n,"value",&vl);
             if((k==WEB_FORM_CHECKBOX||k==WEB_FORM_RADIO) && !value){value="on";vl=2;}
         }
-        if(k==WEB_FORM_TEXT && has(n,"required") && !vl){free(temp);free(url);return fail(error,size,"A required field is empty");}
+        if(text_kind(k) && has(n,"required") && !vl){free(temp);free(url);return fail(error,size,"A required field is empty");}
         int rc=nl && pair(&q,name,nl,value?value:"",vl);
         free(temp);
         if(rc){free(url);return fail(error,size,"Form URL too long");}
+    }
+    if(post){
+        *post_body=strdup(q.data);
+        if(!*post_body){free(url);return fail(error,size,"Out of memory");}
+        return url;
     }
     /* GET submission replaces the action query, preserving any fragment. */
     char *hash=strchr(url,'#'),*old=strchr(url,'?');
@@ -317,4 +335,19 @@ char *web_form_submit(web_page_t *p,unsigned id,char *error,size_t size) {
     memcpy(result,url,prefix);result[prefix]='?';memcpy(result+prefix+1,q.data,q.n);
     if(suffix)memcpy(result+prefix+1+q.n,hash,suffix);
     result[prefix+1+q.n+suffix]=0;free(url);return result;
+}
+
+char *web_form_submit(web_page_t *p,unsigned id,char *error,size_t size){return form_build(p,id,error,size,NULL);}
+void web_form_request_free(web_form_request_t *r){
+    if(!r)return;free(r->url);secure_free(r->body);free(r->base);explicit_bzero(r,sizeof(*r));free(r);
+}
+web_form_request_t *web_form_prepare(web_page_t *p,unsigned id,char *error,size_t size){
+    if(!p||!p->document)return NULL;
+    web_form_request_t *r=calloc(1,sizeof(*r));if(!r){fail(error,size,"Out of memory");return NULL;}
+    r->url=form_build(p,id,error,size,&r->body);
+    if(!r->url){web_form_request_free(r);return NULL;}
+    r->base=strdup(p->document->base);
+    if(!r->base){web_form_request_free(r);fail(error,size,"Out of memory");return NULL;}
+    r->csp_state=p->document->csp.state;memcpy(r->csp,p->document->csp.text,sizeof(r->csp));
+    return r;
 }

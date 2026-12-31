@@ -28,6 +28,7 @@ typedef struct {
     gui_widget_t widget;
     browser_tab_t *tab;
     void (*navigate)(const char *);
+    void (*navigate_form)(web_form_request_t *);
     void (*report)(const char *);
     struct browser_forms *forms;
     int scroll_drag,scroll_grab,scroll_press,content_press,loading;
@@ -52,6 +53,7 @@ typedef struct {
     int local, index, cancel, finished, active, success, scripting, viewport,discard;
     int images,next_local,next_index,next_scripting;
     char *next_location;
+    web_form_request_t *form,*next_form;
     web_resource_request_t image_requests[WEB_RESOURCE_MAX];
     size_t image_count;
     uint64_t started_ms,ready_ms;
@@ -61,6 +63,7 @@ typedef struct {
 } browser_job_t;
 
 int job_start(browser_job_t *, browser_tab_t *, const char *, int local, int index,int scripting,int viewport);
+int job_start_request(browser_job_t *,browser_tab_t *,const char *,int,int,int,int,web_form_request_t *);
 int job_start_images(browser_job_t *,browser_tab_t *,long status);
 int job_finished(const browser_job_t *);
 void job_cancel(browser_job_t *);

@@ -161,6 +161,16 @@ int web_form_activate(web_page_t *,unsigned id);
 /* Returns an owned HTTP(S) URL for an explicit same-origin GET submission.
  * No request is sent by this function. Error describes unsupported forms. */
 char *web_form_submit(web_page_t *,unsigned id,char *error,size_t error_size);
+/* Explicit UI submission. Body is never placed in navigation history or a URL.
+ * The request owns a snapshot of the originating document policy. */
+typedef struct {
+    char *url,*body,*base;
+    int csp_state;
+    char csp[WEB_CSP_MAX+1];
+} web_form_request_t;
+web_form_request_t *web_form_prepare(web_page_t *,unsigned id,char *error,size_t error_size);
+void web_form_request_free(web_form_request_t *);
+int web_session_submit(web_session_t *,const web_form_request_t *,const int *cancel,web_response_t *);
 
 typedef struct { size_t block, start, length; int x,y,w,h; int position,pin_top,pin_origin; } web_line_t;
 typedef struct { int x,y,w,h,border; uint32_t background,border_color; int radius; int position,pin_top,pin_origin;
