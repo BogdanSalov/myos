@@ -107,11 +107,12 @@ unsigned web_script_run_document(web_script_t *s,const char *base,web_session_t 
         req[requests++]=(web_resource_request_t){items[i].url,WEB_RESOURCE_SCRIPT};
     if(session) web_session_prefetch(session,req,requests,cancel);
     unsigned external=0;
-    for(unsigned phase=0;phase<3;phase++) {
+    s->loading_document=1;
+    for(unsigned phase=0;phase<3&&!s->suspended;phase++) {
         if(phase==2 && !(cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE)))
             web_script_dispatch(s,lxb_dom_interface_node(s->dom),"DOMContentLoaded");
         for(unsigned i=0;i<count;i++) {
-        if(cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE)) break;
+        if(s->suspended||(cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE))) break;
         if(items[i].phase!=phase)continue;
         if(items[i].source) {
             if(items[i].module) {
@@ -148,6 +149,7 @@ unsigned web_script_run_document(web_script_t *s,const char *base,web_session_t 
         web_dynamic_pump(s);
     }
     }
+    s->loading_document=0;
     for(unsigned i=0;i<count;i++) { free(items[i].source); free(items[i].url);free(items[i].integrity); }
     return errors;
 }
@@ -225,6 +227,7 @@ static void dynamic_free(web_dynamic_script_t *d){
     d->url=d->source=d->integrity=NULL;d->stage=D_FINISHED;
 }
 void web_dynamic_pump(web_script_t *s){
+    if(s->suspended||(s->ui_turn&&web_script_budget_expired(s)))return;
     unsigned active=0;
     for(unsigned i=0;i<s->dynamic_count;i++)if(s->dynamic[i].stage==D_FETCHING)active++;
     for(unsigned i=0;i<s->dynamic_count&&active<4;i++){
@@ -235,7 +238,8 @@ void web_dynamic_pump(web_script_t *s){
     }
     /* A bounded number of completions per turn prevents long UI stalls. */
     unsigned handled=0;
-    for(unsigned i=0;i<s->dynamic_count&&handled<2;i++){
+    for(unsigned i=0;i<s->dynamic_count&&handled<(s->ui_turn?1u:2u);i++){
+        if(s->suspended||(s->ui_turn&&web_script_budget_expired(s)))break;
         web_dynamic_script_t *d=&s->dynamic[i];int external=d->external,ok=0;
         if(d->stage==D_FETCHING){
             if(!__atomic_load_n(&d->done,__ATOMIC_ACQUIRE))continue;
