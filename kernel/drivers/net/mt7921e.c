@@ -2007,6 +2007,30 @@ static int mt7921e_netdev_poll(netdev_t *dev, int budget) {
         if(!station_configured)
             continue;
 
+        if(frame_length>=26U && (fc&0x00f0U)==0x0080U && (mt7921e_rx_frame[24]&0x80U)) {
+            /* Only data from a connected HT station, never pre-key EAPOL. */
+            flags=spin_lock_irqsave(&mt7921e_join_lock);
+            int allowed=mt7921e_join.state==WIFI_CONNECT_CONNECTED &&
+                mt7921e_join.station_config.ht.present &&
+                mt7921e_join.open_network==open_network &&
+                (!open_network || mt7921e_join.generation==open_generation);
+            spin_unlock_irqrestore(&mt7921e_join_lock,flags);
+            size_t offset=0;
+            if(allowed && (open_network||was_protected) && (dev->flags&IFF_UP) && dev->carrier &&
+               mt7921e_net_amsdu_begin(mt7921e_rx_frame,frame_length,bssid,station,&offset)>0) {
+                while(offset<frame_length) {
+                    netbuf_t *sub=netbuf_alloc(MT7921E_NET_ETH_HEADER_SIZE+1500U,NETBUF_HEADROOM);
+                    if(!sub)break;
+                    size_t bytes=0;
+                    if(mt7921e_net_amsdu_next(mt7921e_rx_frame,frame_length,&offset,station,
+                       sub->data,MT7921E_NET_ETH_HEADER_SIZE+1500U,&bytes)!=1 || !netbuf_put(sub,bytes)) {
+                        netbuf_free(sub);break;
+                    }
+                    sub->dev=dev;netdev_rx(dev,sub);
+                }
+            }
+            continue;
+        }
         /* Decode straight into the network stack's final packet buffer. */
         size_t ethernet_capacity=MT7921E_NET_ETH_HEADER_SIZE+1500U;
         netbuf_t *nb=netbuf_alloc(ethernet_capacity,NETBUF_HEADROOM);

@@ -905,6 +905,9 @@ int mt7921e_rx_decode(const void *packet, size_t received, const uint8_t **mpdu,
                     ((uint32_t) raw[10] << 16) | ((uint32_t) raw[11] << 24);
     uint32_t rxd3 = (uint32_t) raw[12] | ((uint32_t) raw[13] << 8) |
                     ((uint32_t) raw[14] << 16) | ((uint32_t) raw[15] << 24);
+    /* RXD4 payload format != 0 is a hardware-split A-MSDU. Do not feed
+     * partial aggregates to the ordinary MPDU/CCMP replay path. */
+    if(raw[16]&3U)return -1;
 
     if(security) {
         security->cipher_mode=(uint8_t)((rxd1>>16)&0x1fU);

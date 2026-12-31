@@ -126,3 +126,55 @@ int mt7921e_net_mpdu_to_ethernet(
     *ethernet_length=total;
     return 0;
 }
+
+/* Only intact A-MSDU bodies are accepted here. Split DMA indications are
+ * rejected before replay checking; they require a different reassembly path.
+ * Enforce infrastructure destination and reject the RFC1042 injection pattern. */
+int mt7921e_net_amsdu_next(const void *mpdu,size_t length,size_t *offset,
+                           const uint8_t station[6],void *ethernet,size_t capacity,
+                           size_t *ethernet_length) {
+    static const uint8_t snap[]={0xaa,0xaa,0x03,0,0,0};
+    if(!mpdu||!offset||!station||!ethernet_length||*offset>length)return -1;
+    *ethernet_length=0;
+    if(*offset==length)return 0;
+    const uint8_t *p=(const uint8_t*)mpdu+*offset;
+    size_t remaining=length-*offset;
+    if(remaining<22U || !memcmp(p,snap,6U) ||
+       (!(p[0]&1U)&&memcmp(p,station,6U)) || (p[6]&1U))return -1;
+    size_t msdu=((size_t)p[12]<<8)|p[13];
+    if(msdu<8U||msdu>1508U||msdu>remaining-14U||
+       memcmp(p+14U,snap,6U))return -1;
+    unsigned proto=((unsigned)p[20]<<8)|p[21];
+    /* No EAPOL inside an aggregate; the controlled-port path is separate. */
+    if(proto<0x0600U||proto==0x888eU)return -1;
+    size_t total=14U+msdu,eth_len=total-8U;
+    size_t advance=total;
+    if(total!=remaining){
+        advance=(total+3U)&~(size_t)3U;
+        if(advance>=remaining||remaining-advance<22U)return -1;
+    }
+    if(ethernet){
+        if(capacity<eth_len)return -1;
+        uint8_t *out=ethernet;
+        memcpy(out,p,12U);memcpy(out+12U,p+20U,msdu-6U);
+    }
+    *ethernet_length=eth_len;*offset+=advance;return 1;
+}
+int mt7921e_net_amsdu_begin(const void *mpdu,size_t length,const uint8_t bssid[6],
+                            const uint8_t station[6],size_t *offset) {
+    if(!mpdu||!bssid||!station||!offset||length<26U)return -1;
+    const uint8_t *p=mpdu;
+    uint16_t fc=get_le16(p);
+    if((fc&(FC_TYPE_MASK|FC_SUBTYPE_MASK|FC_TO_DS|FC_FROM_DS|FC_PROTECTED|FC_MORE_FRAG))!=
+       (FC_QOS_DATA|FC_FROM_DS) || !(p[24]&0x80U) ||
+       (get_le16(p+22U)&15U) || memcmp(p+4U,station,6U) ||
+       memcmp(p+10U,bssid,6U))return -1;
+    size_t start=(fc&FC_ORDER)?30U:26U;
+    if(length<=start||length-start>3839U)return -1;
+    size_t pos=start,eth_len=0;
+    int count=0,rc;
+    while((rc=mt7921e_net_amsdu_next(mpdu,length,&pos,station,NULL,0,&eth_len))>0)
+        count++;
+    if(rc<0||!count)return -1;
+    *offset=start;return count;
+}
