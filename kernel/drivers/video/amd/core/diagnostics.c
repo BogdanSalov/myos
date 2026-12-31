@@ -118,6 +118,9 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_number(p,"graphics_red_pixels",gpu->graphics.red_pixels);
     prop_number(p,"graphics_unexpected_pixels",gpu->graphics.unexpected_pixels);
     prop_flag(p,"graphics_verified",gpu->graphics.verified);
+    prop_number(p,"graphics_cp_blocker",gpu->graphics.blocker);
+    prop_hex(p,"graphics_cp_blocker_reg",gpu->graphics.blocker_reg);
+    prop_hex(p,"graphics_cp_blocker_value",gpu->graphics.blocker_value);
     prop_text(p,"dma_domain","%s",amd_dma_domain_name(gpu->dma_domain));
     prop_number(p,"iommu_units",gpu->iommu_units);
     prop_text(p, "gart_blocker","%s",amd_gart_blocker_name(gpu->gart_blocker));

@@ -24,7 +24,8 @@ static enum amd_hw_status uncertain(amd_gpu_t *g){
     amd_quarantine(g);return AMD_HW_RESTORE_FAILED;
 }
 int amd_graphics_prepare(amd_gpu_t *g){
-    if(!g || g->hw_unsafe || g->gart.frozen || g->graphics.ring.cpu)return -1;
+    if(!g || !g->asic || g->asic->device!=AMD_DEVICE_LUCIENNE || g->hw_unsafe ||
+       g->gart.frozen || g->graphics.ring.cpu)return -1;
     amd_graphics_boot_t *q=&g->graphics;
     if(amd_bo_alloc(g,&q->ring,2*AMD_GPU_PAGE,AMD_GPU_PAGE,1)<0)return -1;
     if(amd_bo_gpu_address(g,&q->ring,0,2*AMD_GPU_PAGE,&q->ring_va)<0){
@@ -37,7 +38,9 @@ void amd_graphics_release(amd_gpu_t *g){
     if(amd_bo_release(g,&g->graphics.ring)==0)g->graphics=(amd_graphics_boot_t){0};
 }
 enum amd_hw_status amd_graphics_start(amd_gpu_t *g){
-    if(!g || g->hw_unsafe || !amd_dma_healthy(&g->gart.allocator) ||
+    if(!g)return AMD_HW_UNAVAILABLE;
+    g->graphics.blocker=1;
+    if(!g->asic || g->asic->device!=AMD_DEVICE_LUCIENNE || g->hw_unsafe || !amd_dma_healthy(&g->gart.allocator) ||
        !g->gart_active || !g->gart.frozen || !g->tmr.active ||
        !g->client_vm.active || g->client_vm.ctx!=&g->graphics_context ||
        g->mec_queue.active || !g->graphics.ready || g->graphics.attempted ||
@@ -49,28 +52,43 @@ enum amd_hw_status amd_graphics_start(amd_gpu_t *g){
         const amd_gfx_fw_component_t *c=&g->gfx_firmware.item[i];
         if(c->loaded && c->type>=1 && c->type<=3)authenticated|=1U<<c->type;
     }
+    q->blocker=2;
     if(authenticated!=14)return AMD_HW_UNAVAILABLE;
     /* Never replace firmware-owned rings, even if their pointers match. */
     const uint16_t empty[]={0x1040,0x10b1,0x1060,0x10b2,0x1065,
         0x1be,0x1bf,RPTR,WPTR,WPTR_HI,0x1056,0x1057,0x1058};
-    if(rd(g,4,&status)<0 || (status&BUSY) || rd(g,ME,&me)<0 ||
-       (me&HALT)!=HALT || (me&0x003f0000U))return AMD_HW_BUSY;
-    for(unsigned i=0;i<sizeof(empty)/sizeof(empty[0]);i++)
-        if(rd(g,empty[i],&v)<0 || v)return AMD_HW_BUSY;
-    for(unsigned i=0;i<sizeof(regs)/sizeof(regs[0]);i++)
+    q->blocker=3;q->blocker_reg=4;status=0xffffffffU;
+    if(rd(g,4,&status)<0 || (status&BUSY)){q->blocker_value=status;return AMD_HW_BUSY;}
+    q->blocker_reg=ME;me=0xffffffffU;
+    if(rd(g,ME,&me)<0 || (me&HALT)!=HALT || (me&0x003f0000U)){
+        q->blocker_value=me;return AMD_HW_BUSY;
+    }
+    q->blocker=4;
+    for(unsigned i=0;i<sizeof(empty)/sizeof(empty[0]);i++){
+        q->blocker_reg=empty[i];v=0xffffffffU;
+        if(rd(g,empty[i],&v)<0 || v){q->blocker_value=v;return AMD_HW_BUSY;}
+    }
+    q->blocker=5;
+    for(unsigned i=0;i<sizeof(regs)/sizeof(regs[0]);i++){
+        q->blocker_reg=regs[i];
         if(rd(g,regs[i],&q->saved[i])<0)return AMD_HW_UNAVAILABLE;
+    }
+    q->blocker=6;
     uint64_t va;
     if(amd_bo_gpu_address(g,&q->ring,0,2*AMD_GPU_PAGE,&va)<0 || va!=q->ring_va)return AMD_HW_UNAVAILABLE;
     uint64_t wb=va+AMD_GPU_PAGE;
     const uint32_t values[]={0,0,9U|(7U<<8),(uint32_t)wb,(uint32_t)(wb>>32),
         (uint32_t)(wb+8),(uint32_t)((wb+8)>>32),(uint32_t)(va>>8),
         (uint32_t)(va>>40),q->saved[9]&~(1U<<30),7,1,0};
+    q->blocker=5;
     q->saved_me=me;q->attempted=1;dma_wmb();
     for(unsigned i=0;i<sizeof(regs)/sizeof(regs[0]);i++){
-        q->touched=i+1;
+        q->touched=i+1;q->blocker_reg=regs[i];q->blocker_value=values[i];
         if(put(g,regs[i],values[i])<0)goto rollback;
     }
+    q->blocker_reg=ME;q->blocker_value=me&~HALT;
     if(put(g,ME,me&~HALT)<0)return uncertain(g);
+    q->blocker=q->blocker_reg=q->blocker_value=0;
     q->active=1;return AMD_HW_READY;
 rollback:
     while(q->touched){unsigned i=--q->touched;if(put(g,regs[i],q->saved[i])<0)return uncertain(g);}

@@ -47,6 +47,8 @@ typedef struct {
     uint64_t ring_va;
     uint32_t saved[13], saved_me;
     unsigned wptr, touched, stage, red_pixels, unexpected_pixels;
+    unsigned blocker; /* 1 prereq, 2 firmware, 3 CP state, 4 ring ownership, 5 MMIO, 6 BO */
+    uint32_t blocker_reg, blocker_value;
     int ready, attempted, active, verified;
 } amd_graphics_boot_t;
 int amd_pm4_triangle(amd_pm4_t *p,const amd_gpuvm_t *vm,uint64_t vs,uint64_t ps,

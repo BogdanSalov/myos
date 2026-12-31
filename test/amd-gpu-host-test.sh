@@ -134,3 +134,12 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
     "$amd/bios/firmware_info.c" kernel/arch/x86_64/boot/ubs.c -o "$tmp/amd-tmr-owner"
 "$tmp/amd-tmr-owner" || { echo "AMD GPU TMR ownership test failed at line $?"; exit 1; }
 echo "AMD GPU TMR ownership and boot grant tests passed"
+
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-graphics-ring-test.c "$amd/gfx/graphics_ring.c" "$amd/core/lifecycle.c" -o "$tmp/amd-graphics-ring"
+"$tmp/amd-graphics-ring" || { echo "AMD GPU graphics ring test failed at line $?"; exit 1; }
+echo "AMD GPU mock graphics ring activation and fence tests passed"

@@ -322,6 +322,9 @@ void amd_gpu_firmware_init(void) {
                                         printk(KERN_INFO "amdgpu: graphics triangle: %s stage=%u red=%u unexpected=%u verified=%d\n",
                                             amd_hw_status_name(gpu->graphics_result),gpu->graphics.stage,
                                             gpu->graphics.red_pixels,gpu->graphics.unexpected_pixels,gpu->graphics.verified);
+                                        if(gpu->graphics.blocker)
+                                            printk(KERN_INFO "amdgpu: graphics CP blocker=%u reg=0x%x value=0x%x\n",
+                                                gpu->graphics.blocker,gpu->graphics.blocker_reg,gpu->graphics.blocker_value);
                                     }
                                     if(tmr_cycle && gpu->tmr_result==AMD_HW_READY){
                                         gpu->psp_shutdown_result=amd_psp_shutdown(gpu);
@@ -331,6 +334,12 @@ void amd_gpu_firmware_init(void) {
                             }
                         }
                     }
+                }
+                if(triangle && gpu->graphics_result==AMD_HW_UNCHECKED){
+                    gpu->graphics_result=AMD_HW_SKIPPED;
+                    printk(KERN_INFO "amdgpu: triangle blocked: awake=%d PSP=%s TMR=%s GFX FW=%s ring=%d unsafe=%d\n",
+                        !awake_failed,amd_hw_status_name(gpu->psp_hw.ring_result),amd_hw_status_name(gpu->tmr_result),
+                        amd_hw_status_name(gpu->gfx_load_result),gpu->graphics.ready,gpu->hw_unsafe);
                 }
                 /* GART activation and SDMA preparation require IH inactive.
                  * Arm it only after the synchronous engine tests have returned,

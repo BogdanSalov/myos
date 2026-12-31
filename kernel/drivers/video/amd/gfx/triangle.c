@@ -31,6 +31,9 @@ int amd_pm4_triangle(amd_pm4_t *p,const amd_gpuvm_t *vm,uint64_t vs,uint64_t ps,
        amd_gpuvm_validate_range(vm,color,AMD_TRIANGLE_BYTES,AMD_GPUVM_WRITE)<0 ||
        amd_gpuvm_validate_range(vm,fence,8,AMD_GPUVM_WRITE)<0)return -1;
     unsigned old=p->used;
+    /* Fresh instruction/scalar/texture cache state before shader fetch. */
+    const uint32_t acquire[]={0x28c40000U,0xffffffffU,0xffffffU,0,0,10};
+    if(emit(p,0x58,acquire,6)<0)goto fail;
 #define CT(r,v) do{if(reg(p,0x69,r,v)<0)goto fail;}while(0)
 #define SH(r,v) do{if(reg(p,0x76,r,v)<0)goto fail;}while(0)
 #define UC(r,v) do{if(reg(p,0x79,r,v)<0)goto fail;}while(0)

@@ -757,3 +757,7 @@ Stages: 1 ring memory, 2 RLC, 3 shaders/target/IB, 4 VMID1,
 not just a completion flag or a count of writes.
 Hardware validation of color layout, cache flush and CP bring-up remains
 necessary. PSP failure or unavailable IOMMU attachment stops the path.
+
+Graphics CP refusal reports a blocker number and register/value: 1 prerequisite,
+2 firmware, 3 CP state, 4 occupied ring, 5 MMIO, 6 backing BO. The command
+stream also invalidates shader caches before executing the new shader text.
