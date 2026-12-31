@@ -5,6 +5,7 @@
 #endif
 #include "script.h"
 #include "../html/document.h"
+#include "../style/cascade.h"
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -64,7 +65,7 @@ static int interrupt(JSRuntime *rt,void *opaque) {
 static void reset_budget(web_script_t *s,uint64_t now,unsigned ms) {
     s->timed_out=0;s->interrupt_fuel=WEB_JS_INTERRUPT_FUEL;
     s->deadline=now==UINT64_MAX?now:now+ms;
-    s->geometry_queries=0;s->geometry_turn_reflows=0;
+    s->geometry_queries=0;s->geometry_turn_reflows=0;s->computed_turn=0;
 }
 static void finish_budget(web_script_t *s) {
     if(s->timed_out){
@@ -219,6 +220,7 @@ fail:
 void web_script_destroy(web_script_t *s) {
     if(!s) return;
     web_document_geometry_clear(s);
+    web_document_computed_clear(s);
     if(s->rt) JS_UpdateStackTop(s->rt);
     if(s->ctx) {
         web_dynamic_destroy(s);
