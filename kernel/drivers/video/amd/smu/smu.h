@@ -2,7 +2,9 @@
 #define AMD_SMU_H
 #include <types.h>
 #include "amd_hw.h"
-#define AMD_SMU_SEG 0x16200U
+/* Renoir/Lucienne MP1 segment zero uses the corrected IP_BASE table.
+ * The legacy MP1_BASE__INST0_SEG0 macro is stale (0x16200). */
+#define AMD_SMU_SEG 0x16000U
 #define AMD_SMU_MSG 0x282U
 #define AMD_SMU_PARAM 0x292U
 #define AMD_SMU_RESP 0x29aU
