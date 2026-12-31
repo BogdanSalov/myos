@@ -200,6 +200,8 @@ void amd_gpu_firmware_init(void) {
                     int r = 0;
                     if(gpu->dma_domain==AMD_DMA_TRANSLATED)r=pci_enable_busmaster(gpu->dev);
                     if(!r)r=amd_ih_start(gpu);
+                    if(r && gpu->dma_domain==AMD_DMA_TRANSLATED && !gpu->ih_hw.start_attempted)
+                        if(pci_stop_dma_checked(gpu->dev))amd_quarantine(gpu);
                     printk(KERN_INFO "amdgpu: IH/MSI activation: %d (0=enabled, no interrupt proof)\n", r);
                 }
                 if(!ih_start && (maximum || staged == 0 || (psp_start && !psp_load)) &&

@@ -713,3 +713,25 @@ or display mode is deliberately replaced. Physical hardware may still
 hang or reject initialization. Full graphics, display, Vulkan, active
 IOMMU DMA integration and general userspace submission are not provided
 by this profile.
+
+
+### Per-device IOMMU DMA
+
+The AMDGPU boot client now acquires the PCI function's translated DMA domain
+before allocating any GPU-visible host buffer when IOMMU translation is
+requested. GART and GPUVM roots/leaves contain PCI DMA addresses (IOVAs),
+not raw host physical addresses. PSP staging, GART BOs, MEC/RLC/SDMA,
+IH rings/writeback/dummy page, and compute contexts share that backend.
+VRAM-local TMR MC and physical UMA addresses remain separate from host IOVAs.
+Failed IOMMU unmaps quarantine the GPU/domain and retain pages. The domain
+is retained for the boot lifetime; runtime detach/reset is not implemented.
+
+Use `iommu=auto amdgpu=max` (auto is the default). The trusted kernel AMD GPU
+can attach with a distinct requester on a known multifunction or non-ACS
+group. This does not establish peer isolation; userspace attachment remains
+singleton-only. Aliases, unknown routing, firmware policy, enabled ATS/PRI/
+PASID, SR-IOV/ARI and invalid reserved ranges still block translated attach.
+No direct fallback is allowed on an active or requested-but-unsupported
+remapper. Direct DMA is available when the platform has no remapper or an
+explicit recovery mode leaves it confirmed inactive. Physical validation of
+PSP/IH/GPUVM with remapping enabled remains necessary.

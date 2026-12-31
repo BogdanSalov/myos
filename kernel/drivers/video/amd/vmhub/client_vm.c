@@ -47,6 +47,8 @@ enum amd_hw_status amd_context_bind(amd_gpu_t *g,amd_gpu_context_t *c){
        g->hw_unsafe || !g->gart_active || !g->gart.frozen ||
        g->client_vm.ctx || !c->ready || c->poisoned || c->published ||
        c->vm.frozen || !c->vm.mapped || !amd_pci_accessible(g->dev) ||
+       c->vm.allocator.owner!=g->gart.allocator.owner ||
+       c->vm.allocator.alloc!=g->gart.allocator.alloc ||
        !g->gfx_firmware.ready || !g->gfx_firmware.count ||
        g->gfx_firmware.loaded!=g->gfx_firmware.count)return AMD_HW_UNAVAILABLE;
     /* All GPUVM mappings must belong to known context BOs before bind. */

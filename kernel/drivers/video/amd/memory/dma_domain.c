@@ -86,7 +86,11 @@ enum amd_dma_domain amd_dma_domain_probe(amd_gpu_t *g){
         g->dma_domain=AMD_DMA_TRANSLATED;install(g);return g->dma_domain;
     }
     enum amd_dma_domain observed=observe(g);
-    if(iommu_translation_requested()){
+    /* Auto mode on a platform without a remapper still supports direct
+     * DMA. A described or live but unavailable remapper is not equivalent. */
+    int absent=!iommu_unit_count() && !acpi_find("IVRS") && !acpi_find("DMAR") &&
+        observed==AMD_DMA_IDENTITY;
+    if(iommu_translation_requested() && !absent){
         if(!iommu_translation_available())return g->dma_domain=AMD_DMA_UNKNOWN;
         for(unsigned i=0;i<AMD_HUB_COUNT;i++){
             amd_hub_snapshot(g,amd_hubs[i],&g->hubs[i]);
@@ -106,7 +110,11 @@ enum amd_dma_domain amd_dma_domain_probe(amd_gpu_t *g){
         }
         /* Unlike the general PCI prepare helper, do not accept ENOSYS as
          * permission to fall back when translation was requested. */
-        int err=pci_iommu_attach(g->dev,&g->dev->dma_domain);
+        iommu_group_info_t group;
+        if(!iommu_pci_group(g->dev->segment,g->dev->bus,g->dev->dev,g->dev->func,&group))
+            printk(KERN_INFO "amdgpu: IOMMU group=%u members=%u flags=0x%x requester=%04x alias=%04x\n",
+                   group.id,group.members,group.flags,group.route.requester,group.route.alias);
+        int err=pci_iommu_attach_kernel_gpu(g->dev,&g->dev->dma_domain);
         if(err || !g->dev->dma_domain || !iommu_domain_healthy(g->dev->dma_domain)){
             printk(KERN_WARNING "amdgpu: IOMMU attach failed (%d); DMA disabled\n",err);
             if(g->dev->dma_domain)amd_quarantine(g);

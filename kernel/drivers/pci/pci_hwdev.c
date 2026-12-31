@@ -103,11 +103,11 @@ static int bus_set_dma(void *node, int on) {
 /* Restricted initial scope: PCIe endpoint, no multifunction siblings,
  * no requester alias, no ATS/PRI/PASID/SR-IOV/ARI capabilities.
  * This is intended for trusted userspace drivers, not device assignment. */
-int pci_iommu_attach(pci_dev_t *d, iommu_domain_t **out) {
+static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int trusted_gpu) {
     *out = NULL;
     if(!iommu_translation_requested()) return 0;
     if(!iommu_translation_available() || !d->ecam || d->header_type ||
-       d->multifunction || !pci_find_cap(d, 0x10) || d->func)
+       !pci_find_cap(d, 0x10) || (!trusted_gpu && (d->multifunction || d->func)))
         return -ENOSYS;
     unsigned off = 0x100;
     for(unsigned n = 0; off && n < 960; n++) {
@@ -115,8 +115,16 @@ int pci_iommu_attach(pci_dev_t *d, iommu_domain_t **out) {
         uint32_t h = pci_config_read32(d->segment, d->bus, d->dev, d->func, off);
         if(!h || h == 0xffffffffu) { off = 0; break; }
         unsigned id = h & 0xffff;
-        if(id == 0x0f || id == 0x13 || id == 0x1b || id == 0x10 || id == 0x0e)
-            return -ENOSYS;
+        if(id == 0x0f || id == 0x13 || id == 0x1b || id == 0x10 || id == 0x0e) {
+            if(!trusted_gpu || id==0x0e || id==0x10)return -ENOSYS;
+            /* ATS, PRI and PASID capability presence is harmless for this
+             * kernel client only if the corresponding enable bits are clear.
+             * Do not disable a firmware-owned enabled capability. */
+            unsigned delta=id==0x13?4:6;
+            if(off>0xffe-delta)return -EINVAL;
+            uint16_t ctl=pci_config_read16(d->segment,d->bus,d->dev,d->func,off+delta);
+            if(ctl==0xffff || (ctl & (id==0x0f?0x8000U:1U)))return -ENOSYS;
+        }
         unsigned next = h >> 20;
         if(next && next <= off) return -EINVAL;
         off = next;
@@ -124,8 +132,13 @@ int pci_iommu_attach(pci_dev_t *d, iommu_domain_t **out) {
     if(off) return -EINVAL;
     iommu_group_info_t group;
     int err = iommu_pci_group(d->segment,d->bus,d->dev,d->func,&group);
-    if(err || group.members != 1 ||
-       (group.flags & ~(iommu_reserved_requested()?IOMMU_GROUP_RESERVED:0u))) return -ENOSYS;
+    unsigned allowed=(iommu_reserved_requested()?IOMMU_GROUP_RESERVED:0u);
+    /* Kernel-owned GPU DMA is per requester, not a claim of isolation from
+     * PCI peers. Userspace/device assignment still requires singleton ACS
+     * groups. Alias, firmware policy and memory conflict flags remain fatal. */
+    if(trusted_gpu)allowed|=IOMMU_GROUP_NO_ACS;
+    if(err || (!trusted_gpu && group.members!=1) ||
+       (group.flags & ~allowed)) return -ENOSYS;
     iommu_route_t r = group.route;
     if(!iommu_translation_unit_available(r.unit) || r.requester != r.alias || r.firmware_flags)
         return -ENOSYS;
@@ -136,7 +149,7 @@ int pci_iommu_attach(pci_dev_t *d, iommu_domain_t **out) {
     for(int i = 0; i < pci_count(); i++) {
         pci_dev_t *p = pci_get(i);
         if(p == d || p->segment != d->segment || p->header_type) continue;
-        if(p->bus == d->bus && p->dev == d->dev) return -ENOSYS;
+        if(!trusted_gpu && p->bus == d->bus && p->dev == d->dev) return -ENOSYS;
         iommu_route_t other;
         if(iommu_pci_route(p->segment, p->bus, p->dev, p->func, &other))
             return -ENOSYS;
@@ -150,6 +163,17 @@ int pci_iommu_attach(pci_dev_t *d, iommu_domain_t **out) {
     if(err && iommu_domain_healthy(domain)) iommu_domain_destroy(domain);
     else *out = domain; /* on uncertain attach the caller must not release PCI ownership */
     return err;
+}
+
+int pci_iommu_attach(pci_dev_t *d,iommu_domain_t **out) {
+    return pci_iommu_attach_mode(d,out,0);
+}
+int pci_iommu_attach_kernel_gpu(pci_dev_t *d,iommu_domain_t **out) {
+    if(!out)return -EINVAL;
+    *out=NULL;
+    if(!d || d->vendor!=0x1002 || d->class_code!=3 || !d->driver ||
+       strcmp(d->driver,"amdgpu"))return -EPERM;
+    return pci_iommu_attach_mode(d,out,1);
 }
 
 int pci_dma_prepare(pci_dev_t *d) {

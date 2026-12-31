@@ -116,6 +116,8 @@ int pci_stop_dma_checked(pci_dev_t *d);
  * non-NULL domain, hardware state is uncertain and ownership must be retained. */
 struct iommu_domain;
 int pci_iommu_attach(pci_dev_t *d, struct iommu_domain **out);
+/* Trusted kernel AMD GPU only; distinct requester, no peer isolation claim. */
+int pci_iommu_attach_kernel_gpu(pci_dev_t *d, struct iommu_domain **out);
 /* Called once, after stopping the controller, before allocating DMA buffers.
  * Unsupported hardware retains direct DMA. Uncertain contexts are quarantined. */
 int pci_dma_prepare(pci_dev_t *d);
