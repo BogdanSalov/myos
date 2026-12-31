@@ -144,6 +144,8 @@ typedef struct {
     int front;                  // the one shown, -1: nothing committed yet
     uint32_t serial;            // of the last commit
     int release_events;         // explicitly negotiated per surface
+    int metrics_subscribed;
+    gui_msg_t metrics_last;
     int frame_wanted;           // GUI_FRAME is due after the next composition
     unsigned long framed;       // when the last one was sent
     int flags;
@@ -202,6 +204,8 @@ int window_find_of(const client_t *c, uint32_t id);
 void window_send(const window_t *w, gui_msg_t *m);  // to its client, m->win filled in
 void window_send_simple(const window_t *w, uint32_t type, int x, int y, uint32_t code, int value);
 void window_send_resize(window_t *w, int width, int height);
+void window_send_metrics(window_t *w,int force);
+void window_notify_metrics(void);
 
 int window_layer(int role);
 int window_framed(const window_t *w);               // a window or a dialog
