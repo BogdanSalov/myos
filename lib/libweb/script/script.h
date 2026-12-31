@@ -57,7 +57,7 @@ typedef struct web_script {
     const web_page_t *geometry_page;
     const web_layout_t *geometry_layout;
     int geometry_scroll,geometry_zoom;
-    unsigned geometry_queries;
+    unsigned geometry_queries,geometry_turn_reflows;
     web_page_t geometry_fallback_page;
     web_layout_t geometry_fallback_layout;
     unsigned geometry_fallback_mutations,geometry_reflows;
@@ -65,7 +65,7 @@ typedef struct web_script {
     web_session_t *session; /* borrowed from owning tab; never used by JS worker */
     web_js_request_t network[WEB_JS_REQUESTS];
     const int *cancel;
-    unsigned mutations,queries;
+    unsigned mutations,render_revision,queries;
     size_t bytes,count;
     web_js_wrapper_t wrappers[WEB_JS_WRAPPERS];
 } web_script_t;
