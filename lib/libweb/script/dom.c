@@ -1,12 +1,14 @@
 /* A small, live DOM bridge. Every wrapper references a Lexbor node owned
  * by the document; detached nodes stay alive until the document is destroyed. */
 #include "script.h"
+#include "../html/document.h"
 #include "../style/cascade.h"
 #include <lexbor/dom/interfaces/document.h>
 #include <lexbor/dom/interfaces/element.h>
 #include <lexbor/html/interfaces/element.h>
 #include <lexbor/html/serialize.h>
 #include <lexbor/dom/interfaces/attr.h>
+#include <lexbor/dom/interfaces/character_data.h>
 #include <lexbor/css/css.h>
 #include <lexbor/selectors/selectors.h>
 #include <pthread.h>
@@ -28,6 +30,7 @@ static unsigned interface_index(lxb_dom_node_t *n){
     if(n->type==LXB_DOM_NODE_TYPE_DOCUMENT_FRAGMENT)return 2;
     if(n->type==LXB_DOM_NODE_TYPE_COMMENT)return 3;
     if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT)return 4;
+    if(n->ns==LXB_NS_SVG)return 31;
     if(n->ns!=LXB_NS_HTML)return 5;
     switch(n->local_name){
     case LXB_TAG_IMG:return 7;case LXB_TAG_SCRIPT:return 8;case LXB_TAG_A:return 9;
@@ -125,6 +128,14 @@ static JSValue local_name(JSContext *ctx,JSValueConst self) {
     size_t len=0;const lxb_char_t *v=lxb_dom_element_local_name(lxb_dom_interface_element(n),&len);
     return v?JS_NewStringLen(ctx,(const char *)v,len):JS_NULL;
 }
+static JSValue namespace_uri(JSContext *ctx,JSValueConst self){
+    lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
+    if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT)return JS_NULL;
+    const char *uri=n->ns==LXB_NS_HTML?"http://www.w3.org/1999/xhtml":
+        n->ns==LXB_NS_SVG?"http://www.w3.org/2000/svg":
+        n->ns==LXB_NS_MATH?"http://www.w3.org/1998/Math/MathML":NULL;
+    return uri?JS_NewString(ctx,uri):JS_NULL;
+}
 static JSValue node_type(JSContext *ctx,JSValueConst self) {
     lxb_dom_node_t *n=node(ctx,self); return n?JS_NewInt32(ctx,n->type):JS_EXCEPTION;
 }
@@ -217,8 +228,56 @@ static JSValue make_node(JSContext *ctx,JSValueConst self,int argc,JSValueConst 
 static JSValue create_element(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
     return make_node(ctx,self,argc,argv,0);
 }
+static JSValue create_element_ns(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
+    if(!node(ctx,self))return JS_EXCEPTION;
+    if(argc<2)return JS_ThrowTypeError(ctx,"namespace and name required");
+    size_t nl=0,len=0;const char *ns=JS_ToCStringLen(ctx,&nl,argv[0]);if(!ns)return JS_EXCEPTION;
+    const char *name=JS_ToCStringLen(ctx,&len,argv[1]);
+    if(!name){JS_FreeCString(ctx,ns);return JS_EXCEPTION;}
+    lxb_dom_node_t *n=NULL;
+    int supported=!strcmp(ns,"http://www.w3.org/1999/xhtml")||!strcmp(ns,"http://www.w3.org/2000/svg")||!strcmp(ns,"http://www.w3.org/1998/Math/MathML");
+    if(supported&&nl==strlen(ns)&&len&&len<=128&&!memchr(name,0,len)&&!memchr(name,':',len)&&!mutation(ctx,len)){
+        lxb_dom_element_t *el=lxb_dom_element_create(&state(ctx)->dom->dom_document,(const lxb_char_t *)name,len,
+            (const lxb_char_t *)ns,nl,NULL,0,NULL,0,false);
+        if(el)n=lxb_dom_interface_node(el);
+    }
+    JS_FreeCString(ctx,name);JS_FreeCString(ctx,ns);
+    if(!n)return JS_ThrowTypeError(ctx,"unsupported namespace or invalid qualified name");
+    web_dynamic_register(state(ctx),n);return web_dom_wrap(ctx,n);
+}
 static JSValue create_text(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
     return make_node(ctx,self,argc,argv,1);
+}
+static JSValue create_comment(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
+    if(!node(ctx,self))return JS_EXCEPTION;
+    if(!argc)return JS_ThrowTypeError(ctx,"comment text required");
+    size_t len=0;const char *v=JS_ToCStringLen(ctx,&len,argv[0]);if(!v)return JS_EXCEPTION;
+    if(mutation(ctx,len)){JS_FreeCString(ctx,v);return JS_EXCEPTION;}
+    lxb_dom_node_t *n=lxb_dom_interface_node(lxb_dom_document_create_comment(&state(ctx)->dom->dom_document,(const lxb_char_t *)v,len));
+    JS_FreeCString(ctx,v);return n?web_dom_wrap(ctx,n):JS_ThrowInternalError(ctx,"comment allocation failed");
+}
+static int clone_budget(lxb_dom_node_t *n,unsigned depth,unsigned *count,size_t *bytes,int deep){
+    if(depth>64||++*count>512)return -1;
+    if(n->type==LXB_DOM_NODE_TYPE_TEXT||n->type==LXB_DOM_NODE_TYPE_COMMENT){
+        size_t len=((lxb_dom_character_data_t *)n)->data.length;
+        if(len>32768-*bytes)return -1;*bytes+=len;
+    }else if(n->type==LXB_DOM_NODE_TYPE_ELEMENT){
+        for(lxb_dom_attr_t *a=lxb_dom_element_first_attribute(lxb_dom_interface_element(n));a;a=a->next){
+            size_t len=0;lxb_dom_attr_value(a,&len);
+            if(len>32768-*bytes||++*count>512)return -1;*bytes+=len;
+        }
+    }
+    if(deep)for(lxb_dom_node_t *c=n->first_child;c;c=c->next)if(clone_budget(c,depth+1,count,bytes,1))return -1;
+    return 0;
+}
+static JSValue clone_node(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
+    lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
+    if(structural(n))return JS_ThrowTypeError(ctx,"document structure cannot be cloned");
+    int deep=argc?JS_ToBool(ctx,argv[0]):0;if(deep<0)return JS_EXCEPTION;
+    unsigned count=0;size_t bytes=0;
+    if(clone_budget(n,0,&count,&bytes,deep)||mutation(ctx,bytes))return JS_ThrowRangeError(ctx,"clone budget");
+    lxb_dom_node_t *copy=lxb_dom_node_clone(n,deep);
+    return copy?web_dom_wrap(ctx,copy):JS_ThrowInternalError(ctx,"clone failed");
 }
 static JSValue change_child(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv,int remove) {
     lxb_dom_node_t *n=node(ctx,self); if(!n) return JS_EXCEPTION;
@@ -488,7 +547,7 @@ static JSValue computed_style(JSContext *ctx,JSValueConst self,int argc,JSValueC
         return JS_ThrowInternalError(ctx,"style resolution failed");
     JSValue o=JS_NewObject(ctx);
     if(JS_IsException(o))return o;
-    static const char *const displays[]={"inline","inline","block","none","flex","grid"};
+    static const char *const displays[]={"inline","inline","block","none","flex","grid","contents","inline-block"};
     static const char *const aligns[]={"left","center","right"};
     static const char *const positions[]={"static","relative","absolute","fixed","sticky"};
     static const char *const margins[]={"margin-top","margin-right","margin-bottom","margin-left"};
@@ -496,8 +555,17 @@ static JSValue computed_style(JSContext *ctx,JSValueConst self,int argc,JSValueC
     if(put_style(ctx,o,"display",displays[style.display])<0 ||
        put_style(ctx,o,"text-align",aligns[style.align])<0 ||
        put_style(ctx,o,"position",positions[style.box.position])<0 ||
-       put_style(ctx,o,"white-space",style.whitespace==WEB_SPACE_PRESERVE?"pre-wrap":style.whitespace==WEB_SPACE_PRE_LINE?"pre-line":"normal")<0 ||
+       put_style(ctx,o,"white-space",style.whitespace==WEB_SPACE_PRESERVE?"pre-wrap":style.whitespace==WEB_SPACE_PRE_LINE?"pre-line":style.whitespace==WEB_SPACE_PRE?"pre":style.whitespace==WEB_SPACE_NOWRAP?"nowrap":"normal")<0 ||
        put_px(ctx,o,"min-height",style.box.min_height)<0 ||
+       put_style(ctx,o,"visibility",style.hidden?"hidden":"visible")<0 ||
+       put_style(ctx,o,"pointer-events",style.pointer_none?"none":"auto")<0 ||
+       put_style(ctx,o,"text-transform",style.transform==1?"uppercase":style.transform==2?"lowercase":style.transform==3?"capitalize":"none")<0 ||
+       put_px(ctx,o,"line-height",style.line_height?style.line_height:16*style.scale)<0 ||
+       put_px(ctx,o,"text-indent",style.text_indent)<0 ||
+       put_color(ctx,o,"text-decoration-color",style.decoration_color_set?style.decoration_color:style.color)<0 ||
+       put_style(ctx,o,"object-fit",style.box.object_fit==2?"contain":style.box.object_fit==3?"cover":style.box.object_fit==4?"none":style.box.object_fit==5?"scale-down":"fill")<0 ||
+       put_px(ctx,o,"row-gap",style.box.row_gap_set?style.box.row_gap:style.box.gap)<0 ||
+       put_px(ctx,o,"column-gap",style.box.column_gap_set?style.box.column_gap:style.box.gap)<0 ||
        put_style(ctx,o,"box-sizing",style.box.border_box?"border-box":"content-box")<0 ||
        put_color(ctx,o,"color",style.color)<0 || put_color(ctx,o,"background-color",style.background)<0 ||
        put_px(ctx,o,"font-size",style.scale*16)<0 || put_px(ctx,o,"border-radius",style.box.radius)<0 ||
@@ -510,9 +578,59 @@ static JSValue computed_style(JSContext *ctx,JSValueConst self,int argc,JSValueC
 fail:
     JS_FreeValue(ctx,o);return JS_EXCEPTION;
 }
+/* JS and native widgets share document-owned form state. Unlike the
+ * value/checked attributes, these are current values, not reset defaults. */
+static web_control_t *form_state(JSContext *ctx,JSValueConst self){
+    lxb_dom_node_t *n=node(ctx,self);if(!n)return NULL;
+    return web_form_node(state(ctx)->document,n);
+}
+static JSValue form_value(JSContext *ctx,JSValueConst self){
+    web_control_t *c=form_state(ctx,self);
+    if(!c)return JS_UNDEFINED;
+    if(c->kind!=WEB_FORM_TEXT&&c->kind!=WEB_FORM_PASSWORD&&c->kind!=WEB_FORM_SELECT)return JS_UNDEFINED;
+    return JS_NewString(ctx,c->value?c->value:"");
+}
+static JSValue form_value_set(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
+    if(!argc)return JS_FALSE;JSValueConst val=argv[0];
+    web_control_t *c=form_state(ctx,self);
+    if(!c)return JS_FALSE;
+    if(c->kind!=WEB_FORM_TEXT&&c->kind!=WEB_FORM_PASSWORD&&c->kind!=WEB_FORM_SELECT)return JS_FALSE;
+    size_t len=0;const char *s=JS_ToCStringLen(ctx,&len,val);if(!s)return JS_EXCEPTION;
+    int rc=-1;
+    if(!memchr(s,0,len)&&len<=WEB_FORM_VALUE_MAX&&!mutation(ctx,len)){
+        if(c->kind==WEB_FORM_SELECT){
+            int selected=-1;for(unsigned i=0;i<c->option_count;i++)if(!strcmp(c->option_values[i],s)){selected=(int)i;break;}
+            rc=web_form_update_selection(c,selected);
+        }else rc=web_form_update_node(state(ctx)->document,c,s,0);
+    }
+    JS_FreeCString(ctx,s);
+    return rc?JS_ThrowRangeError(ctx,"form value budget"):JS_TRUE;
+}
+static JSValue form_checked(JSContext *ctx,JSValueConst self){
+    web_control_t *c=form_state(ctx,self);return c&&(c->kind==WEB_FORM_CHECKBOX||c->kind==WEB_FORM_RADIO)?JS_NewBool(ctx,c->checked):JS_UNDEFINED;
+}
+static JSValue form_checked_set(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
+    if(!argc)return JS_FALSE;JSValueConst val=argv[0];
+    web_control_t *c=form_state(ctx,self);
+    if(!c||(c->kind!=WEB_FORM_CHECKBOX&&c->kind!=WEB_FORM_RADIO))return JS_FALSE;
+    int checked=JS_ToBool(ctx,val);if(checked<0||mutation(ctx,0))return JS_EXCEPTION;
+    return web_form_update_node(state(ctx)->document,c,NULL,checked)?JS_FALSE:JS_TRUE;
+}
+static JSValue form_selected(JSContext *ctx,JSValueConst self){
+    web_control_t *c=form_state(ctx,self);return JS_NewInt32(ctx,c&&c->kind==WEB_FORM_SELECT?c->selected:-1);
+}
+static JSValue form_selected_set(JSContext *ctx,JSValueConst self,JSValueConst val){
+    web_control_t *c=form_state(ctx,self);int32_t index;
+    if(JS_ToInt32(ctx,&index,val)||mutation(ctx,0))return JS_EXCEPTION;
+    if(c&&c->kind==WEB_FORM_SELECT){
+        if(index<0||(unsigned)index>=c->option_count)index=-1;
+        if(web_form_update_selection(c,index))return JS_ThrowInternalError(ctx,"selection failed");
+    }
+    return JS_UNDEFINED;
+}
 static const JSCFunctionListEntry methods[]={
     JS_CGETSET_DEF("body",body,NULL), JS_CGETSET_DEF("head",head,NULL), JS_CGETSET_DEF("documentElement",root,NULL),
-    JS_CGETSET_DEF("nodeName",node_name,NULL), JS_CGETSET_DEF("tagName",tag_name,NULL), JS_CGETSET_DEF("localName",local_name,NULL),
+    JS_CGETSET_DEF("namespaceURI",namespace_uri,NULL), JS_CGETSET_DEF("nodeName",node_name,NULL), JS_CGETSET_DEF("tagName",tag_name,NULL), JS_CGETSET_DEF("localName",local_name,NULL),
     JS_CGETSET_DEF("ownerDocument",owner_document,NULL), JS_CGETSET_DEF("lastChild",last_child,NULL),
     JS_CGETSET_DEF("previousSibling",previous_sibling,NULL), JS_CGETSET_DEF("childNodes",child_nodes,NULL),
     JS_CGETSET_DEF("currentScript",current_script,NULL), JS_CGETSET_DEF("title",title,NULL), JS_CGETSET_DEF("nodeType",node_type,NULL),
@@ -521,6 +639,9 @@ static const JSCFunctionListEntry methods[]={
     JS_CGETSET_DEF("parentNode",parent,NULL), JS_CGETSET_DEF("firstChild",first_child,NULL),
     JS_CGETSET_DEF("nextSibling",next_sibling,NULL), JS_CGETSET_DEF("textContent",get_text,set_text),
     JS_CGETSET_DEF("innerHTML",get_html,set_html),
+    JS_CGETSET_DEF("__formValue",form_value,NULL), JS_CFUNC_DEF("__setFormValue",1,form_value_set),
+    JS_CGETSET_DEF("__formChecked",form_checked,NULL), JS_CFUNC_DEF("__setFormChecked",1,form_checked_set),
+    JS_CGETSET_DEF("__formSelected",form_selected,form_selected_set),
     JS_CFUNC_DEF("createDocumentFragment",0,create_fragment), JS_CFUNC_DEF("insertBefore",2,insert_before),
     JS_CGETSET_DEF("isConnected",is_connected,NULL), JS_CFUNC_DEF("getRootNode",0,root_node),
     JS_CFUNC_DEF("replaceChild",2,replace_child), JS_CFUNC_DEF("matches",1,matches_selector),
@@ -528,6 +649,7 @@ static const JSCFunctionListEntry methods[]={
     JS_CFUNC_DEF("getAttributeNames",0,attribute_names),
     JS_CFUNC_DEF("getElementById",1,by_id), JS_CFUNC_DEF("querySelector",1,query_one),
     JS_CFUNC_DEF("querySelectorAll",1,query_all), JS_CFUNC_DEF("createElement",1,create_element),
+    JS_CFUNC_DEF("createElementNS",2,create_element_ns), JS_CFUNC_DEF("cloneNode",1,clone_node), JS_CFUNC_DEF("createComment",1,create_comment),
     JS_CFUNC_DEF("createTextNode",1,create_text), JS_CFUNC_DEF("appendChild",1,append_child),
     JS_CFUNC_DEF("removeChild",1,remove_child), JS_CFUNC_DEF("getAttribute",1,get_attr),
     JS_CFUNC_DEF("hasAttribute",1,has_attr), JS_CFUNC_DEF("setAttribute",2,set_attr), JS_CFUNC_DEF("removeAttribute",1,remove_attr)

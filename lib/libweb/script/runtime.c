@@ -1,5 +1,8 @@
 /* QuickJS core only. Modules are bounded, same-origin JavaScript resources;
  * no std/os bindings, native modules, filesystem or arbitrary module paths. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "script.h"
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +13,25 @@ uint64_t web_script_now(void) {
     struct timespec ts;
     if(clock_gettime(CLOCK_MONOTONIC,&ts)) return UINT64_MAX;
     return (uint64_t)ts.tv_sec*1000+(uint64_t)ts.tv_nsec/1000000;
+}
+/* QuickJS contexts can migrate from the 1 MiB loader stack to the UI
+ * thread. Rebase and size the guard on every host entry. Never disable it. */
+static void stack_guard(web_script_t *s){
+    JS_UpdateStackTop(s->rt);
+    size_t budget=64u*1024u;
+    pthread_attr_t attr;
+    if(!pthread_getattr_np(pthread_self(),&attr)){
+        void *base=NULL;size_t size=0;
+        if(!pthread_attr_getstack(&attr,&base,&size)){
+            uintptr_t sp=(uintptr_t)&attr,low=(uintptr_t)base;
+            if(sp>low&&sp-low<size&&sp-low>128u*1024u){
+                size_t available=sp-low-96u*1024u;
+                budget=available<384u*1024u?available:384u*1024u;
+            }
+        }
+        pthread_attr_destroy(&attr);
+    }
+    JS_SetMaxStackSize(s->rt,budget);
 }
 static int interrupt(JSRuntime *rt,void *opaque) {
     (void)rt;
@@ -131,7 +153,7 @@ web_script_t *web_script_create(lxb_html_document_t *dom,const char *base,const 
     s->dom=dom;s->csp=csp; s->deadline=UINT64_MAX; s->rt=JS_NewRuntime();
     if(!s->rt) goto fail;
     JS_SetMemoryLimit(s->rt,32u*1024u*1024u);
-    JS_SetMaxStackSize(s->rt,64u*1024u);
+    stack_guard(s);
     JS_SetCanBlock(s->rt,0);
     JS_SetInterruptHandler(s->rt,interrupt,s);
     JS_SetModuleLoaderFunc2(s->rt,module_normalize,module_loader,import_attributes,s);
@@ -169,7 +191,7 @@ static int evaluate(web_script_t *s,const char *source,size_t n,const int *cance
     char *input=malloc(n+1);
     if(!input) return -1;
     memcpy(input,source,n); input[n]=0;
-    JS_UpdateStackTop(s->rt);
+    stack_guard(s);
     s->deadline=start+200; s->cancel=cancel;
     s->module_loading=module;
     JSValue v=JS_Eval(s->ctx,input,n,name?name:"document-script.js",
@@ -190,7 +212,7 @@ static int evaluate(web_script_t *s,const char *source,size_t n,const int *cance
         int r=JS_ExecutePendingJob(s->rt,&ctx);
         if(r<0) { if(ctx) clear_exception(ctx); failed=1; }
         if(r<=0) break;
-        if(i==63) failed=1;
+        /* Remaining microtasks are resumed by the event loop. */
     }
     if(module && !failed) {
         JSPromiseStateEnum state=JS_PromiseState(s->ctx,v);
@@ -218,7 +240,7 @@ int web_script_eval(web_script_t *s,const char *source,size_t n,const int *cance
 /* Every task gets the same execution budget as evaluation. No network I/O
  * occurs on the JS owning thread; completion callbacks are delivered here. */
 static void begin_task(web_script_t *s) {
-    JS_UpdateStackTop(s->rt);
+    stack_guard(s);
     uint64_t now=web_script_now();
     s->deadline=now==UINT64_MAX?now:now+50;
 }
@@ -234,6 +256,7 @@ static int checkpoint(web_script_t *s) {
 }
 int web_script_pump(web_script_t *s) {
     if(!s) return 0;
+    begin_task(s);
     web_dynamic_pump(s);
     begin_task(s);
     web_api_network_poll(s);

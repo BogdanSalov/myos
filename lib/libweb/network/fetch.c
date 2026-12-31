@@ -31,7 +31,7 @@ done:
 
 void web_response_free(web_response_t *r) {
     if(!r) return;
-    free(r->body); free(r->url); free(r->mime);
+    free(r->body); free(r->url); free(r->mime);free(r->redirect);
     memset(r, 0, sizeof(*r));
 }
 
@@ -72,8 +72,8 @@ static size_t headers(char *data,size_t size,size_t count,void *ctx) {
     else if(n && (data[0]==' '||data[0]=='\t') && t->r->has_csp)t->r->has_csp=2;
     return n;
 }
-int web_fetch_reuse(const char *url,const int *cancel,web_response_t *out,
-                    int resource,int redirects,CURLSH *cookies,size_t limit,CURL *client) {
+int web_fetch_request(const char *url,const int *cancel,web_response_t *out,
+                    int resource,int redirects,CURLSH *cookies,size_t limit,CURL *client,const char *post,const char *base) {
     if(!out) return -1;
     memset(out, 0, sizeof(*out));
     char *safe = web_url(NULL, url);
@@ -83,8 +83,27 @@ int web_fetch_reuse(const char *url,const int *cancel,web_response_t *out,
     if(client) curl_easy_reset(c);
     transfer_t t = {out, cancel, 0, limit};
     CURLcode code;
+    struct curl_slist *request_headers=NULL;
 #define SET(k, v) do { code = curl_easy_setopt(c, k, v); if(code) goto finish; } while(0)
     SET(CURLOPT_URL, safe);
+    if(post){
+        SET(CURLOPT_POST,1L);
+        SET(CURLOPT_POSTFIELDSIZE_LARGE,(curl_off_t)strlen(post));
+        SET(CURLOPT_POSTFIELDS,post);
+        if(base&&web_same_origin(base,safe)){
+            const char *host=strstr(base,"://");
+            if(host){
+                size_t len=(size_t)(host+3-base)+strcspn(host+3,"/?#");
+                char origin[WEB_URL_MAX+16];
+                if(len<=WEB_URL_MAX){
+                    snprintf(origin,sizeof(origin),"Origin: %.*s",(int)len,base);
+                    request_headers=curl_slist_append(NULL,origin);
+                    if(!request_headers){code=CURLE_OUT_OF_MEMORY;goto finish;}
+                    SET(CURLOPT_HTTPHEADER,request_headers);
+                }
+            }
+        }
+    }
     SET(CURLOPT_PROTOCOLS_STR, "http,https");
     SET(CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
     SET(CURLOPT_DISALLOW_USERNAME_IN_URL, 1L);
@@ -111,11 +130,12 @@ int web_fetch_reuse(const char *url,const int *cancel,web_response_t *out,
 finish:
 #undef SET
     if(code == CURLE_OK) {
-        char *effective = NULL, *mime = NULL;
+        char *effective = NULL, *mime = NULL,*redirect=NULL;
         curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &out->status);
         curl_easy_getinfo(c, CURLINFO_EFFECTIVE_URL, &effective);
         curl_easy_getinfo(c, CURLINFO_CONTENT_TYPE, &mime);
         out->url = web_url(NULL, effective);
+        if(!curl_easy_getinfo(c,CURLINFO_REDIRECT_URL,&redirect)&&redirect)out->redirect=web_url(out->url,redirect);
         out->mime = strdup(mime ? mime : "application/octet-stream");
         if(!out->body) out->body = calloc(1, 1);
         if(!out->url || !out->mime || !out->body) code = CURLE_OUT_OF_MEMORY;
@@ -131,6 +151,7 @@ finish:
     }
     if(client) curl_easy_reset(c);
     else curl_easy_cleanup(c);
+    curl_slist_free_all(request_headers);
     free(safe);
     if(code != CURLE_OK) {
         web_response_free(out);
@@ -140,6 +161,9 @@ finish:
     return 0;
 }
 
+int web_fetch_reuse(const char *url,const int *cancel,web_response_t *out,int resource,int redirects,CURLSH *cookies,size_t limit,CURL *client){
+    return web_fetch_request(url,cancel,out,resource,redirects,cookies,limit,client,NULL,NULL);
+}
 int web_fetch_internal(const char *url,const int *cancel,web_response_t *out,
                        int resource,int redirects,CURLSH *cookies,size_t limit) {
     return web_fetch_reuse(url,cancel,out,resource,redirects,cookies,limit,NULL);
@@ -180,13 +204,26 @@ int web_fetch_resource(const char *base,const char *url,const int *cancel,web_re
     return 0;
 }
 
-/* Classic script transport does not expose the response to page JS.
- * Cross-origin credentials and redirects are intentionally unsupported. */
-int web_fetch_classic_resource(const char *base,const char *url,const int *cancel,web_response_t *out){
+/* Credential-free classic script redirects are individually checked before
+ * sending a request. Cross-origin redirects and nonce-only redirect grants
+ * stay blocked until the full Fetch/CSP redirect algorithms are implemented. */
+int web_fetch_classic_resource(const char *base,const char *url,const web_csp_t *csp,const int *cancel,web_response_t *out){
     if(!out)return -1;
     memset(out,0,sizeof(*out));
-    if(!web_resource_allowed(base,url,WEB_RESOURCE_SCRIPT,1))return -1;
-    if(web_fetch_internal(url,cancel,out,1,0,NULL,WEB_RESOURCE_BODY_MAX))return -1;
-    if(out->status<200||out->status>=300||!web_same_origin(url,out->url)){web_response_free(out);return -1;}
-    return 0;
+    if(!web_resource_allowed(base,url,WEB_RESOURCE_SCRIPT,1)){
+        snprintf(out->error,sizeof(out->error),"origin blocked");return -1;
+    }
+    char *next=strdup(url);
+    if(!next){snprintf(out->error,sizeof(out->error),"out of memory");return -1;}
+    for(unsigned hop=0;hop<4;hop++){
+        if(web_fetch_internal(next,cancel,out,1,0,NULL,WEB_RESOURCE_BODY_MAX)){free(next);return -1;}
+        if(out->status>=200&&out->status<300&&web_same_origin(next,out->url)){free(next);return 0;}
+        if(out->status>=300&&out->status<400&&out->redirect&&hop<3&&
+           web_same_origin(url,out->redirect)&&web_csp_allow(csp,CSP_SCRIPT,base,out->redirect,NULL,0,NULL,0)){
+            free(next);next=out->redirect;out->redirect=NULL;web_response_free(out);continue;
+        }
+        long status=out->status;int redirect=out->redirect!=NULL;web_response_free(out);free(next);
+        snprintf(out->error,sizeof(out->error),"HTTP %ld%s",status,redirect?" redirect blocked":"");return -1;
+    }
+    free(next);return -1;
 }

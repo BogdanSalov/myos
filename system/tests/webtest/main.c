@@ -299,6 +299,22 @@ static int extended_html_css(void){
     web_layout_t layout={0};CHECK(!web_layout(&p,800,measure,NULL,&layout));
     web_layout_free(&layout);web_page_free(&p);return 0;
 }
+static int dom_legacy(void){
+    char html[]="<p id='out'>Old</p><div id='source'><b name='n'>Hello</b></div><script>"
+        "if(!document.implementation.hasFeature('HTML','2.0')||!(document.implementation instanceof DOMImplementation))throw Error('implementation');"
+        "const d=document.getElementById('source');const c=d.cloneNode(true);"
+        "if(c===d||c.firstChild===d.firstChild||c.textContent!=='Hello')throw Error('clone');"
+        "if(document.getElementsByName('n').length!==1)throw Error('name');"
+        "const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');"
+        "if(!(svg instanceof SVGElement)||svg instanceof HTMLElement||svg.namespaceURI!=='http://www.w3.org/2000/svg')throw Error('SVG namespace');"
+        "d.appendChild(document.createComment('comment'));if(d.lastChild.nodeType!==8)throw Error('comment');"
+        "if(d.childElementCount!==1||!d.toggleAttribute('hidden')||d.toggleAttribute('hidden'))throw Error('element API');"
+        "document.getElementById('out').textContent='Legacy OK';</script>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(!p.script_errors&&text_block(&p,"Legacy OK")!=SIZE_MAX);
+    web_page_free(&p);return 0;
+}
 static int web_interfaces(void){
     char html[]="<p id='out'>Old</p><img id='pic' alt='Photo' width='30'><form name='f'><input name='q'></form>"
         "<script>const img=document.getElementById('pic');"
@@ -476,6 +492,98 @@ static int modern_layout(void) {
     web_page_free(&p);
     return 0;
 }
+static int image_and_text_properties(void){
+    char html[]="<style>p{line-height:26px;text-indent:20px;text-decoration:underline;text-decoration-color:red;text-decoration-thickness:2px}</style>"
+        "<p>Indented</p><div style='display:flex;flex-direction:row-reverse'><div style='width:40px'>Left</div><div style='width:40px'>Right</div></div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p));
+    size_t i=text_block(&p,"Indented");CHECK(i!=SIZE_MAX&&p.blocks[i].text_indent==20&&p.blocks[i].decoration_color_set&&p.blocks[i].decoration_color==0xff0000&&p.blocks[i].decoration_thickness==2);
+    CHECK(!web_layout(&p,300,measure,NULL,&l));
+    int a=-1,b=-1;for(size_t j=0;j<l.count;j++){if(l.lines[j].block==text_block(&p,"Left"))a=l.lines[j].x;if(l.lines[j].block==text_block(&p,"Right"))b=l.lines[j].x;}
+    CHECK(a>b&&b>=0);web_layout_free(&l);web_page_free(&p);return 0;
+}
+static int modern_properties(void){
+    char html[]="<style>#a{inline-size:180px;min-inline-size:120px;padding-inline:8px 12px;margin-block:4px 6px;aspect-ratio:2/1}"
+        "#b{line-height:30px;text-transform:uppercase;visibility:hidden}#c{white-space:nowrap;pointer-events:none}"
+        "ul{list-style:none}</style><div id=a>Box</div><p id=b>hidden text</p><p id=c>One two three four</p><ul><li>Markerless</li></ul>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p));
+    size_t hidden=text_block(&p,"HIDDEN TEXT"),plain=text_block(&p,"One two");
+    CHECK(hidden!=SIZE_MAX&&p.blocks[hidden].hidden&&p.blocks[hidden].line_height==30);
+    CHECK(plain!=SIZE_MAX&&p.blocks[plain].pointer_none&&p.blocks[plain].whitespace==WEB_SPACE_NOWRAP);
+    int found=0;for(size_t i=0;i<p.count;i++){const web_box_style_t *b=&p.blocks[i].box;if(b->width==180&&b->padding[3]==8&&b->padding[1]==12&&b->margin[0]==4&&b->margin[2]==6&&b->aspect_w==2)found=1;}
+    CHECK(found&&text_block(&p,"- Markerless")==SIZE_MAX);
+    CHECK(!web_layout(&p,100,measure,NULL,&l));web_layout_free(&l);web_page_free(&p);return 0;
+}
+static int complex_selectors(void){
+    char html[]="<style>p:not(.skip,.green){color:red} :is(.green,.other){color:green} "
+        "li:nth-child(2) span{color:blue} @media (min-width: 39.5em){.responsive{color:orange}}"
+        "div:where(.hidden){display:none}</style>"
+        "<p>Red</p><p class=skip>Plain</p><p class=green>Green</p>"
+        "<ul><li>First</li><li><span>Second</span></li></ul><p class=responsive>Responsive</p><div class=hidden>NOT_VISIBLE</div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};
+    CHECK(!web_parse(&r,&p));
+    size_t a=text_block(&p,"Red"),b=text_block(&p,"Plain"),c=text_block(&p,"Green"),e=text_block(&p,"Second"),f=text_block(&p,"Responsive");
+    CHECK(a!=SIZE_MAX&&p.blocks[a].color==0xff0000);
+    CHECK(b!=SIZE_MAX&&p.blocks[b].color!=0xff0000);
+    CHECK(c!=SIZE_MAX&&p.blocks[c].color==0x008000);
+    CHECK(e!=SIZE_MAX&&p.blocks[e].color==0x0000ff);
+    CHECK(f!=SIZE_MAX&&p.blocks[f].color==0xffa500&&text_block(&p,"NOT_VISIBLE")==SIZE_MAX);
+    web_page_free(&p);return 0;
+}
+static int js_form_state(void){
+    char html[]="<p id=out>Old</p><input id=q value=old><input id=c type=checkbox>"
+        "<select id=s><option value=a>A</option><option value=b>B</option></select>"
+        "<script>const q=document.getElementById('q'),c=document.getElementById('c'),s=document.getElementById('s');"
+        "q.value='new';c.checked=true;s.value='b';"
+        "if(q.value!=='new'||q.getAttribute('value')!=='old'||!c.checked||s.selectedIndex!==1)throw Error('form state');"
+        "q.addEventListener('input',()=>document.getElementById('out').textContent=q.value);</script>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};
+    CHECK(!web_parse_scripted(&r,NULL,NULL,&p)&&!p.script_errors);
+    unsigned input=0;web_form_info_t info;
+    for(size_t i=0;i<p.count;i++)if(p.blocks[i].control&&!web_form_info(&p,p.blocks[i].control,&info)&&info.kind==WEB_FORM_TEXT){input=info.id;CHECK(!strcmp(info.value,"new"));}
+    CHECK(input&&!web_form_set(&p,input,"From GUI",0));
+    CHECK(web_page_tick(&p,NULL)>0&&text_block(&p,"From GUI")!=SIZE_MAX);web_page_free(&p);return 0;
+}
+static int secure_form(void){
+    char html[]="<form method=post action='/session'><input type=hidden name=token value=abc>"
+        "<input type=password name=password required><button>Login</button></form>";
+    web_response_t r={.body=html,.url="https://example.com/login",.mime="text/html",.size=sizeof(html)-1,.has_csp=1,.csp="form-action 'self'"};
+    web_page_t p={0};CHECK(!web_parse(&r,&p));unsigned pass=0,submit=0;web_form_info_t info;char error[128];
+    for(size_t i=0;i<p.count;i++)if(p.blocks[i].control&&!web_form_info(&p,p.blocks[i].control,&info)){
+        if(info.kind==WEB_FORM_PASSWORD)pass=info.id;if(info.kind==WEB_FORM_SUBMIT)submit=info.id;
+    }
+    CHECK(pass&&submit&&!web_form_set(&p,pass,"a+b & c",0));
+    web_form_request_t *q=web_form_prepare(&p,submit,error,sizeof(error));
+    CHECK(q&&q->body&&!strcmp(q->body,"token=abc&password=a%2Bb+%26+c")&&!strcmp(q->url,"https://example.com/session"));
+    web_form_request_free(q);web_page_free(&p);
+    strcpy(r.csp,"form-action 'none'");CHECK(!web_parse(&r,&p));CHECK(!web_form_prepare(&p,submit,error,sizeof(error)));web_page_free(&p);
+    r.url="http://example.com/login";strcpy(r.csp,"form-action 'self'");CHECK(!web_parse(&r,&p));CHECK(!web_form_prepare(&p,submit,error,sizeof(error)));web_page_free(&p);
+    return 0;
+}
+static int form_controls(void){
+    char html[]="<form action='/search'><input type=password name=p><button type=button>Menu</button>"
+        "<select name=lang><option value=uk>Ukrainian</option><option value=en selected>English</option></select>"
+        "<input type=radio name=r value=a checked><input type=radio name=r value=b><button type=reset>Reset</button><button>Send</button></form>";
+    web_response_t r={.body=html,.url="https://example.com/",.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};CHECK(!web_parse(&r,&p));unsigned pass=0,menu=0,sel=0,radio[2]={0},count=0,reset=0,submit=0;
+    web_form_info_t info;
+    for(size_t i=0;i<p.count;i++){
+        if(!p.blocks[i].control||web_form_info(&p,p.blocks[i].control,&info))continue;
+        switch(info.kind){case WEB_FORM_PASSWORD:pass=info.id;break;case WEB_FORM_BUTTON:menu=info.id;break;
+        case WEB_FORM_SELECT:sel=info.id;break;case WEB_FORM_RADIO:if(count<2)radio[count++]=info.id;break;
+        case WEB_FORM_RESET:reset=info.id;break;case WEB_FORM_SUBMIT:submit=info.id;break;}
+    }
+    CHECK(pass&&menu&&sel&&reset&&submit&&count==2);
+    CHECK(!web_form_set(&p,pass,"secret",0));char error[160];
+    CHECK(!web_form_submit(&p,submit,error,sizeof(error)));
+    CHECK(!web_form_select(&p,sel,0)&&!web_form_set(&p,radio[1],NULL,1));
+    CHECK(!web_form_info(&p,radio[0],&info)&&!info.checked);
+    CHECK(!web_form_info(&p,sel,&info)&&!strcmp(info.value,"uk"));
+    CHECK(!web_form_activate(&p,reset));CHECK(!web_form_info(&p,pass,&info)&&!*info.value);
+    CHECK(!web_form_info(&p,sel,&info)&&!strcmp(info.value,"en"));
+    web_page_free(&p);return 0;
+}
 static int forms(void) {
     char html[]="<form action='/search?old=1#top'><input type=hidden name=lang value=uk>"
         "<input type=search name=q placeholder='Search' required maxlength=100>"
@@ -506,6 +614,8 @@ static int forms(void) {
     url=web_form_submit(&p,submit,error,sizeof(error));
     CHECK(url && !strstr(url,"exact="));free(url);
     CHECK(!web_form_submit(&p,post,error,sizeof(error)));
+    web_form_request_t *request=web_form_prepare(&p,post,error,sizeof(error));
+    CHECK(request&&request->body&&!strcmp(request->body,"q=Old")&&!strcmp(request->url,"https://example.com/other"));web_form_request_free(request);
     CHECK(!web_form_submit(&p,cross,error,sizeof(error)));
     CHECK(!web_layout(&p,400,measure,NULL,&l));
     unsigned found=0;
@@ -587,6 +697,7 @@ int main(void) {
     CHECK(!dynamic_script());
     CHECK(!event_loop());
     CHECK(!web_interfaces());
+    CHECK(!dom_legacy());
     CHECK(!extended_html_css());
     CHECK(!boxes());
     CHECK(!sizing_alignment());
@@ -595,6 +706,12 @@ int main(void) {
     CHECK(!html_tables());
     CHECK(!modern_layout());
     CHECK(!forms());
+    CHECK(!form_controls());
+    CHECK(!secure_form());
+    CHECK(!js_form_state());
+    CHECK(!complex_selectors());
+    CHECK(!modern_properties());
+    CHECK(!image_and_text_properties());
     web_shutdown();
     puts("webtest: OK");
     return 0;

@@ -39,7 +39,8 @@ static int local_read(browser_job_t *j, web_response_t *r) {
 static void *load(void *arg) {
     browser_job_t *j = arg;
     web_response_t r = {0};
-    int rc = j->local ? local_read(j, &r) : web_session_fetch(j->tab->session,j->location,&j->cancel,&r);
+    int rc = j->form?web_session_submit(j->tab->session,j->form,&j->cancel,&r):j->local ? local_read(j, &r) : web_session_fetch(j->tab->session,j->location,&j->cancel,&r);
+    web_form_request_free(j->form);j->form=NULL;
     if(rc) {
         if(!j->error[0]) snprintf(j->error, sizeof(j->error), "%s", r.error[0] ? r.error : "Read failed");
     } else if(!__atomic_load_n(&j->cancel, __ATOMIC_ACQUIRE)) {
@@ -58,7 +59,7 @@ static void *load(void *arg) {
     __atomic_store_n(&j->finished, 1, __ATOMIC_RELEASE);
     return NULL;
 }
-int job_start(browser_job_t *j, browser_tab_t *tab, const char *location, int local, int index,int scripting,int viewport) {
+int job_start_request(browser_job_t *j, browser_tab_t *tab, const char *location, int local, int index,int scripting,int viewport,web_form_request_t *form) {
     if(j->active) return -1;
     *j = (browser_job_t){.tab=tab, .local=local, .index=index,.scripting=scripting,.viewport=viewport};
     j->started_ms=monotonic_ms();
@@ -67,11 +68,13 @@ int job_start(browser_job_t *j, browser_tab_t *tab, const char *location, int lo
     pthread_attr_t attr;
     if(pthread_attr_init(&attr)) { free(j->location); j->location=NULL; return -1; }
     int rc=pthread_attr_setstacksize(&attr,1024u*1024u);
+    j->form=form;
     if(!rc) rc=pthread_create(&j->thread,&attr,load,j);
     pthread_attr_destroy(&attr);
-    if(rc) { free(j->location); j->location=NULL; return -1; }
+    if(rc) { free(j->location); j->location=NULL;j->form=NULL; return -1; }
     j->active = 1; return 0;
 }
+int job_start(browser_job_t *j,browser_tab_t *t,const char *url,int local,int index,int js,int viewport){return job_start_request(j,t,url,local,index,js,viewport,NULL);}
 /* Only immutable copied URLs and this tab's session are accessed here.
  * The GUI may display the page and read already-published cache entries. */
 static void *load_images(void *arg) {
@@ -110,7 +113,7 @@ void job_cancel(browser_job_t *j) {
 void job_join(browser_job_t *j) { if(j->active) { pthread_join(j->thread, NULL); j->active=0; } }
 void job_clear(browser_job_t *j) {
     job_cancel(j); job_join(j);
-    free(j->location);free(j->effective);free(j->next_location);
+    free(j->location);free(j->effective);free(j->next_location);web_form_request_free(j->form);web_form_request_free(j->next_form);
     for(size_t i=0;i<j->image_count;i++)free((void *)j->image_requests[i].url);
     web_page_free(&j->page);
     *j = (browser_job_t){0};

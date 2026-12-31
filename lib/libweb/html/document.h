@@ -9,6 +9,9 @@ typedef struct {
     unsigned kind;
     int disabled,readonly,checked;
     size_t capacity;
+    unsigned option_count;
+    int selected;
+    char *options[WEB_FORM_OPTIONS_MAX],*option_values[WEB_FORM_OPTIONS_MAX];
 } web_control_t;
 struct web_document {
     lxb_html_document_t *dom;
@@ -23,4 +26,7 @@ struct web_document {
 };
 unsigned web_form_register(web_document_t *,lxb_dom_node_t *);
 void web_forms_free(web_document_t *);
+web_control_t *web_form_node(web_document_t *,lxb_dom_node_t *);
+int web_form_update_node(web_document_t *,web_control_t *,const char *value,int checked);
+int web_form_update_selection(web_control_t *,int selected);
 #endif

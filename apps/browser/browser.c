@@ -205,6 +205,7 @@ static void start(const char *location, int local, int index) {
     if(current_job) {
         char *copy=strdup(location);if(!copy){status("Out of memory");return;}
         free(current_job->next_location);current_job->next_location=copy;
+        web_form_request_free(current_job->next_form);current_job->next_form=NULL;
         current_job->next_local=local;current_job->next_index=index;current_job->next_scripting=scripting;
         job_cancel(current_job);gui_text_field_set_text(&address,copy);
         status("Loading...");return;
@@ -229,6 +230,24 @@ static void start(const char *location, int local, int index) {
     gui_text_field_set_text(&address,location);
     status("Loading..."); sync_buttons();
 }
+/* Takes ownership of the prepared request. No body is stored in history,
+ * the address field, logs or a reload operation. */
+static void start_form(web_form_request_t *form){
+    if(!form)return;
+    browser_tab_t *t=tab();browser_job_t *current=tab_job(t);
+    if(current&&!current->images){status("Stop this tab's request before submitting");web_form_request_free(form);return;}
+    if(current){
+        char *url=strdup(form->url);if(!url){web_form_request_free(form);status("Out of memory");return;}
+        free(current->next_location);web_form_request_free(current->next_form);
+        current->next_location=url;current->next_form=form;current->next_local=0;current->next_index=-1;current->next_scripting=scripting;
+        job_cancel(current);gui_text_field_set_text(&address,url);status("Submitting form...");return;
+    }
+    browser_job_t *j=free_job();if(!j){web_form_request_free(form);status("Three tabs are already loading");return;}
+    int width=win->canvas.width-BROWSER_CONTENT_INSET;if(width<1)width=1;
+    if(job_start_request(j,t,form->url,0,-1,scripting,width/t->zoom,form)){web_form_request_free(form);status("Cannot start form request");return;}
+    /* The worker may already have destroyed form; use the copied action. */
+    gui_text_field_set_text(&address,j->location);status("Submitting form...");sync_buttons();
+}
 static void go(void *unused) {
     (void)unused;
     char *url = web_url(NULL,address_text);
@@ -249,9 +268,17 @@ static void forward(void *u) { (void)u; history(tab()->current+1); }
 static void reload(void *u) { (void)u; history(tab()->current); }
 static void stop(void *u) {
     (void)u;browser_job_t *j=tab_job(tab());
-    if(j){free(j->next_location);j->next_location=NULL;job_cancel(j);status("Cancelling...");}
+    if(j){free(j->next_location);j->next_location=NULL;web_form_request_free(j->next_form);j->next_form=NULL;job_cancel(j);status("Cancelling...");}
 }
 static void reload_or_stop(void *u){if(tab_job(tab()))stop(u);else reload(u);}
+static void page_status(browser_tab_t *t){
+    if(t->http_status)snprintf(t->status,sizeof(t->status),"HTTP %ld%s; doc %llums; images %llums%s; %u resource / %u script failures",
+        t->http_status,t->page.truncated?" (truncated)":"",(unsigned long long)t->document_ms,(unsigned long long)t->image_ms,
+        t->images_stopped?" (stopped)":"",t->page.resources_failed,t->page.script_errors);
+    else snprintf(t->status,sizeof(t->status),"Local document; %u script failures",t->page.script_errors);
+    const char *diagnostic=web_page_script_diagnostic(&t->page);
+    if(diagnostic){size_t n=strlen(t->status);snprintf(t->status+n,sizeof(t->status)-n,"; %.150s",diagnostic);}
+}
 static void finish_job(browser_job_t *j) {
     if(!job_finished(j))return;
     job_join(j);
@@ -262,21 +289,19 @@ static void finish_job(browser_job_t *j) {
         uint64_t elapsed=j->started_ms && j->ready_ms>=j->started_ms?j->ready_ms-j->started_ms:0;
         int cancelled=__atomic_load_n(&j->cancel,__ATOMIC_ACQUIRE);
         char *next=j->next_location;j->next_location=NULL;
+        web_form_request_t *next_form=j->next_form;j->next_form=NULL;
         int local=j->next_local,index=j->next_index,js=j->next_scripting;
         job_clear(j);
         if(next) {
             int width=win->canvas.width-BROWSER_CONTENT_INSET;if(width<1)width=1;
-            if(job_start(j,t,next,local,index,js,width/t->zoom))snprintf(t->status,sizeof(t->status),"Cannot start loader");
+            if(job_start_request(j,t,next,local,index,js,width/t->zoom,next_form)){web_form_request_free(next_form);snprintf(t->status,sizeof(t->status),"Cannot start loader");}
             else snprintf(t->status,sizeof(t->status),"Loading...");
             free(next);
         } else {
+            web_form_request_free(next_form);
             if(view.tab==t)browser_forms_clear(&view);
             if(web_page_refresh_cached(&t->page,t->session)>0)t->layout_valid=0;
-            snprintf(t->status,sizeof(t->status),"HTTP %ld%s; doc %llums; images %llums%s; %u resource / %u script failures",http,
-                t->page.truncated?" (truncated)":"",(unsigned long long)t->document_ms,(unsigned long long)elapsed,
-                cancelled?" (stopped)":"",t->page.resources_failed,t->page.script_errors);
-            const char *diagnostic=web_page_script_diagnostic(&t->page);
-            if(diagnostic){size_t n=strlen(t->status);snprintf(t->status+n,sizeof(t->status)-n,"; %.150s",diagnostic);}
+            t->http_status=http;t->image_ms=elapsed;t->images_stopped=cancelled;page_status(t);
         }
         if(t==tab()) {
             if(tab_job(t))show_tab();
@@ -302,11 +327,7 @@ static void finish_job(browser_job_t *j) {
         t->document_ms=j->started_ms && j->ready_ms>=j->started_ms?j->ready_ms-j->started_ms:0;
         t->offset=0; t->selected=-1; t->fragment_pending=1;
         snprintf(t->label,sizeof(t->label),"%.60s",t->page.title);
-        if(j->local) snprintf(t->status,sizeof(t->status),"Local document%s",t->page.truncated?" (truncated)":"");
-        else snprintf(t->status,sizeof(t->status),"HTTP %ld%s; doc %llums; %u resource / %u script failures",j->status,t->page.truncated?" (truncated)":"",
-            (unsigned long long)t->document_ms,t->page.resources_failed,t->page.script_errors);
-        const char *diagnostic=web_page_script_diagnostic(&t->page);
-        if(diagnostic){size_t n=strlen(t->status);snprintf(t->status+n,sizeof(t->status)-n,"; %.150s",diagnostic);}
+        t->http_status=j->local?0:j->status;t->image_ms=0;t->images_stopped=0;page_status(t);
     }
     job_clear(j);
     if(committed && !local && job_start_images(j,t,http)>0) {
@@ -452,7 +473,7 @@ int main(int argc,char **argv) {
     place(&address.widget,GUI_START(118),GUI_START(TOOL+5),GUI_END(-48),GUI_START(CONTENT-5));
     gui_button_init_variant(&menu_button,(gui_rect_t){0},"...",GUI_BUTTON_GHOST,browser_menu,NULL);
     place(&menu_button.widget,GUI_END(-42),GUI_START(TOOL+4),GUI_END(-5),GUI_START(CONTENT-4));
-    browser_view_init(&view,navigate_link); view.report=status;
+    browser_view_init(&view,navigate_link); view.report=status;view.navigate_form=start_form;
     place(&view.widget,GUI_START(0),GUI_START(CONTENT),GUI_END(0),GUI_END(-STATUS));
     gui_image_init(&picture,(gui_rect_t){0},NULL,0,0,GUI_IMAGE_CONTAIN,BG);
     place(&picture.widget,GUI_START(0),GUI_START(CONTENT),GUI_END(0),GUI_END(-STATUS));
@@ -477,8 +498,9 @@ int main(int argc,char **argv) {
             gui_set_title(win,tab()->label); gui_widget_invalidate(&tabs.widget); reflow();
         }
         if(tab()->page.script_errors!=previous_errors) {
-            const char *diagnostic=web_page_script_diagnostic(&tab()->page);
-            if(diagnostic)status(diagnostic);
+            page_status(tab());
+            snprintf(status_text,sizeof(status_text),"%s",tab()->status);
+            gui_status_bar_set_text(&status_bar,status_text);
         }
         if(last_width!=win->canvas.width)reflow();
         else if(last_height!=win->canvas.height){last_height=win->canvas.height;browser_view_scroll(&view,0);browser_forms_position(&view);gui_widget_invalidate(&view.widget);}

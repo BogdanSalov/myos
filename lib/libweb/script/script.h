@@ -10,7 +10,7 @@
 typedef struct { lxb_dom_node_t *node; JSValue value; } web_js_wrapper_t;
 #define WEB_JS_REQUESTS 4
 #define WEB_JS_MODULES 32
-#define WEB_JS_DYNAMIC_SCRIPTS 16
+#define WEB_JS_DYNAMIC_SCRIPTS 48
 typedef struct {
     pthread_t thread;
     char *url;
@@ -21,6 +21,7 @@ typedef struct {
 typedef struct {
     lxb_dom_node_t *node;
     const char *base;
+    const web_csp_t *csp;
     char *url,*source,*integrity;
     size_t length;
     pthread_t thread;
@@ -31,6 +32,7 @@ typedef struct web_script {
     JSRuntime *rt;
     JSContext *ctx;
     lxb_html_document_t *dom;
+    web_document_t *document; /* borrowed from the owning web page */
     uint64_t deadline;
     char *base;
     const web_csp_t *csp; /* immutable, owned by document */

@@ -6,16 +6,18 @@
 #include <lexbor/css/css.h>
 #include <lexbor/selectors/selectors.h>
 
-enum { WEB_DISPLAY_DEFAULT, WEB_DISPLAY_INLINE, WEB_DISPLAY_BLOCK, WEB_DISPLAY_NONE, WEB_DISPLAY_FLEX, WEB_DISPLAY_GRID };
+enum { WEB_DISPLAY_DEFAULT, WEB_DISPLAY_INLINE, WEB_DISPLAY_BLOCK, WEB_DISPLAY_NONE, WEB_DISPLAY_FLEX, WEB_DISPLAY_GRID, WEB_DISPLAY_CONTENTS, WEB_DISPLAY_INLINE_BLOCK };
 typedef struct {
     uint32_t color,background;
     int scale,display,align,whitespace,decoration;
+    int line_height,hidden,pointer_none,transform,list_style;
+    int text_indent,decoration_thickness;uint32_t decoration_color;int decoration_color_set;
     const char *href;
     void *event_node;
     web_box_style_t box;
 } web_style_t;
 
-#define WEB_SHEET_MAX 8
+#define WEB_SHEET_MAX 16
 #define WEB_RULE_MAX 2048
 #define WEB_CSS_BYTES_MAX (512u * 1024u)
 #define WEB_CSS_CHECK_MAX 2000000u

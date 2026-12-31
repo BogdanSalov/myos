@@ -18,6 +18,6 @@ int web_csp_allow(const web_csp_t *,web_csp_kind_t,const char *base,
  * must verify the downloaded bytes using web_sri_verify before execution. */
 int web_csp_allow_script_url(const web_csp_t *,const char *base,const char *url,
                             const char *nonce,size_t nonce_len,const char *integrity,size_t integrity_len,int dynamic);
-int web_fetch_classic_resource(const char *base,const char *url,const int *cancel,web_response_t *);
+int web_fetch_classic_resource(const char *base,const char *url,const web_csp_t *,const int *cancel,web_response_t *);
 int web_sri_verify(const char *,const void *,size_t);
 #endif

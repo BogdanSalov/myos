@@ -8,8 +8,8 @@
 #include <strings.h>
 #include <stdio.h>
 
-#define SCRIPT_MAX 32
-#define SCRIPT_EXTERNAL_MAX 16
+#define SCRIPT_MAX 64
+#define SCRIPT_EXTERNAL_MAX 32
 typedef struct { char *source,*url,*integrity; size_t length; unsigned phase,module; lxb_dom_node_t *node; } script_item_t;
 static const char *attr(lxb_dom_node_t *n,const char *name,size_t *len) {
     return (const char *)lxb_dom_element_get_attribute(lxb_dom_interface_element(n),(const lxb_char_t *)name,strlen(name),len);
@@ -133,14 +133,14 @@ unsigned web_script_run_document(web_script_t *s,const char *base,web_session_t 
             if(!session || external++>=SCRIPT_EXTERNAL_MAX){errors++;continue;}
             web_response_t r;
             if(web_session_resource(session,base,items[i].url,WEB_RESOURCE_SCRIPT,cancel,&r)) {
-                errors++;web_script_report(s,"error",items[i].url,strlen(items[i].url));
+                errors++;char msg[160];snprintf(msg,sizeof(msg),"Script: %.70s [%.65s]",r.error[0]?r.error:"resource unavailable",items[i].url);web_script_report(s,"error",msg,strlen(msg));
             } else {
                 if(items[i].integrity && !web_sri_verify(items[i].integrity,r.body,r.size)){
                     errors++;web_script_report(s,"error","Script integrity mismatch",25);web_response_free(&r);continue;
                 }
                 s->current_script=items[i].module?NULL:items[i].node;
                 errors+=(items[i].module?web_script_eval_module(s,r.body,r.size,cancel,items[i].url):
-                         web_script_eval_named(s,r.body,r.size,cancel,items[i].url))!=0;
+                         web_script_eval_named(s,r.body,r.size,cancel,r.url?r.url:items[i].url))!=0;
                 s->current_script=NULL;
                 web_response_free(&r);
             }
@@ -159,7 +159,7 @@ enum { D_NEW,D_INLINE,D_QUEUED,D_FETCHING,D_ERROR,D_FINISHED };
 void web_dynamic_register(web_script_t *s,lxb_dom_node_t *node){
     if(!s||!node||node->ns!=LXB_NS_HTML||node->local_name!=LXB_TAG_SCRIPT)return;
     if(s->dynamic_count>=WEB_JS_DYNAMIC_SCRIPTS)return;
-    s->dynamic[s->dynamic_count++]=(web_dynamic_script_t){.node=node,.base=s->base};
+    s->dynamic[s->dynamic_count++]=(web_dynamic_script_t){.node=node,.base=s->base,.csp=s->csp};
 }
 static int connected(web_script_t *s,lxb_dom_node_t *n){
     for(unsigned i=0;n&&i<32768;i++,n=n->parent)
@@ -195,7 +195,7 @@ void web_dynamic_scan(web_script_t *s){
         size_t len=0; lxb_char_t *text=lxb_dom_node_text_content(n,&len);
         if(!text)continue;
         if(!len){lxb_dom_document_destroy_text(n->owner_document,text);continue;}
-        if(len>WEB_RESOURCE_BODY_MAX||len>4u*1024u*1024u-s->dynamic_bytes||
+        if(len>WEB_RESOURCE_BODY_MAX||len>8u*1024u*1024u-s->dynamic_bytes||
            !web_csp_allow(s->csp,CSP_SCRIPT,s->base,NULL,nonce,nl,(const char *)text,len)){
             lxb_dom_document_destroy_text(n->owner_document,text);
             dynamic_error(s,d,"Dynamic inline script blocked by CSP or budget");continue;
@@ -208,12 +208,12 @@ void web_dynamic_scan(web_script_t *s){
 }
 static void *dynamic_download(void *arg){
     web_dynamic_script_t *d=arg;
-    d->ok=!web_fetch_classic_resource(d->base,d->url,&d->cancel,&d->response);
+    d->ok=!web_fetch_classic_resource(d->base,d->url,d->csp,&d->cancel,&d->response);
     __atomic_store_n(&d->done,1,__ATOMIC_RELEASE);return NULL;
 }
 static int js_mime(const char *mime){
     if(!mime)return 0;
-    const char *types[]={"text/javascript","application/javascript","text/ecmascript","application/ecmascript"};
+    const char *types[]={"text/javascript","application/javascript","text/ecmascript","application/ecmascript","application/x-javascript","text/jscript","text/livescript","text/x-javascript","text/x-ecmascript","application/x-ecmascript","text/javascript1.0","text/javascript1.1","text/javascript1.2","text/javascript1.3","text/javascript1.4","text/javascript1.5"};
     for(unsigned i=0;i<sizeof(types)/sizeof(types[0]);i++){
         size_t n=strlen(types[i]);
         if(!strncasecmp(mime,types[i],n)&&(!mime[n]||mime[n]==';'||mime[n]==' '))return 1;
@@ -240,13 +240,17 @@ void web_dynamic_pump(web_script_t *s){
         if(d->stage==D_FETCHING){
             if(!__atomic_load_n(&d->done,__ATOMIC_ACQUIRE))continue;
             pthread_join(d->thread,NULL);
-            if(!d->ok||!js_mime(d->response.mime)||d->response.size>4u*1024u*1024u-s->dynamic_bytes||
-               (d->integrity&&!web_sri_verify(d->integrity,d->response.body,d->response.size))){
-                dynamic_error(s,d,"Dynamic script download, MIME or integrity check failed");
+            const char *why=!d->ok?(d->response.error[0]?d->response.error:"network error"):
+                !js_mime(d->response.mime)?"unsupported JavaScript MIME":
+                d->response.size>8u*1024u*1024u-s->dynamic_bytes?"script byte budget":
+                d->integrity&&!web_sri_verify(d->integrity,d->response.body,d->response.size)?"SRI mismatch":NULL;
+            if(why){
+                char msg[160];snprintf(msg,sizeof(msg),"Dynamic script: %.70s [%.65s]",why,d->url?d->url:"");
+                dynamic_error(s,d,msg);
             }else{
                 s->dynamic_bytes+=d->response.size;
                 s->current_script=d->node;
-                ok=!web_script_eval_named(s,d->response.body,d->response.size,NULL,d->url);
+                ok=!web_script_eval_named(s,d->response.body,d->response.size,NULL,d->response.url?d->response.url:d->url);
                 s->current_script=NULL;
                 if(!ok)s->callback_errors++;
             }
