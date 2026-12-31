@@ -89,18 +89,20 @@ static int measure_styled(const char *text,const web_block_t *block,int zoom,voi
 }
 static web_window_metrics_t window_metrics(browser_tab_t *t){
     int w=0,h=0;gui_screen_size(&w,&h);
+    gui_window_metrics_t native={.x=win->x,.y=win->y,.width=win->canvas.width,.height=win->canvas.height,.avail_width=w,.avail_height=h,.screen_width=w,.screen_height=h};
+    (void)gui_get_window_metrics(win,&native);
     int iw=win->canvas.width-BROWSER_CONTENT_INSET,ih=win->canvas.height-CONTENT-STATUS-2*BROWSER_PAD;
     if(iw<1)iw=1;if(ih<1)ih=1;
     return (web_window_metrics_t){.inner_width=iw/t->zoom>0?iw/t->zoom:1,
-        .inner_height=ih/t->zoom>0?ih/t->zoom:1,.outer_width=win->canvas.width,.outer_height=win->canvas.height,
-        .screen_x=win->x,.screen_y=win->y,.screen_width=w,.screen_height=h,.avail_width=w,.avail_height=h,
+        .inner_height=ih/t->zoom>0?ih/t->zoom:1,.outer_width=native.width,.outer_height=native.height,
+        .screen_x=native.x,.screen_y=native.y,.screen_width=native.screen_width,.screen_height=native.screen_height,.avail_width=native.avail_width,.avail_height=native.avail_height,
         .color_depth=24,.device_pixel_ratio=t->zoom};
 }
 static void apply_script_scroll(browser_tab_t *t){
     if(!t->layout_valid)return;
     int h=view.widget.bounds.h-2*BROWSER_PAD;if(h<1)h=1;
     if(web_page_apply_scroll(&t->page,&t->layout,&t->offset,t->zoom,h)){
-        browser_forms_position(&view);gui_widget_invalidate(&view.widget);
+        browser_forms_sync(&view);gui_widget_invalidate(&view.widget);
     }
 }
 static void reflow(void) {
@@ -481,6 +483,7 @@ int main(int argc,char **argv) {
     if(gui_connect()<0) { web_shutdown(); return 1; }
     win=gui_create("Web Browser",920,650,0);
     if(!win) { gui_disconnect(); web_shutdown(); return 1; }
+    (void)gui_subscribe_window_metrics(win);
     gui_widgets_init(&widgets,win,&redraw);
     gui_panel_init(&top_panel,BAR,gui_theme_default()->colors[GUI_COLOR_BORDER],GUI_PANEL_BOTTOM);
     gui_status_bar_init(&status_bar,(gui_rect_t){0},status_text,NULL,0);
