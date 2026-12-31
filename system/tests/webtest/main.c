@@ -492,6 +492,19 @@ static int modern_layout(void) {
     web_page_free(&p);
     return 0;
 }
+static int modern_properties(void){
+    char html[]="<style>#a{inline-size:180px;min-inline-size:120px;padding-inline:8px 12px;margin-block:4px 6px;aspect-ratio:2/1}"
+        "#b{line-height:30px;text-transform:uppercase;visibility:hidden}#c{white-space:nowrap;pointer-events:none}"
+        "ul{list-style:none}</style><div id=a>Box</div><p id=b>hidden text</p><p id=c>One two three four</p><ul><li>Markerless</li></ul>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p));
+    size_t hidden=text_block(&p,"HIDDEN TEXT"),plain=text_block(&p,"One two");
+    CHECK(hidden!=SIZE_MAX&&p.blocks[hidden].hidden&&p.blocks[hidden].line_height==30);
+    CHECK(plain!=SIZE_MAX&&p.blocks[plain].pointer_none&&p.blocks[plain].whitespace==WEB_SPACE_NOWRAP);
+    int found=0;for(size_t i=0;i<p.count;i++){const web_box_style_t *b=&p.blocks[i].box;if(b->width==180&&b->padding[3]==8&&b->padding[1]==12&&b->margin[0]==4&&b->margin[2]==6&&b->aspect_w==2)found=1;}
+    CHECK(found&&text_block(&p,"- Markerless")==SIZE_MAX);
+    CHECK(!web_layout(&p,100,measure,NULL,&l));web_layout_free(&l);web_page_free(&p);return 0;
+}
 static int complex_selectors(void){
     char html[]="<style>p:not(.skip,.green){color:red} :is(.green,.other){color:green} "
         "li:nth-child(2) span{color:blue} @media (min-width: 39.5em){.responsive{color:orange}}"
@@ -687,6 +700,7 @@ int main(void) {
     CHECK(!secure_form());
     CHECK(!js_form_state());
     CHECK(!complex_selectors());
+    CHECK(!modern_properties());
     web_shutdown();
     puts("webtest: OK");
     return 0;

@@ -23,7 +23,7 @@ static int push(web_layout_t *l,web_line_t fragment) {
 }
 typedef struct {
     web_layout_t *out;
-    int width,x,y,height,zoom,ox,oy,align;
+    int width,x,y,height,zoom,ox,oy,align,nowrap;
     size_t first;
 } flow_t;
 static void end_line(flow_t *f,int gap) {
@@ -45,9 +45,9 @@ static void end_line(flow_t *f,int gap) {
     f->x=0; f->height=0; f->first=f->out->count;
 }
 static int fragment(flow_t *f,size_t b,size_t at,size_t n,int w,int h,int align) {
-    if(w>f->width) w=f->width;
+    if(!f->nowrap&&w>f->width) w=f->width;
     if(w<1) w=1;
-    if(f->x && w>f->width-f->x) end_line(f,0);
+    if(!f->nowrap&&f->x && w>f->width-f->x) end_line(f,0);
     if(f->first==f->out->count)f->align=align;
     int rc=push(f->out,(web_line_t){.block=b,.start=at,.length=n,.x=f->ox+f->x,.y=f->oy+f->y,.w=w,.h=h});
     if(!rc) {
@@ -111,17 +111,19 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
         if(!b->border_box)cap+=deco;
         outer=maximum(deco+1,minimum(outer,cap));
     }
+    if(b->min_width){int floor=b->min_width_percent?available*b->min_width/100:b->min_width*zoom;if(!b->border_box)floor+=deco;outer=maximum(outer,minimum(available-ml-mr,floor));}
     int spare=maximum(0,available-ml-mr-outer);
     if(b->auto_margin & (1u<<3)) ml+=(b->auto_margin & (1u<<1))?spare/2:spare;
     int content=maximum(1,outer-deco),cx=x+ml+pl+border,cy=y+mt+pt+border;
     size_t ri=0,first=out->count;
     int rc=add_box(out,(web_box_rect_t){.x=x+ml,.y=y+mt,.w=outer,.h=0,.border=border,
                                       .background=node->background,.border_color=b->border_color,
-                                      .radius=b->radius*zoom},&ri);
+                                      .radius=b->radius*zoom,.hidden=node->hidden},&ri);
     if(rc)return rc;
     out->boxes[ri].gradient=b->gradient;out->boxes[ri].gradient_start=b->gradient_start;out->boxes[ri].gradient_end=b->gradient_end;
     out->boxes[ri].shadow=b->shadow;out->boxes[ri].shadow_x=b->shadow_x*zoom;out->boxes[ri].shadow_y=b->shadow_y*zoom;
     out->boxes[ri].shadow_blur=b->shadow_blur*zoom;out->boxes[ri].shadow_color=b->shadow_color;
+    int rowgap=b->row_gap_set?b->row_gap:b->gap,colgap=b->column_gap_set?b->column_gap:b->gap;
     int used=0;
     if(b->mode==WEB_BOX_TABLE) {
         rc=layout_table(p,start+1,stop,content,zoom,measure,ctx,out,cx,cy,depth+1,&used);
@@ -136,7 +138,7 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
         if(count>0) {
             item_t *items=calloc(count,sizeof(*items));
             if(!items)return -1;
-            size_t n=0;int gap=minimum(b->gap*zoom,count>1?maximum(0,content-(int)count)/((int)count-1):0);
+            size_t n=0;int gap=minimum(colgap*zoom,count>1?maximum(0,content-(int)count)/((int)count-1):0);
             int space=maximum(1,content-gap*((int)count-1)),sum=0,autos=0;
             int64_t grows=0,shrinks=0;
             for(size_t i=start+1;i<stop && n<count;i=item_end(p,i,stop)) {
@@ -150,6 +152,8 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
                 if(!it->basis && !s->basis_set)autos++;
                 sum+=it->basis;it->grow=s->grow;it->shrink=s->shrink_set?s->shrink:100;
             }
+            /* Stable order sort, bounded by the document block budget. */
+            for(size_t i=1;i<n;i++){item_t key=items[i];size_t j=i;while(j&&p->blocks[items[j-1].start].box.order>p->blocks[key.start].box.order){items[j]=items[j-1];j--;}items[j]=key;}
             int auto_basis=autos?maximum(1,(space-sum)/autos):0;
             sum=0;
             for(size_t i=0;i<n;i++){
@@ -181,11 +185,12 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
             int cross=maximum(used,b->height*zoom-pt-pb-2*border);
             for(size_t i=0;i<n;i++){
                 item_t *it=&items[i];
-                int dy=b->cross==WEB_CROSS_CENTER?(cross-it->h)/2:b->cross==WEB_CROSS_END?cross-it->h:0;
+                int align=p->blocks[it->start].box.self_align?p->blocks[it->start].box.self_align-1:b->cross;
+                int dy=align==WEB_CROSS_CENTER?(cross-it->h)/2:align==WEB_CROSS_END?cross-it->h:0;
                 size_t le=i+1<n?items[i+1].lf:out->count,be=i+1<n?items[i+1].bf:out->box_count;
                 for(size_t j=it->lf;j<le;j++)if(out->lines[j].position!=WEB_POSITION_FIXED){out->lines[j].y+=dy;out->lines[j].pin_origin+=dy;}
                 for(size_t j=it->bf;j<be;j++)if(out->boxes[j].position!=WEB_POSITION_FIXED){out->boxes[j].y+=dy;out->boxes[j].pin_origin+=dy;}
-                if(b->cross==WEB_CROSS_STRETCH && it->bf<be && !p->blocks[it->start].box.height)
+                if(align==WEB_CROSS_STRETCH && it->bf<be && !p->blocks[it->start].box.height)
                     out->boxes[it->bf].h+=cross-it->h;
             }
             free(items);
@@ -198,13 +203,13 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
         }
         int cols=b->mode==WEB_BOX_GRID?(b->columns?b->columns:1):(int)items;
         cols=maximum(1,minimum(cols,content));
-        int gap=minimum(b->gap*zoom,cols>1?(content-cols)/(cols-1):0);
+        int gap=minimum(colgap*zoom,cols>1?(content-cols)/(cols-1):0);
         int space=content-gap*(cols-1),col=0,row=0,rows=0;
         for(size_t i=start+1;i<stop;) {
             size_t next=item_end(p,i,stop);
             const web_block_t *v=&p->blocks[i];
             if(visible_item(v)) {
-                if(!col && rows)used+=b->gap*zoom;
+                if(!col && rows)used+=rowgap*zoom;
                 int left=space*col/cols+gap*col,slot=space*(col+1)/cols-space*col/cols;
                 int child=0;
                 rc=layout_range(p,i,next,slot,zoom,measure,ctx,out,cx+left,cy+used,depth+1,&child);
@@ -220,7 +225,7 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
         for(size_t i=start+1;i<stop;) {
             size_t next=item_end(p,i,stop);
             if(visible_item(&p->blocks[i])) {
-                if(items++)used+=b->gap*zoom;
+                if(items++)used+=rowgap*zoom;
                 int child=0;
                 rc=layout_range(p,i,next,content,zoom,measure,ctx,out,cx,cy+used,depth+1,&child);
                 if(rc)return rc;
@@ -235,7 +240,9 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
     int vertical=pt+pb+2*border;
     int specified=maximum(b->height,b->min_height)*zoom;
     if((b->height||b->min_height) && b->border_box)specified=maximum(0,specified-vertical);
+    if(b->aspect_w&&!b->height){int ratio=(int)((int64_t)content*b->aspect_h/b->aspect_w);specified=maximum(specified,minimum(ratio,32768));}
     int total=maximum(used,specified)+vertical;
+    if(b->has_max_height){int cap=b->max_height*zoom+(b->border_box?0:vertical);total=maximum(vertical,minimum(total,maximum(cap,b->min_height*zoom+(b->border_box?0:vertical))));}
     out->boxes[ri].h=total;
     if(b->position==WEB_POSITION_RELATIVE) {
         int dx=(b->offsets&8?b->offset[3]:-b->offset[1])*zoom;
@@ -343,6 +350,7 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
     int rc=0;
     for(size_t b=start;b<stop;b++) {
         const web_block_t *block=&p->blocks[b];
+        f.nowrap=block->whitespace==WEB_SPACE_NOWRAP||block->whitespace==WEB_SPACE_PRE;
         if(block->box_kind==3) continue;
         if(block->break_before) end_line(&f,block->break_before);
         if(block->box_kind==1 && block->box_end>b && block->box_end<stop) {
@@ -375,6 +383,7 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
                 size_t n=strlen(info.label); if(n>255)n=255;
                 w=maximum(72*zoom,measured(measure,ctx,info.label,n,1)+24*zoom);
             }
+            if(block->box.min_width)w=maximum(w,block->box.min_width_percent?width*block->box.min_width/100:block->box.min_width*zoom);
             if(block->box.has_max_width)w=minimum(w,block->box.max_width_percent?width*block->box.max_width/100:block->box.max_width*zoom);
             h=maximum(h,block->box.min_height*zoom);
             rc=fragment(&f,b,0,0,w,h,block->align);
@@ -408,13 +417,14 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
         const char *s=block->text;
         size_t n=strlen(s),at=0;
         int scale=block->scale<1?1:block->scale>3?3:block->scale;
-        int height=16*scale*zoom;
+        int height=(block->line_height?block->line_height:16*scale)*zoom;
+        int preserve=block->whitespace==WEB_SPACE_PRE||block->whitespace==WEB_SPACE_PRESERVE;
         while(at<n) {
-            if(s[at]=='\n'&&block->whitespace!=WEB_SPACE_NORMAL){
+            if(s[at]=='\n'&&(preserve||block->whitespace==WEB_SPACE_PRE_LINE)){
                 if(!f.height)f.height=height;
                 end_line(&f,0);at++;continue;
             }
-            if(s[at]==' '&&block->whitespace==WEB_SPACE_PRESERVE){
+            if(s[at]==' '&&preserve){
                 int w=measured(measure,ctx," ",1,scale);
                 rc=fragment(&f,b,at,1,w,height,block->align);if(rc)goto done;
                 at++;continue;
@@ -423,7 +433,7 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
                 size_t end=at+1;
                 while(end<n && s[end]==' ') end++;
                 int w=measured(measure,ctx," ",1,scale);
-                if(f.x && w<width-f.x) f.x+=w;
+                if(f.x && (f.nowrap||w<width-f.x)) f.x+=w;
                 else if(f.x) end_line(&f,0);
                 at=end; continue;
             }
@@ -437,11 +447,11 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
             }
             if(end==at) { rc=-1; goto done; }
             int w=measured(measure,ctx,s+at,end-at,scale);
-            if(f.x && w>width-f.x) end_line(&f,0);
-            if(w<=width) {
+            if(!f.nowrap&&f.x && w>width-f.x) end_line(&f,0);
+            if(f.nowrap||w<=width) {
                 /* Extend the run by complete words while it fits. */
                 size_t trial=end;
-                while(block->whitespace!=WEB_SPACE_PRESERVE && trial<n && s[trial]==' ') {
+                while(!preserve && trial<n && s[trial]==' ') {
                     size_t k=trial;
                     while(k<n && s[k]==' ') k++;
                     if(k==n) break;
@@ -452,7 +462,7 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
                     }
                     if(k<=trial || k-at>255 || (k<n && s[k]!=' ' && s[k]!='\n')) break;
                     int more=measured(measure,ctx,s+at,k-at,scale);
-                    if(more>width-f.x) break;
+                    if(!f.nowrap&&more>width-f.x) break;
                     trial=k; end=k; w=more;
                 }
             } else {

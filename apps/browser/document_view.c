@@ -81,7 +81,7 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
     for(size_t i=0;i<t->layout.box_count;i++) {
         const web_box_rect_t *v=&t->layout.boxes[i];
         int pinned=v->position==WEB_POSITION_FIXED || v->position==WEB_POSITION_STICKY;
-        if(pinned!=layer)continue;
+        if(pinned!=layer||v->hidden)continue;
         gui_rect_t box={content.x+v->x,content.y+web_viewport_y(v->y,v->position,v->pin_top,v->pin_origin,t->offset),v->w,v->h};
         if(box.h<=0 || box.y+box.h<=r->clip.y || box.y>=r->clip.y+r->clip.h)continue;
         int border=v->border;
@@ -121,7 +121,7 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
         int y=content.y+web_viewport_y(f->y,f->position,f->pin_top,f->pin_origin,t->offset);
         if(y+f->h<=r->clip.y || y>=r->clip.y+r->clip.h) continue;
         const web_block_t *block=&t->page.blocks[f->block];
-        if(block->control) continue; /* Native child widget paints this fragment. */
+        if(block->hidden||block->control) continue; /* Native child widget paints this fragment. */
         gui_rect_t box={content.x+f->x,y,f->w,f->h};
         if(block->background!=WEB_TRANSPARENT) gui_render_fill(r,box,block->background);
         if(block->pixels.rgba) {
@@ -197,6 +197,7 @@ static int event(gui_widget_t *widget,const gui_event_t *e) {
                 if(pinned!=layer)continue;
                 int fy=web_viewport_y(f->y,f->position,f->pin_top,f->pin_origin,v->tab->offset);
                 if(x>=f->x && x<f->x+f->w && y>=fy && y<fy+f->h) {
+                    if(v->tab->page.blocks[f->block].hidden||v->tab->page.blocks[f->block].pointer_none)continue;
                     const char *url=v->tab->page.blocks[f->block].href;
                     if(!web_page_click(&v->tab->page,f->block) && url && v->navigate) v->navigate(url);
                     return 1;

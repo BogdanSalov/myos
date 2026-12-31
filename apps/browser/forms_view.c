@@ -152,7 +152,7 @@ void browser_forms_sync(browser_view_t *v) {
     for(size_t n=0;n<v->tab->layout.count;n++){
         const web_line_t *l=&v->tab->layout.lines[n];
         const web_block_t *b=&v->tab->page.blocks[l->block];
-        if(!b->control || b->control>WEB_FORM_MAX)continue;
+        if(!b->control || b->control>WEB_FORM_MAX||b->hidden||b->pointer_none)continue;
         web_form_info_t i;if(web_form_info(&v->tab->page,b->control,&i))continue;
         unsigned index=i.id-1;slot_t *s=f->slots[index];
         if(s && s->kind!=widget_kind(&i)){remove_slot(f,index);s=NULL;}

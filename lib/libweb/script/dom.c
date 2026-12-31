@@ -547,7 +547,7 @@ static JSValue computed_style(JSContext *ctx,JSValueConst self,int argc,JSValueC
         return JS_ThrowInternalError(ctx,"style resolution failed");
     JSValue o=JS_NewObject(ctx);
     if(JS_IsException(o))return o;
-    static const char *const displays[]={"inline","inline","block","none","flex","grid"};
+    static const char *const displays[]={"inline","inline","block","none","flex","grid","contents","inline-block"};
     static const char *const aligns[]={"left","center","right"};
     static const char *const positions[]={"static","relative","absolute","fixed","sticky"};
     static const char *const margins[]={"margin-top","margin-right","margin-bottom","margin-left"};
@@ -555,8 +555,14 @@ static JSValue computed_style(JSContext *ctx,JSValueConst self,int argc,JSValueC
     if(put_style(ctx,o,"display",displays[style.display])<0 ||
        put_style(ctx,o,"text-align",aligns[style.align])<0 ||
        put_style(ctx,o,"position",positions[style.box.position])<0 ||
-       put_style(ctx,o,"white-space",style.whitespace==WEB_SPACE_PRESERVE?"pre-wrap":style.whitespace==WEB_SPACE_PRE_LINE?"pre-line":"normal")<0 ||
+       put_style(ctx,o,"white-space",style.whitespace==WEB_SPACE_PRESERVE?"pre-wrap":style.whitespace==WEB_SPACE_PRE_LINE?"pre-line":style.whitespace==WEB_SPACE_PRE?"pre":style.whitespace==WEB_SPACE_NOWRAP?"nowrap":"normal")<0 ||
        put_px(ctx,o,"min-height",style.box.min_height)<0 ||
+       put_style(ctx,o,"visibility",style.hidden?"hidden":"visible")<0 ||
+       put_style(ctx,o,"pointer-events",style.pointer_none?"none":"auto")<0 ||
+       put_style(ctx,o,"text-transform",style.transform==1?"uppercase":style.transform==2?"lowercase":style.transform==3?"capitalize":"none")<0 ||
+       put_px(ctx,o,"line-height",style.line_height?style.line_height:16*style.scale)<0 ||
+       put_px(ctx,o,"row-gap",style.box.row_gap_set?style.box.row_gap:style.box.gap)<0 ||
+       put_px(ctx,o,"column-gap",style.box.column_gap_set?style.box.column_gap:style.box.gap)<0 ||
        put_style(ctx,o,"box-sizing",style.box.border_box?"border-box":"content-box")<0 ||
        put_color(ctx,o,"color",style.color)<0 || put_color(ctx,o,"background-color",style.background)<0 ||
        put_px(ctx,o,"font-size",style.scale*16)<0 || put_px(ctx,o,"border-radius",style.box.radius)<0 ||
