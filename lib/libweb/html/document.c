@@ -212,7 +212,7 @@ static void sheets(parser_t *p,lxb_dom_node_t *n,unsigned depth) {
     }
 }
 static int equal(web_style_t a,web_style_t b) {
-    return a.color==b.color && a.background==b.background && a.scale==b.scale && a.align==b.align && a.whitespace==b.whitespace && a.decoration==b.decoration && a.line_height==b.line_height && a.hidden==b.hidden && a.pointer_none==b.pointer_none && a.transform==b.transform && a.list_style==b.list_style && a.event_node==b.event_node &&
+    return a.color==b.color && a.background==b.background && a.scale==b.scale && a.align==b.align && a.whitespace==b.whitespace && a.decoration==b.decoration && a.line_height==b.line_height && a.hidden==b.hidden && a.pointer_none==b.pointer_none && a.transform==b.transform && a.list_style==b.list_style && a.text_indent==b.text_indent && a.decoration_thickness==b.decoration_thickness && a.decoration_color==b.decoration_color && a.decoration_color_set==b.decoration_color_set && a.event_node==b.event_node &&
         ((!a.href && !b.href) || (a.href && b.href && !strcmp(a.href,b.href)));
 }
 static web_block_t *append(parser_t *p,const char *text,size_t n,web_style_t style) {
@@ -228,7 +228,7 @@ static web_block_t *append(parser_t *p,const char *text,size_t n,web_style_t sty
         page->blocks=b; page->capacity=cap;
     }
     web_block_t b={.text=strndup(text,n),.href=style.href?strdup(style.href):NULL,
-        .color=style.color,.scale=style.scale,.align=style.align,.background=style.background,.break_before=p->pending_break,.event_node=style.event_node,.whitespace=style.whitespace,.decoration=style.decoration,.line_height=style.line_height,.hidden=style.hidden,.pointer_none=style.pointer_none,.transform=style.transform,.list_style=style.list_style};
+        .color=style.color,.scale=style.scale,.align=style.align,.background=style.background,.break_before=p->pending_break,.event_node=style.event_node,.whitespace=style.whitespace,.decoration=style.decoration,.line_height=style.line_height,.hidden=style.hidden,.pointer_none=style.pointer_none,.transform=style.transform,.list_style=style.list_style,.text_indent=style.text_indent,.decoration_color=style.decoration_color,.decoration_color_set=style.decoration_color_set,.decoration_thickness=style.decoration_thickness};
     if(!b.text || (style.href && !b.href)) {
         free(b.text); free(b.href); p->failed=1; return NULL;
     }
@@ -441,7 +441,7 @@ static void generated(parser_t *p,lxb_dom_node_t *n,web_style_t inherited,int af
     if(style.display==WEB_DISPLAY_BLOCK)linebreak(p,1);
 }
 static void html_defaults(uintptr_t tag,web_style_t *s){
-    if(tag==LXB_TAG_PRE)s->whitespace=WEB_SPACE_PRESERVE;
+    if(tag==LXB_TAG_PRE)s->whitespace=WEB_SPACE_PRE;
     if(tag==LXB_TAG_U||tag==LXB_TAG_INS||tag==LXB_TAG_A)s->decoration|=WEB_DECOR_UNDERLINE;
     if(tag==LXB_TAG_S||tag==LXB_TAG_DEL||tag==LXB_TAG_STRIKE)s->decoration|=WEB_DECOR_STRIKE;
     if(tag==LXB_TAG_HR){s->box.height=1;s->background=0xb0b0b0;}

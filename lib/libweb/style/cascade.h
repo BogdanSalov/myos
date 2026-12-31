@@ -11,6 +11,7 @@ typedef struct {
     uint32_t color,background;
     int scale,display,align,whitespace,decoration;
     int line_height,hidden,pointer_none,transform,list_style;
+    int text_indent,decoration_thickness;uint32_t decoration_color;int decoration_color_set;
     const char *href;
     void *event_node;
     web_box_style_t box;

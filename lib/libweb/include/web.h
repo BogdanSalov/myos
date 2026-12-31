@@ -81,6 +81,7 @@ typedef struct {
     int row_gap,column_gap,row_gap_set,column_gap_set;
     int order,self_align,reverse;
     int aspect_w,aspect_h;
+    int object_fit,object_x,object_y,object_position_set;
     unsigned auto_margin; /* bit 1: right, bit 3: left */
     uint32_t border_color;
 } web_box_style_t;
@@ -103,6 +104,7 @@ typedef struct {
     int align; /* inherited CSS text-align */
     int whitespace,decoration;
     int line_height,hidden,pointer_none,transform,list_style;
+    int text_indent,decoration_thickness;uint32_t decoration_color;int decoration_color_set;
     int break_before; /* 0 inline, 1 line, 2 paragraph */
     char *src;
     gd_rgba_t pixels;

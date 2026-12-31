@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, BASIS, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, GRADIENT, SHADOW, OPACITY, WHITE_SPACE, DECORATION, MIN_HEIGHT, MIN_WIDTH, MAX_HEIGHT, ROW_GAP, COLUMN_GAP, ORDER, SELF_ALIGN, LINE_HEIGHT, VISIBILITY, POINTER_EVENTS, TEXT_TRANSFORM, LIST_STYLE, ASPECT_RATIO, PROPERTIES };
+enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, BASIS, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, GRADIENT, SHADOW, OPACITY, WHITE_SPACE, DECORATION, MIN_HEIGHT, MIN_WIDTH, MAX_HEIGHT, ROW_GAP, COLUMN_GAP, ORDER, SELF_ALIGN, LINE_HEIGHT, VISIBILITY, POINTER_EVENTS, TEXT_TRANSFORM, LIST_STYLE, ASPECT_RATIO, OBJECT_FIT, OBJECT_POSITION, TEXT_INDENT, DECOR_COLOR, DECOR_THICKNESS, PROPERTIES };
 typedef struct {
     web_style_t *style;
     int inherited_scale,viewport;
@@ -207,6 +207,28 @@ static int logical(match_t *m,const char *name,const char *value,uint64_t rank){
         }
         if(a<1||z<1||a>4096||z>4096)return 0;
         if(rank_set(m,ASPECT_RATIO,rank)){b->aspect_w=a;b->aspect_h=z;}return 1;
+    }
+    if(!strcmp(name,"object-fit")){
+        int fit=!strcmp(value,"fill")?1:!strcmp(value,"contain")?2:!strcmp(value,"cover")?3:!strcmp(value,"none")?4:!strcmp(value,"scale-down")?5:0;
+        if(!fit)return 0;
+        if(rank_set(m,OBJECT_FIT,rank))b->object_fit=fit;
+        return 1;
+    }
+    if(!strcmp(name,"object-position")){
+        char a[32],z[32];int used=0;
+        if(sscanf(value,"%31s %31s %n",a,z,&used)!=2||!used||value[used])return 0;
+        int x=0,y=0;
+        if(!strcmp(a,"left"))x=0;else if(!strcmp(a,"center"))x=50;else if(!strcmp(a,"right"))x=100;
+        else if(!simple_length(m,a,&x,&pct)||!pct)return 0;
+        if(!strcmp(z,"top"))y=0;else if(!strcmp(z,"center"))y=50;else if(!strcmp(z,"bottom"))y=100;
+        else if(!simple_length(m,z,&y,&pct)||!pct)return 0;
+        if(rank_set(m,OBJECT_POSITION,rank)){b->object_x=x;b->object_y=y;b->object_position_set=1;}return 1;
+    }
+    if(!strcmp(name,"text-decoration-thickness")){
+        if(!strcmp(value,"auto"))n=0;
+        else if(!simple_length(m,value,&n,&pct)||pct||n>16)return 0;
+        if(rank_set(m,DECOR_THICKNESS,rank))m->style->decoration_thickness=n;
+        return 1;
     }
     if(!strcmp(name,"pointer-events")){
         if(strcmp(value,"none")&&strcmp(value,"auto"))return 0;
@@ -480,8 +502,11 @@ static int box_property(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t 
         return 1;
     }
     case LXB_CSS_PROPERTY_FLEX_DIRECTION:
-        if(d->u.flex_direction && rank_set(m,DIRECTION,rank))
-            b->mode=d->u.flex_direction->type==LXB_CSS_FLEX_DIRECTION_COLUMN?WEB_BOX_FLEX_COLUMN:WEB_BOX_FLEX_ROW;
+        if(d->u.flex_direction && rank_set(m,DIRECTION,rank)){
+            unsigned type=d->u.flex_direction->type;
+            b->mode=type==LXB_CSS_FLEX_DIRECTION_COLUMN||type==LXB_CSS_FLEX_DIRECTION_COLUMN_REVERSE?WEB_BOX_FLEX_COLUMN:WEB_BOX_FLEX_ROW;
+            b->reverse=type==LXB_CSS_FLEX_DIRECTION_COLUMN_REVERSE||type==LXB_CSS_FLEX_DIRECTION_ROW_REVERSE;
+        }
         return 1;
     case LXB_CSS_PROPERTY__CUSTOM: extra(m,d,rank);return 1;
     default:return 0;
@@ -499,6 +524,13 @@ static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_
         unsigned k;
         uint32_t v=0;unsigned alpha=255;
         switch(d->type) {
+        case LXB_CSS_PROPERTY_TEXT_INDENT:{
+            const lxb_css_property_text_indent_t *s=d->u.user;int n=0;
+            if(!s||!px(m,&s->length,&n))continue;
+            k=TEXT_INDENT;v=n;break;
+        }
+        case LXB_CSS_PROPERTY_TEXT_DECORATION_COLOR:
+            k=DECOR_COLOR;if(!rgb(d->u.user,&v))continue;break;
         case LXB_CSS_PROPERTY_VISIBILITY:{
             const lxb_css_property_visibility_t *s=d->u.user;
             if(!s||(s->type!=LXB_CSS_VISIBILITY_VISIBLE&&s->type!=LXB_CSS_VISIBILITY_HIDDEN))continue;
@@ -620,6 +652,8 @@ static void apply(match_t *m,const lxb_css_rule_declaration_list_t *list,uint32_
         else if(k==VISIBILITY)m->style->hidden=(int)v;
         else if(k==TEXT_TRANSFORM)m->style->transform=(int)v;
         else if(k==LINE_HEIGHT)m->style->line_height=(int)v;
+        else if(k==TEXT_INDENT)m->style->text_indent=(int)v;
+        else if(k==DECOR_COLOR){m->style->decoration_color=v;m->style->decoration_color_set=1;}
         else m->style->display=(int)v;
     }
 }

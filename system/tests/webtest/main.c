@@ -492,6 +492,16 @@ static int modern_layout(void) {
     web_page_free(&p);
     return 0;
 }
+static int image_and_text_properties(void){
+    char html[]="<style>p{line-height:26px;text-indent:20px;text-decoration:underline;text-decoration-color:red;text-decoration-thickness:2px}</style>"
+        "<p>Indented</p><div style='display:flex;flex-direction:row-reverse'><div style='width:40px'>Left</div><div style='width:40px'>Right</div></div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p));
+    size_t i=text_block(&p,"Indented");CHECK(i!=SIZE_MAX&&p.blocks[i].text_indent==20&&p.blocks[i].decoration_color_set&&p.blocks[i].decoration_color==0xff0000&&p.blocks[i].decoration_thickness==2);
+    CHECK(!web_layout(&p,300,measure,NULL,&l));
+    int a=-1,b=-1;for(size_t j=0;j<l.count;j++){if(l.lines[j].block==text_block(&p,"Left"))a=l.lines[j].x;if(l.lines[j].block==text_block(&p,"Right"))b=l.lines[j].x;}
+    CHECK(a>b&&b>=0);web_layout_free(&l);web_page_free(&p);return 0;
+}
 static int modern_properties(void){
     char html[]="<style>#a{inline-size:180px;min-inline-size:120px;padding-inline:8px 12px;margin-block:4px 6px;aspect-ratio:2/1}"
         "#b{line-height:30px;text-transform:uppercase;visibility:hidden}#c{white-space:nowrap;pointer-events:none}"
@@ -701,6 +711,7 @@ int main(void) {
     CHECK(!js_form_state());
     CHECK(!complex_selectors());
     CHECK(!modern_properties());
+    CHECK(!image_and_text_properties());
     web_shutdown();
     puts("webtest: OK");
     return 0;

@@ -561,6 +561,9 @@ static JSValue computed_style(JSContext *ctx,JSValueConst self,int argc,JSValueC
        put_style(ctx,o,"pointer-events",style.pointer_none?"none":"auto")<0 ||
        put_style(ctx,o,"text-transform",style.transform==1?"uppercase":style.transform==2?"lowercase":style.transform==3?"capitalize":"none")<0 ||
        put_px(ctx,o,"line-height",style.line_height?style.line_height:16*style.scale)<0 ||
+       put_px(ctx,o,"text-indent",style.text_indent)<0 ||
+       put_color(ctx,o,"text-decoration-color",style.decoration_color_set?style.decoration_color:style.color)<0 ||
+       put_style(ctx,o,"object-fit",style.box.object_fit==2?"contain":style.box.object_fit==3?"cover":style.box.object_fit==4?"none":style.box.object_fit==5?"scale-down":"fill")<0 ||
        put_px(ctx,o,"row-gap",style.box.row_gap_set?style.box.row_gap:style.box.gap)<0 ||
        put_px(ctx,o,"column-gap",style.box.column_gap_set?style.box.column_gap:style.box.gap)<0 ||
        put_style(ctx,o,"box-sizing",style.box.border_box?"border-box":"content-box")<0 ||

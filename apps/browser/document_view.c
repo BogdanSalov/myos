@@ -67,6 +67,27 @@ static void gradient(gui_renderer_t *r,gui_rect_t box,int radius,const web_box_r
     }
     r->clip=saved;
 }
+static void image_fit(gui_renderer_t *r,gui_rect_t box,const web_block_t *block,int zoom){
+    int sw=block->pixels.width,sh=block->pixels.height;
+    if(sw<=0||sh<=0||box.w<=0||box.h<=0)return;
+    gui_rect_t src={0,0,sw,sh},dst=box;
+    int fit=block->box.object_fit,px=block->box.object_position_set?block->box.object_x:50,py=block->box.object_position_set?block->box.object_y:50;
+    if(fit==3){
+        if((int64_t)sw*box.h>(int64_t)sh*box.w){src.w=(int)((int64_t)sh*box.w/box.h);if(src.w<1)src.w=1;src.x=(sw-src.w)*px/100;}
+        else{src.h=(int)((int64_t)sw*box.h/box.w);if(src.h<1)src.h=1;src.y=(sh-src.h)*py/100;}
+    }else if(fit==2||fit==4||fit==5){
+        int w=sw*zoom,h=sh*zoom;
+        if(fit==2||(fit==5&&(w>box.w||h>box.h))){
+            if((int64_t)sw*box.h>(int64_t)sh*box.w){w=box.w;h=(int)((int64_t)sh*w/sw);}
+            else{h=box.h;w=(int)((int64_t)sw*h/sh);}
+        }
+        if(w<1)w=1;
+        if(h<1)h=1;
+        dst=(gui_rect_t){box.x+(box.w-w)*px/100,box.y+(box.h-h)*py/100,w,h};
+    }
+    gui_rect_t old=r->clip;r->clip=gui_render_intersect(old,box);
+    gui_render_image(r,dst,block->pixels.rgba,sw,src);r->clip=old;
+}
 static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned state) {
     (void)state;
     browser_view_t *v=(browser_view_t *)widget;
@@ -125,8 +146,7 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
         gui_rect_t box={content.x+f->x,y,f->w,f->h};
         if(block->background!=WEB_TRANSPARENT) gui_render_fill(r,box,block->background);
         if(block->pixels.rgba) {
-            gui_render_image(r,box,block->pixels.rgba,block->pixels.width,
-                             (gui_rect_t){0,0,block->pixels.width,block->pixels.height});
+            image_fit(r,box,block,t->zoom);
             continue;
         }
         char text[256];
@@ -134,9 +154,12 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
         memcpy(text,block->text+f->start,f->length); text[f->length]=0;
         int scale=block->scale*t->zoom;
         gui_render_text_shaped(r,box.x,box.y,box.w,text,block->color,scale);
-        if(block->decoration&WEB_DECOR_UNDERLINE)gui_render_fill(r,(gui_rect_t){box.x,box.y+box.h-2,box.w,1},block->color);
-        if(block->decoration&WEB_DECOR_OVERLINE)gui_render_fill(r,(gui_rect_t){box.x,box.y,box.w,1},block->color);
-        if(block->decoration&WEB_DECOR_STRIKE)gui_render_fill(r,(gui_rect_t){box.x,box.y+box.h/2,box.w,1},block->color);
+        int thick=block->decoration_thickness?block->decoration_thickness*t->zoom:1;
+        if(thick>box.h)thick=box.h;
+        uint32_t dc=block->decoration_color_set?block->decoration_color:block->color;
+        if(block->decoration&WEB_DECOR_UNDERLINE)gui_render_fill(r,(gui_rect_t){box.x,box.y+box.h-thick,box.w,thick},dc);
+        if(block->decoration&WEB_DECOR_OVERLINE)gui_render_fill(r,(gui_rect_t){box.x,box.y,box.w,thick},dc);
+        if(block->decoration&WEB_DECOR_STRIKE)gui_render_fill(r,(gui_rect_t){box.x,box.y+(box.h-thick)/2,box.w,thick},dc);
     }
     }
     r->clip=saved;

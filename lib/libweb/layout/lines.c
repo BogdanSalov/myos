@@ -175,10 +175,11 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
                 item_t *it=&items[i];int shift=0;
                 if(b->justify==WEB_JUSTIFY_BETWEEN && n>1)shift=(int)((int64_t)extra*i/(n-1));
                 if(b->justify==WEB_JUSTIFY_AROUND)shift=(int)((int64_t)extra*(2*i+1)/(2*n));
+                int item_x=b->reverse?content-left-shift-it->w:left+shift;
                 it->lf=out->count;it->bf=out->box_count;
                 if(p->blocks[it->start].box_kind==1)
-                    rc=layout_box(p,it->start,it->end-1,maximum(1,it->w),zoom,measure,ctx,out,cx+left+shift,cy,depth+1,&it->h,1);
-                else rc=layout_range(p,it->start,it->end,maximum(1,it->w),zoom,measure,ctx,out,cx+left+shift,cy,depth+1,&it->h);
+                    rc=layout_box(p,it->start,it->end-1,maximum(1,it->w),zoom,measure,ctx,out,cx+item_x,cy,depth+1,&it->h,1);
+                else rc=layout_range(p,it->start,it->end,maximum(1,it->w),zoom,measure,ctx,out,cx+item_x,cy,depth+1,&it->h);
                 if(rc){free(items);return rc;}
                 used=maximum(used,it->h);left+=it->w+gap;
             }
@@ -222,16 +223,30 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
         used+=row;
     } else if(b->mode==WEB_BOX_FLEX_COLUMN) {
         unsigned items=0;
+        typedef struct {size_t lf,bf;int h,y;} column_item_t;
+        column_item_t *positions=b->reverse?calloc(stop-start,sizeof(*positions)):NULL;
+        if(b->reverse&&!positions)return -1;
         for(size_t i=start+1;i<stop;) {
             size_t next=item_end(p,i,stop);
             if(visible_item(&p->blocks[i])) {
-                if(items++)used+=rowgap*zoom;
+                if(items)used+=rowgap*zoom;
+                if(positions)positions[items]=(column_item_t){.lf=out->count,.bf=out->box_count,.y=used};
                 int child=0;
                 rc=layout_range(p,i,next,content,zoom,measure,ctx,out,cx,cy+used,depth+1,&child);
-                if(rc)return rc;
-                used+=child;
+                if(rc){free(positions);return rc;}
+                if(positions)positions[items].h=child;
+                items++;used+=child;
             }
             i=next;
+        }
+        if(positions){
+            for(unsigned i=0;i<items;i++){
+                column_item_t *it=&positions[i];int dy=used-2*it->y-it->h;
+                size_t le=i+1<items?positions[i+1].lf:out->count,be=i+1<items?positions[i+1].bf:out->box_count;
+                for(size_t j=it->lf;j<le;j++)if(out->lines[j].position!=WEB_POSITION_FIXED){out->lines[j].y+=dy;out->lines[j].pin_origin+=dy;}
+                for(size_t j=it->bf;j<be;j++)if(out->boxes[j].position!=WEB_POSITION_FIXED){out->boxes[j].y+=dy;out->boxes[j].pin_origin+=dy;}
+            }
+            free(positions);
         }
     } else {
         rc=layout_range(p,start+1,stop,content,zoom,measure,ctx,out,cx,cy,depth+1,&used);
@@ -402,6 +417,7 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
                 h=(uint64_t)style->height*zoom;
                 if(!style->width)w=h*block->pixels.width/block->pixels.height;
             }
+            if(style->aspect_w&&!style->height)h=w*style->aspect_h/style->aspect_w;
             if(style->has_max_width) {
                 uint64_t cap=style->max_width_percent?(uint64_t)width*style->max_width/100:(uint64_t)style->max_width*zoom;
                 if(!cap)cap=1;
@@ -419,6 +435,7 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
         int scale=block->scale<1?1:block->scale>3?3:block->scale;
         int height=(block->line_height?block->line_height:16*scale)*zoom;
         int preserve=block->whitespace==WEB_SPACE_PRE||block->whitespace==WEB_SPACE_PRESERVE;
+        if(n&&!f.x&&(b==start||block->break_before)&&block->text_indent)f.x=minimum(width-1,block->text_indent*zoom);
         while(at<n) {
             if(s[at]=='\n'&&(preserve||block->whitespace==WEB_SPACE_PRE_LINE)){
                 if(!f.height)f.height=height;
