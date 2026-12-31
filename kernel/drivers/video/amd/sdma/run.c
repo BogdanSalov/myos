@@ -16,7 +16,7 @@ static int set(amd_gpu_t *g,uint32_t r,uint32_t v) {
 /* Only boot-owned, halted SDMA0 with unused queues and zero pointers.
  * No reset, no doorbells, no IBs, no IRQ dependencies. */
 enum amd_hw_status amd_sdma_execute(amd_gpu_t *g,int verify_boot_pattern) {
-    if(!g || !g->asic || !g->dev || g->hw_unsafe ||
+    if(!g || !g->asic || !g->dev || g->hw_unsafe || !amd_dma_healthy(&g->gart.allocator) ||
        g->asic->device!=AMD_DEVICE_LUCIENNE || !g->gart_active || !g->gart.frozen ||
        !g->tmr_owner_verified || !g->tmr.active || !g->sdma_fw_loaded ||
        g->sdma_load_result!=AMD_HW_READY || g->psp_queue.inflight ||

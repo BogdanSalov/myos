@@ -6,7 +6,7 @@
 /* Single boot-thread command in flight. No generic MMIO command interface
  * and no user-supplied command buffers. A failed fence pins every resource. */
 enum amd_hw_status amd_psp_submit(amd_gpu_t *g,uint32_t command) {
-    if(!g || g->hw_unsafe || !g->gart_active || !g->gart.frozen ||
+    if(!g || g->hw_unsafe || !amd_dma_healthy(&g->gart.allocator) || !g->gart_active || !g->gart.frozen ||
        !g->psp_hw.ring_active || !g->psp_queue.ready || !g->psp_queue.cpu)
         return AMD_HW_UNAVAILABLE;
     amd_psp_queue_t *q=&g->psp_queue;

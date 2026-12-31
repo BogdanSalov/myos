@@ -11,10 +11,18 @@ static void quarantine(void *owner){
     amd_gpu_t *g=owner;
     if(g->dev->dma_domain)iommu_domain_quarantine(g->dev->dma_domain);
 }
+static int healthy(void *owner){
+    amd_gpu_t *g=owner;
+    if(g->hw_unsafe)return 0;
+    if(g->dma_domain==AMD_DMA_TRANSLATED &&
+       (!g->dev->dma_domain || !iommu_domain_healthy(g->dev->dma_domain))){
+        amd_quarantine(g);return 0;
+    }
+    return g->dev->dma_prepared;
+}
 static void *alloc(void *owner,size_t size,uint64_t mask,uint64_t *bus){
     amd_gpu_t *g=owner;
-    if(g->hw_unsafe || (g->dma_domain==AMD_DMA_TRANSLATED &&
-       (!g->dev->dma_domain || !iommu_domain_healthy(g->dev->dma_domain))))return NULL;
+    if(!healthy(owner))return NULL;
     void *p=pci_dma_alloc(g->dev,size,mask,bus);
     if(!p && g->dev->dma_domain && !iommu_domain_healthy(g->dev->dma_domain))amd_quarantine(g);
     return p;
@@ -26,7 +34,7 @@ static int release(void *owner,void *cpu,size_t size,uint64_t bus){
     return r;
 }
 static void install(amd_gpu_t *g){
-    g->gart.allocator=(amd_dma_allocator_t){.owner=g,.alloc=alloc,.free=release,.quarantine=quarantine};
+    g->gart.allocator=(amd_dma_allocator_t){.owner=g,.alloc=alloc,.free=release,.quarantine=quarantine,.healthy=healthy};
 }
 const char *amd_dma_domain_name(enum amd_dma_domain d){
     switch(d){
@@ -117,7 +125,7 @@ enum amd_dma_domain amd_dma_domain_probe(amd_gpu_t *g){
         int err=pci_iommu_attach_kernel_gpu(g->dev,&g->dev->dma_domain);
         if(err || !g->dev->dma_domain || !iommu_domain_healthy(g->dev->dma_domain)){
             printk(KERN_WARNING "amdgpu: IOMMU attach failed (%d); DMA disabled\n",err);
-            if(g->dev->dma_domain)amd_quarantine(g);
+            if(g->dev->dma_domain){iommu_domain_quarantine(g->dev->dma_domain);amd_quarantine(g);}
             return g->dma_domain=AMD_DMA_UNKNOWN;
         }
         g->dev->dma_prepared=1;

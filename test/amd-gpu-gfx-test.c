@@ -27,6 +27,27 @@ void dma_free_coherent(void *cpu,size_t size){
         return;
     }
 }
+/* Fake translated DMA: the bus address is deliberately not the host
+ * physical address. Reject any free with the wrong CPU/IOVA pairing. */
+#define IOVA_DELTA 0x100000000ULL
+static unsigned translated_allocs,translated_frees,unmap_fail;
+static void *translated_alloc(void *owner,size_t size,uint64_t mask,uint64_t *bus){
+    (void)owner;
+    uint64_t pa;
+    if(mask<IOVA_DELTA)return NULL;
+    void *p=dma_alloc_coherent(size,mask-IOVA_DELTA,&pa);
+    if(p){*bus=pa+IOVA_DELTA;translated_allocs++;}
+    return p;
+}
+static int translated_free(void *owner,void *cpu,size_t size,uint64_t bus){
+    (void)owner;
+    if(unmap_fail)return -1;
+    for(unsigned i=0;i<N;i++)if(cpu==ram[i]){
+        if(bus!=IOVA_DELTA+0x200000ULL+i*4096ULL)return -1;
+        translated_frees++;dma_free_coherent(cpu,size);return 0;
+    }
+    return -1;
+}
 int main(void){
     amd_gpuvm_t v={0};
     uint64_t addr,root;unsigned flags;
@@ -97,5 +118,24 @@ int main(void){
     CHECK(!g.gart.bound && live==1);
     dma_free_coherent(g.psp.cpu,4096);
     CHECK(!live);
+    amd_dma_allocator_t a={.alloc=translated_alloc,.free=translated_free};
+    amd_gpuvm_t translated={.allocator=a};
+    CHECK(amd_gpuvm_init(&translated)==0);
+    CHECK(amd_gpuvm_root(&translated,&root)==0 && root==IOVA_DELTA+0x200007);
+    CHECK(amd_gpuvm_map(&translated,0x4000,IOVA_DELTA+0x800000,1,AMD_GPUVM_READ)==0);
+    CHECK(amd_gpuvm_lookup(&translated,0x4000,&addr,&flags)==0 &&
+          addr==IOVA_DELTA+0x800000);
+    CHECK(amd_gpuvm_unmap(&translated,0x4000,1)==0);
+    CHECK(amd_gpuvm_fini(&translated)==0 && !live && translated_allocs==translated_frees);
+    g.gart.allocator=a;
+    amd_bo_t bo={0};
+    CHECK(amd_bo_alloc(&g,&bo,4096,4096,1)==0 && bo.dma>=IOVA_DELTA);
+    uint64_t expected;
+    CHECK(amd_gfx9_pte(bo.dma,1,&expected)==0 && ptes[bo.offset/4096]==expected);
+    CHECK(amd_bo_release(&g,&bo)==0 && !live && translated_allocs==translated_frees);
+    translated=(amd_gpuvm_t){.allocator=a};
+    CHECK(amd_gpuvm_init(&translated)==0 && live==1);
+    unmap_fail=1;
+    CHECK(amd_gpuvm_fini(&translated)<0 && translated.frozen && translated.tables==1 && live==1);
     return 0;
 }

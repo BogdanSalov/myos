@@ -71,7 +71,7 @@ out:
 /* Explicit opt-in only. Do not turn on PCI bus mastering for all GPU engines.
  * Require existing BME, inactive posted IH rings and idle hardware. */
 int amd_ih_start(amd_gpu_t *g) {
-    if(!g || g->hw_unsafe || g->asic->device!=AMD_DEVICE_LUCIENNE ||
+    if(!g || g->hw_unsafe || !amd_dma_healthy(&g->gart.allocator) || g->asic->device!=AMD_DEVICE_LUCIENNE ||
        g->prepare_state!=1 || !g->nbio.valid || !g->ih.cpu ||
        g->ih_hw.start_attempted || !amd_pci_accessible(g->dev) || !idle(g))
         return -1;

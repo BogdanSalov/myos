@@ -17,7 +17,7 @@ static int write_checked(amd_gpu_t *g,uint32_t reg,uint32_t value) {
  * GART register readback is not proof of a successful PSP memory access.
  * Pin every involved buffer on any uncertain post-command outcome. */
 enum amd_hw_status amd_psp_ring_start(amd_gpu_t *g) {
-    if(!g || g->hw_unsafe || !g->gart_active || !g->gart.frozen ||
+    if(!g || g->hw_unsafe || !amd_dma_healthy(&g->gart.allocator) || !g->gart_active || !g->gart.frozen ||
        !g->psp_queue.ready || !g->psp_queue.cpu || g->psp_hw.ring_attempted ||
        g->asic->device!=AMD_DEVICE_LUCIENNE || !amd_pci_accessible(g->dev))
         return AMD_HW_UNAVAILABLE;

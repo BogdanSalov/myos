@@ -85,7 +85,7 @@ static int all_idle(amd_gpu_t *g,uint32_t old){
     return ok;
 }
 enum amd_hw_status amd_mec_start(amd_gpu_t *g){
-    if(!g || g->hw_unsafe || !g->gart_active || !g->gart.frozen || !g->tmr.active ||
+    if(!g || g->hw_unsafe || !amd_dma_healthy(&g->gart.allocator) || !g->gart_active || !g->gart.frozen || !g->tmr.active ||
        !fw_ready(g) || !g->mec_queue.ready || g->mec_queue.attempted ||
        !g->client_vm.active || !amd_pci_accessible(g->dev))return AMD_HW_UNAVAILABLE;
     amd_mec_queue_t *q=&g->mec_queue;
@@ -167,7 +167,7 @@ fail:
  * context and a typed PM4 encoder instead of accepting raw user PM4. */
 enum amd_hw_status amd_mec_dispatch(amd_gpu_t *g,amd_gpu_context_t *ctx,
                     uint32_t ib_handle,uint32_t fence_handle,const amd_compute_dispatch_t *d){
-    if(!g || !ctx || !d || g->hw_unsafe || !g->mec_queue.active ||
+    if(!g || !ctx || !d || g->hw_unsafe || !amd_dma_healthy(&g->gart.allocator) || !g->mec_queue.active ||
        __atomic_load_n(&g->ih_hw.vm_fault_count,__ATOMIC_ACQUIRE) ||
        g->mec_queue.inflight || !g->client_vm.active || g->client_vm.ctx!=ctx ||
        !ctx->vm.frozen || ctx->published)return AMD_HW_UNAVAILABLE;

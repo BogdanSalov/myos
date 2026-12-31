@@ -44,7 +44,7 @@ static enum amd_hw_status restore(amd_gpu_t *g){
 }
 enum amd_hw_status amd_context_bind(amd_gpu_t *g,amd_gpu_context_t *c){
     if(!g || !c || !g->asic || g->asic->device!=AMD_DEVICE_LUCIENNE ||
-       g->hw_unsafe || !g->gart_active || !g->gart.frozen ||
+       g->hw_unsafe || !amd_dma_healthy(&g->gart.allocator) || !g->gart_active || !g->gart.frozen ||
        g->client_vm.ctx || !c->ready || c->poisoned || c->published ||
        c->vm.frozen || !c->vm.mapped || !amd_pci_accessible(g->dev) ||
        c->vm.allocator.owner!=g->gart.allocator.owner ||

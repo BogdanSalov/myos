@@ -11,7 +11,11 @@ typedef struct {
     void *(*alloc)(void *,size_t,uint64_t,uint64_t *);
     int (*free)(void *,void *,size_t,uint64_t);
     void (*quarantine)(void *);
+    int (*healthy)(void *);
 } amd_dma_allocator_t;
+static inline int amd_dma_healthy(const amd_dma_allocator_t *a) {
+    return !a->healthy || a->healthy(a->owner);
+}
 static inline void *amd_dma_alloc(const amd_dma_allocator_t *a,size_t n,uint64_t mask,uint64_t *bus) {
     return a->alloc?a->alloc(a->owner,n,mask,bus):dma_alloc_coherent(n,mask,bus);
 }
