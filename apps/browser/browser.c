@@ -502,7 +502,7 @@ int main(int argc,char **argv) {
     while(!result && !done) {
         finish();
         unsigned previous_errors=tab()->page.script_errors;
-        if(!navigating(tab()) && web_page_tick(&tab()->page,tab()->session)>0) {
+        if(!navigating(tab()) && web_page_tick_layout(&tab()->page,tab()->session,tab()->layout_valid?&tab()->layout:NULL,tab()->offset,tab()->zoom)>0) {
             tab()->layout_valid=0;
             snprintf(tab()->label,sizeof(tab()->label),"%.60s",tab()->page.title);
             gui_set_title(win,tab()->label); gui_widget_invalidate(&tabs.widget); reflow();
