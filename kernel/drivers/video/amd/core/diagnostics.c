@@ -113,6 +113,11 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
     prop_flag(p, "gart_active", gpu->gart_active);
     prop_flag(p, "gart_table_frozen", gpu->gart.frozen);
     prop_text(p, "gart_activation", "%s", amd_hw_status_name(gpu->gart_activation));
+    prop_text(p,"graphics_triangle","%s",amd_hw_status_name(gpu->graphics_result));
+    prop_number(p,"graphics_stage",gpu->graphics.stage);
+    prop_number(p,"graphics_red_pixels",gpu->graphics.red_pixels);
+    prop_number(p,"graphics_unexpected_pixels",gpu->graphics.unexpected_pixels);
+    prop_flag(p,"graphics_verified",gpu->graphics.verified);
     prop_text(p,"dma_domain","%s",amd_dma_domain_name(gpu->dma_domain));
     prop_number(p,"iommu_units",gpu->iommu_units);
     prop_text(p, "gart_blocker","%s",amd_gart_blocker_name(gpu->gart_blocker));

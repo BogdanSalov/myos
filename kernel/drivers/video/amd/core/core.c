@@ -121,12 +121,13 @@ void amd_gpu_firmware_init(void) {
                   (!arg[0] || strcmp(arg, "1") == 0);
     int ih_start = 0, sdma_prepare = 0, gart_start = 0, psp_start = 0, gart_check = 0;
     int psp_query = 0, psp_load = 0, tmr_setup = 0, sdma_run = 0, smu_query = 0, gfx_prepare = 0, gfx_load = 0, compute = 0, tmr_cycle = 0;
-    int smu_clocks=0;
+    int smu_clocks=0,triangle=0;
     int use_doorbell=cmdline_get("amdgpu_doorbell",arg,sizeof(arg)) && strcmp(arg,"1")==0;
     int force_awake=cmdline_get("amdgpu_power",arg,sizeof(arg)) && strcmp(arg,"awake")==0;
     enum amd_hw_mode mode = AMD_HW_SNAPSHOT;
     if(cmdline_get("amdgpu_hw", arg, sizeof(arg))) {
         if(strcmp(arg, "max") == 0) maximum = 1;
+        if(strcmp(arg, "triangle") == 0) { triangle=1; prepare=force_awake=1; gfx_load=sdma_prepare=gart_start=psp_start=tmr_setup=1; }
         if(strcmp(arg, "smu-query") == 0) smu_query = 1;
         if(strcmp(arg, "smu-clocks") == 0) smu_clocks = 1;
         if(strcmp(arg, "gfx") == 0) gfx_prepare = 1;
@@ -156,6 +157,9 @@ void amd_gpu_firmware_init(void) {
         mode = AMD_HW_SNAPSHOT;
         if(!cmdline_get("amdgpu_doorbell", arg, sizeof(arg))) use_doorbell = 1;
         printk(KERN_INFO "amdgpu: maximum guarded bring-up requested\n");
+    }
+    if(cmdline_get("amdgpu_triangle",arg,sizeof(arg)) && strcmp(arg,"1")==0) {
+        triangle=1;prepare=force_awake=gfx_load=sdma_prepare=gart_start=psp_start=tmr_setup=1;
     }
     for(unsigned i = 0; i < gpu_count; i++) {
         amd_gpu_t *gpu = gpus[i];
@@ -220,6 +224,9 @@ void amd_gpu_firmware_init(void) {
                     gpu->compute_result=AMD_HW_UNAVAILABLE;
                     printk(KERN_INFO "amdgpu: MEC queue allocation failed\n");
                 }
+                if(triangle && gpu->gfx_firmware.ready &&
+                   ((!gpu->rlc.ready && amd_rlc_prepare(gpu)<0) || amd_graphics_prepare(gpu)<0))
+                    printk(KERN_INFO "amdgpu: graphics ring preparation failed\n");
                 if(gfx_prepare) {
                     int r=amd_gfx_prepare(gpu);
                     printk(KERN_INFO "amdgpu: private GPUVM/PM4 test: %s (not submitted)\n",r==0?"prepared":"unavailable");
@@ -303,6 +310,13 @@ void amd_gpu_firmware_init(void) {
                                         gpu->sdma_run_result=amd_sdma_run_test(gpu);
                                         if(maximum) printk(KERN_INFO "amdgpu: SDMA execution: %s\n",
                                             amd_hw_status_name(gpu->sdma_run_result));
+                                    }
+                                    if(triangle && !awake_failed && gpu->gfx_load_result==AMD_HW_READY &&
+                                       gpu->graphics.ready && !gpu->hw_unsafe) {
+                                        gpu->graphics_result=amd_graphics_boot(gpu);
+                                        printk(KERN_INFO "amdgpu: graphics triangle: %s stage=%u red=%u unexpected=%u verified=%d\n",
+                                            amd_hw_status_name(gpu->graphics_result),gpu->graphics.stage,
+                                            gpu->graphics.red_pixels,gpu->graphics.unexpected_pixels,gpu->graphics.verified);
                                     }
                                     if(tmr_cycle && gpu->tmr_result==AMD_HW_READY){
                                         gpu->psp_shutdown_result=amd_psp_shutdown(gpu);

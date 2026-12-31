@@ -735,3 +735,23 @@ No direct fallback is allowed on an active or requested-but-unsupported
 remapper. Direct DMA is available when the platform has no remapper or an
 explicit recovery mode leaves it confirmed inactive. Physical validation of
 PSP/IH/GPUVM with remapping enabled remains necessary.
+
+
+### First graphics triangle (experimental Lucienne / gfx90c)
+
+Use `amdgpu_hw=triangle` (implies preparation, awake policy, GART,
+PSP and TMR), or `amdgpu=max amdgpu_triangle=1` for the other boot
+experiments too. Graphics is deliberately a separate opt-in.
+The legacy graphics ring uses VMID0, while the trusted triangle IB uses
+VMID1 and a domain-backed context. Two LLVM 19 generated gfx90c shaders
+export position and constant RGBA; no vertex buffer or descriptor table.
+The 64x64 linear RGBA8 target starts zeroed. The graphics CP consumes the
+clear-state preamble and a fixed state/draw IB (three vertices); a polled
+fence, empty ring, and pixel readback must agree before success.
+The target is offscreen: GOP/display state is untouched. Ring and context
+remain pinned until reboot because graphics reset/teardown is not provided.
+A posted nonempty or running graphics ring is refused, not reset.
+Stages: 1 ring memory, 2 RLC, 3 shaders/target/IB, 4 VMID1,
+5 CP, 6 publication, 7 fence/idle, 8 verified image.
+Hardware validation of color layout, cache flush and CP bring-up remains
+necessary. PSP failure or unavailable IOMMU attachment stops the path.

@@ -121,6 +121,9 @@ typedef struct {
     amd_sdma_test_t sdma_test;
     amd_gfx_hw_t gfx_hw;
     amd_gfx_test_t gfx_test;
+    amd_graphics_boot_t graphics;
+    amd_gpu_context_t graphics_context;
+    enum amd_hw_status graphics_result;
     amd_gfx_firmware_t gfx_firmware;
     enum amd_hw_status gfx_load_result;
     amd_mec_queue_t mec_queue;
@@ -238,6 +241,13 @@ enum amd_hw_status amd_mec_stop(amd_gpu_t *gpu);
 enum amd_hw_status amd_mec_dispatch(amd_gpu_t *gpu,amd_gpu_context_t *ctx,
                     uint32_t ib_handle,uint32_t fence_handle,const amd_compute_dispatch_t *dispatch);
 enum amd_hw_status amd_compute_boot(amd_gpu_t *gpu);
+int amd_graphics_prepare(amd_gpu_t *gpu);
+void amd_graphics_release(amd_gpu_t *gpu);
+enum amd_hw_status amd_graphics_boot(amd_gpu_t *gpu);
+enum amd_hw_status amd_graphics_start(amd_gpu_t *gpu);
+enum amd_hw_status amd_graphics_submit(amd_gpu_t *gpu,const uint32_t *words,
+                                     unsigned count,volatile uint64_t *fence,uint64_t sequence);
+enum amd_hw_status amd_graphics_stop(amd_gpu_t *gpu);
 void amd_gfx_release(amd_gpu_t *gpu);
 enum amd_hw_status amd_sdma_run_test(amd_gpu_t *gpu);
 enum amd_hw_status amd_sdma_execute(amd_gpu_t *gpu,int verify_boot_pattern);

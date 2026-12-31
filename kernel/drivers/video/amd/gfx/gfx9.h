@@ -39,4 +39,17 @@ typedef struct {
 } amd_compute_dispatch_t;
 int amd_pm4_compute(amd_pm4_t *p,const amd_gpuvm_t *vm,
                     const amd_compute_dispatch_t *dispatch);
+/* First graphics client: fixed single-sample 64x64 RGBA8 render target. */
+#define AMD_TRIANGLE_WIDTH 64U
+#define AMD_TRIANGLE_BYTES (AMD_TRIANGLE_WIDTH*AMD_TRIANGLE_WIDTH*4U)
+typedef struct {
+    amd_bo_t ring;
+    uint64_t ring_va;
+    uint32_t saved[13], saved_me;
+    unsigned wptr, touched, stage, red_pixels, unexpected_pixels;
+    int ready, attempted, active, verified;
+} amd_graphics_boot_t;
+int amd_pm4_triangle(amd_pm4_t *p,const amd_gpuvm_t *vm,uint64_t vs,uint64_t ps,
+                     uint64_t color,uint64_t fence);
+int amd_triangle_verify(const volatile uint32_t *pixels,unsigned *red,unsigned *bad);
 #endif

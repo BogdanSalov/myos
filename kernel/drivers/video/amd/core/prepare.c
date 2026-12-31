@@ -34,6 +34,8 @@ void amd_release_resources(amd_gpu_t *gpu) {
     if(gpu->hw_unsafe || gpu->gart.frozen || gpu->sdma_test.attempted || gpu->ih_hw.vector || gpu->ih_hw.start_attempted)
         return; /* hardware state unknown; do not release referenced buffers */
     if(gpu->gfx_test.vm.frozen)return;
+    amd_graphics_release(gpu);
+    if(gpu->hw_unsafe)return;
     amd_rlc_release(gpu);
     if(gpu->hw_unsafe)return;
     amd_mec_release(gpu);
