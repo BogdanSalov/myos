@@ -72,8 +72,8 @@ static size_t headers(char *data,size_t size,size_t count,void *ctx) {
     else if(n && (data[0]==' '||data[0]=='\t') && t->r->has_csp)t->r->has_csp=2;
     return n;
 }
-int web_fetch_request(const char *url,const int *cancel,web_response_t *out,
-                    int resource,int redirects,CURLSH *cookies,size_t limit,CURL *client,const char *post,const char *base) {
+static int fetch_request_timeout(const char *url,const int *cancel,web_response_t *out,
+                    int resource,int redirects,CURLSH *cookies,size_t limit,CURL *client,const char *post,const char *base,long timeout_ms) {
     if(!out) return -1;
     memset(out, 0, sizeof(*out));
     char *safe = web_url(NULL, url);
@@ -114,8 +114,9 @@ int web_fetch_request(const char *url,const int *cancel,web_response_t *out,
     SET(CURLOPT_SSL_VERIFYPEER, 1L);
     SET(CURLOPT_SSL_VERIFYHOST, 2L);
     SET(CURLOPT_NOSIGNAL, 1L);
-    SET(CURLOPT_CONNECTTIMEOUT_MS, 10000L);
-    SET(CURLOPT_TIMEOUT_MS, resource ? 15000L : 30000L);
+    if(timeout_ms<=0)timeout_ms=resource?15000L:30000L;
+    SET(CURLOPT_CONNECTTIMEOUT_MS, timeout_ms<10000L?timeout_ms:10000L);
+    SET(CURLOPT_TIMEOUT_MS, timeout_ms);
     SET(CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)limit);
     SET(CURLOPT_ACCEPT_ENCODING, "");
     SET(CURLOPT_USERAGENT, "MyOS-Browser/0.1");
@@ -161,6 +162,13 @@ finish:
     return 0;
 }
 
+int web_fetch_request(const char *url,const int *cancel,web_response_t *out,
+                    int resource,int redirects,CURLSH *cookies,size_t limit,CURL *client,const char *post,const char *base) {
+    return fetch_request_timeout(url,cancel,out,resource,redirects,cookies,limit,client,post,base,0);
+}
+int web_fetch_reuse_timeout(const char *url,const int *cancel,web_response_t *out,int resource,int redirects,CURLSH *cookies,size_t limit,CURL *client,long timeout_ms){
+    return fetch_request_timeout(url,cancel,out,resource,redirects,cookies,limit,client,NULL,NULL,timeout_ms);
+}
 int web_fetch_reuse(const char *url,const int *cancel,web_response_t *out,int resource,int redirects,CURLSH *cookies,size_t limit,CURL *client){
     return web_fetch_request(url,cancel,out,resource,redirects,cookies,limit,client,NULL,NULL);
 }
