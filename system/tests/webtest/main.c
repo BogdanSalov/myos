@@ -136,6 +136,26 @@ static int dynamic_dom(void) {
     return 0;
 }
 
+static int cssom_dom(void) {
+    char html[]="<style>#target{color:blue}</style><p id='target'>Old</p>"
+        "<script>const p=document.getElementById('target');"
+        "if(!CSS.supports('display','grid')||CSS.supports('display','not-a-display'))throw Error('supports');"
+        "if(getComputedStyle(p).color!=='rgb(0, 0, 255)')throw Error('author cascade');"
+        "p.style.color='red';if(p.style.getPropertyValue('color')!=='red')throw Error('inline style');"
+        "if(getComputedStyle(p).color!=='rgb(255, 0, 0)')throw Error('computed inline');"
+        "p.dataset.testValue='ok';if(p.getAttribute('data-test-value')!=='ok')throw Error('dataset');"
+        "const f=document.createDocumentFragment();const e=document.createElement('span');"
+        "e.textContent='CSSOM OK';f.appendChild(e);p.textContent='';p.appendChild(f);"
+        "if(!p.contains(e)||f.hasChildNodes()||!p.innerHTML.includes('CSSOM OK'))throw Error('fragment');"
+        "if(!matchMedia('(min-width: 100px)').matches)throw Error('media');</script>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};
+    CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(!p.script_errors);
+    size_t b=text_block(&p,"CSSOM OK");
+    CHECK(b!=SIZE_MAX && p.blocks[b].color==0xff0000);
+    web_page_free(&p);return 0;
+}
 static int event_loop(void) {
     char html[]="<p id='target'>Initial</p><script>"
        "const p=document.getElementById('target');"
@@ -399,6 +419,7 @@ int main(void) {
     CHECK(gd_rgba_decode(bmp,3,&pixels)!=0);
     CHECK(!rendering());
     CHECK(!dynamic_dom());
+    CHECK(!cssom_dom());
     CHECK(!event_loop());
     CHECK(!boxes());
     CHECK(!sizing_alignment());
