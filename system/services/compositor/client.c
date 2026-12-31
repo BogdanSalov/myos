@@ -59,6 +59,7 @@ static int replaces(const gui_msg_t *m, const gui_msg_t *old) {
     if(m->type != old->type)
         return 0;
     switch(m->type) {
+        case GUI_WINDOW_METRICS:
         case GUI_STATE:
         case GUI_RESIZE:
         case GUI_FOCUS:
