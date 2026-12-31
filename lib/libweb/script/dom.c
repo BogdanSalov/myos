@@ -5,10 +5,13 @@
 #include <lexbor/dom/interfaces/document.h>
 #include <lexbor/dom/interfaces/element.h>
 #include <lexbor/html/interfaces/element.h>
+#include <lexbor/html/serialize.h>
+#include <lexbor/dom/interfaces/attr.h>
 #include <lexbor/css/css.h>
 #include <lexbor/selectors/selectors.h>
 #include <pthread.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 static JSClassID node_class;
@@ -44,6 +47,10 @@ static JSValue body(JSContext *ctx,JSValueConst self) {
     if(!node(ctx,self)) return JS_EXCEPTION;
     return web_dom_wrap(ctx,lxb_dom_interface_node(lxb_html_document_body_element(state(ctx)->dom)));
 }
+static JSValue head(JSContext *ctx,JSValueConst self) {
+    if(!node(ctx,self))return JS_EXCEPTION;
+    return web_dom_wrap(ctx,lxb_dom_interface_node(lxb_html_document_head_element(state(ctx)->dom)));
+}
 static JSValue root(JSContext *ctx,JSValueConst self) {
     if(!node(ctx,self)) return JS_EXCEPTION;
     return web_dom_wrap(ctx,lxb_dom_interface_node(state(ctx)->dom->dom_document.element));
@@ -56,6 +63,31 @@ static JSValue first_child(JSContext *ctx,JSValueConst self) {
 }
 static JSValue next_sibling(JSContext *ctx,JSValueConst self) {
     lxb_dom_node_t *n=node(ctx,self); return n?web_dom_wrap(ctx,n->next):JS_EXCEPTION;
+}
+static JSValue last_child(JSContext *ctx,JSValueConst self) {
+    lxb_dom_node_t *n=node(ctx,self);return n?web_dom_wrap(ctx,n->last_child):JS_EXCEPTION;
+}
+static JSValue previous_sibling(JSContext *ctx,JSValueConst self) {
+    lxb_dom_node_t *n=node(ctx,self);return n?web_dom_wrap(ctx,n->prev):JS_EXCEPTION;
+}
+static JSValue owner_document(JSContext *ctx,JSValueConst self) {
+    lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
+    return n->type==LXB_DOM_NODE_TYPE_DOCUMENT?JS_NULL:web_dom_wrap(ctx,lxb_dom_interface_node(state(ctx)->dom));
+}
+static JSValue node_name(JSContext *ctx,JSValueConst self) {
+    lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
+    size_t len=0;const lxb_char_t *v=lxb_dom_node_name(n,&len);
+    return v?JS_NewStringLen(ctx,(const char *)v,len):JS_NULL;
+}
+static JSValue tag_name(JSContext *ctx,JSValueConst self) {
+    lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
+    return n->type==LXB_DOM_NODE_TYPE_ELEMENT?node_name(ctx,self):JS_UNDEFINED;
+}
+static JSValue local_name(JSContext *ctx,JSValueConst self) {
+    lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
+    if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT)return JS_UNDEFINED;
+    size_t len=0;const lxb_char_t *v=lxb_dom_element_local_name(lxb_dom_interface_element(n),&len);
+    return v?JS_NewStringLen(ctx,(const char *)v,len):JS_NULL;
 }
 static JSValue node_type(JSContext *ctx,JSValueConst self) {
     lxb_dom_node_t *n=node(ctx,self); return n?JS_NewInt32(ctx,n->type):JS_EXCEPTION;
@@ -103,6 +135,29 @@ static JSValue set_html(JSContext *ctx,JSValueConst self,JSValueConst value) {
     lxb_dom_node_destroy(fragment);
     return JS_UNDEFINED;
 }
+typedef struct {char *buf;size_t length;} html_output_t;
+static lxb_status_t serialize_html(const lxb_char_t *bytes,size_t len,void *opaque) {
+    html_output_t *o=opaque;
+    if(len>32768-o->length)return LXB_STATUS_ERROR;
+    memcpy(o->buf+o->length,bytes,len);o->length+=len;return LXB_STATUS_OK;
+}
+static JSValue get_html(JSContext *ctx,JSValueConst self) {
+    lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
+    if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT)return JS_UNDEFINED;
+    html_output_t o={.buf=malloc(32768)};
+    if(!o.buf)return JS_ThrowOutOfMemory(ctx);
+    int ok=1;
+    for(lxb_dom_node_t *ch=n->first_child;ch;ch=ch->next)
+        if(lxb_html_serialize_tree_cb(ch,serialize_html,&o)!=LXB_STATUS_OK){ok=0;break;}
+    JSValue result=ok?JS_NewStringLen(ctx,o.buf,o.length):JS_ThrowRangeError(ctx,"innerHTML read budget");
+    free(o.buf);return result;
+}
+static JSValue create_fragment(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
+    (void)argc;(void)argv;
+    if(!node(ctx,self) || mutation(ctx,0))return JS_EXCEPTION;
+    lxb_dom_document_fragment_t *f=lxb_dom_document_create_document_fragment(&state(ctx)->dom->dom_document);
+    return f?web_dom_wrap(ctx,lxb_dom_interface_node(f)):JS_ThrowOutOfMemory(ctx);
+}
 static JSValue make_node(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv,int text) {
     if(!node(ctx,self)) return JS_EXCEPTION;
     if(argc<1) return JS_ThrowTypeError(ctx,"missing argument");
@@ -126,7 +181,7 @@ static JSValue change_child(JSContext *ctx,JSValueConst self,int argc,JSValueCon
     lxb_dom_node_t *n=node(ctx,self); if(!n) return JS_EXCEPTION;
     if(argc<1) return JS_ThrowTypeError(ctx,"missing child");
     lxb_dom_node_t *child=node(ctx,argv[0]); if(!child) return JS_EXCEPTION;
-    if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT || structural(child))
+    if((n->type!=LXB_DOM_NODE_TYPE_ELEMENT && n->type!=LXB_DOM_NODE_TYPE_DOCUMENT_FRAGMENT) || structural(child))
         return JS_ThrowTypeError(ctx,"cannot modify document structure");
     if(mutation(ctx,0)) return JS_EXCEPTION;
     lxb_dom_exception_code_t rc=remove?lxb_dom_node_remove_child(n,child):lxb_dom_node_append_child(n,child);
@@ -137,6 +192,29 @@ static JSValue append_child(JSContext *ctx,JSValueConst self,int argc,JSValueCon
 }
 static JSValue remove_child(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
     return change_child(ctx,self,argc,argv,1);
+}
+static JSValue insert_before(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
+    lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
+    if(argc<2)return JS_ThrowTypeError(ctx,"two arguments required");
+    lxb_dom_node_t *child=node(ctx,argv[0]);if(!child)return JS_EXCEPTION;
+    lxb_dom_node_t *before=NULL;
+    if(!JS_IsNull(argv[1])){before=node(ctx,argv[1]);if(!before)return JS_EXCEPTION;}
+    if((n->type!=LXB_DOM_NODE_TYPE_ELEMENT && n->type!=LXB_DOM_NODE_TYPE_DOCUMENT_FRAGMENT) || structural(child))
+        return JS_ThrowTypeError(ctx,"cannot modify document structure");
+    if(mutation(ctx,0))return JS_EXCEPTION;
+    return lxb_dom_node_insert_before_spec(n,child,before)==LXB_DOM_EXCEPTION_OK?
+        JS_DupValue(ctx,argv[0]):JS_ThrowTypeError(ctx,"invalid insertion");
+}
+static JSValue has_children(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
+    (void)argc;(void)argv;lxb_dom_node_t *n=node(ctx,self);
+    return n?JS_NewBool(ctx,n->first_child!=NULL):JS_EXCEPTION;
+}
+static JSValue contains_node(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
+    lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
+    if(argc<1 || JS_IsNull(argv[0]))return JS_FALSE;
+    lxb_dom_node_t *other=node(ctx,argv[0]);if(!other)return JS_EXCEPTION;
+    for(unsigned i=0;other && i<32768;i++,other=other->parent)if(other==n)return JS_TRUE;
+    return JS_FALSE;
 }
 static JSValue attribute(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv,int op) {
     lxb_dom_node_t *n=node(ctx,self); if(!n) return JS_EXCEPTION;
@@ -166,6 +244,19 @@ static JSValue attribute(JSContext *ctx,JSValueConst self,int argc,JSValueConst 
 static JSValue get_attr(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) { return attribute(ctx,self,argc,argv,0); }
 static JSValue set_attr(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) { return attribute(ctx,self,argc,argv,1); }
 static JSValue remove_attr(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) { return attribute(ctx,self,argc,argv,2); }
+static JSValue attribute_names(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
+    (void)argc;(void)argv;lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
+    if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT)return JS_ThrowTypeError(ctx,"element required");
+    JSValue out=JS_NewArray(ctx);if(JS_IsException(out))return out;
+    unsigned i=0;
+    for(lxb_dom_attr_t *a=lxb_dom_element_first_attribute(lxb_dom_interface_element(n));a&&i<512;a=a->next) {
+        size_t len=0;const lxb_char_t *name=lxb_dom_attr_qualified_name(a,&len);
+        if(!name)continue;
+        JSValue v=JS_NewStringLen(ctx,(const char *)name,len);
+        if(JS_IsException(v)||JS_SetPropertyUint32(ctx,out,i++,v)<0){JS_FreeValue(ctx,out);return JS_EXCEPTION;}
+    }
+    return out;
+}
 static JSValue by_id(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
     lxb_dom_node_t *root=node(ctx,self); if(!root) return JS_EXCEPTION;
     if(argc<1 || ++state(ctx)->queries>512) return JS_ThrowRangeError(ctx,"DOM query budget");
@@ -251,17 +342,101 @@ static JSValue children(JSContext *ctx,JSValueConst self) {
     }
     return out;
 }
+static JSValue child_nodes(JSContext *ctx,JSValueConst self) {
+    lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
+    JSValue out=JS_NewArray(ctx);if(JS_IsException(out))return out;
+    unsigned i=0;
+    for(n=n->first_child;n&&i<512;n=n->next) {
+        JSValue v=web_dom_wrap(ctx,n);
+        if(JS_IsException(v)||JS_SetPropertyUint32(ctx,out,i++,v)<0){JS_FreeValue(ctx,out);return JS_EXCEPTION;}
+    }
+    return out;
+}
 static JSValue query_one(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) { return query(ctx,self,argc,argv,0); }
 static JSValue query_all(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) { return query(ctx,self,argc,argv,1); }
 
+static JSValue css_supports(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
+    (void)self;
+    if(argc<2)return JS_FALSE;
+    size_t nl=0,vl=0;
+    const char *name=JS_ToCStringLen(ctx,&nl,argv[0]);
+    if(!name)return JS_EXCEPTION;
+    const char *value=JS_ToCStringLen(ctx,&vl,argv[1]);
+    if(!value){JS_FreeCString(ctx,name);return JS_EXCEPTION;}
+    int ok=nl<=63 && vl<=512 && !memchr(name,0,nl) && !memchr(value,0,vl) && web_css_supports(name,value);
+    JS_FreeCString(ctx,name);JS_FreeCString(ctx,value);return JS_NewBool(ctx,ok);
+}
+static JSValue css_media(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
+    (void)self;
+    if(argc<1)return JS_FALSE;
+    size_t len=0;const char *q=JS_ToCStringLen(ctx,&len,argv[0]);
+    if(!q)return JS_EXCEPTION;
+    int ok=!memchr(q,0,len) && web_css_media(q,len,state(ctx)->viewport);
+    JS_FreeCString(ctx,q);return JS_NewBool(ctx,ok);
+}
+static JSValue viewport_width(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
+    (void)self;(void)argc;(void)argv;
+    return JS_NewInt32(ctx,state(ctx)->viewport);
+}
+static int put_style(JSContext *ctx,JSValue obj,const char *name,const char *value) {
+    return JS_SetPropertyStr(ctx,obj,name,JS_NewString(ctx,value));
+}
+static int put_px(JSContext *ctx,JSValue obj,const char *name,int value) {
+    char b[32];snprintf(b,sizeof(b),"%dpx",value);return put_style(ctx,obj,name,b);
+}
+static int put_color(JSContext *ctx,JSValue obj,const char *name,uint32_t value) {
+    char b[48];
+    if(value==WEB_TRANSPARENT)return put_style(ctx,obj,name,"rgba(0, 0, 0, 0)");
+    snprintf(b,sizeof(b),"rgb(%u, %u, %u)",(unsigned)((value>>16)&255),(unsigned)((value>>8)&255),(unsigned)(value&255));
+    return put_style(ctx,obj,name,b);
+}
+static JSValue computed_style(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
+    (void)self;
+    if(argc<1)return JS_ThrowTypeError(ctx,"element required");
+    lxb_dom_node_t *n=node(ctx,argv[0]);
+    if(!n)return JS_EXCEPTION;
+    web_script_t *s=state(ctx);
+    if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT)return JS_ThrowTypeError(ctx,"element required");
+    if(++s->computed_queries>128)return JS_ThrowRangeError(ctx,"computed style budget");
+    web_style_t style;
+    if(web_document_computed(s->dom,n,s->base,s->session,s->viewport,&style))
+        return JS_ThrowInternalError(ctx,"style resolution failed");
+    JSValue o=JS_NewObject(ctx);
+    if(JS_IsException(o))return o;
+    static const char *const displays[]={"inline","inline","block","none","flex","grid"};
+    static const char *const aligns[]={"left","center","right"};
+    static const char *const positions[]={"static","relative","absolute","fixed","sticky"};
+    static const char *const margins[]={"margin-top","margin-right","margin-bottom","margin-left"};
+    static const char *const paddings[]={"padding-top","padding-right","padding-bottom","padding-left"};
+    if(put_style(ctx,o,"display",displays[style.display])<0 ||
+       put_style(ctx,o,"text-align",aligns[style.align])<0 ||
+       put_style(ctx,o,"position",positions[style.box.position])<0 ||
+       put_style(ctx,o,"box-sizing",style.box.border_box?"border-box":"content-box")<0 ||
+       put_color(ctx,o,"color",style.color)<0 || put_color(ctx,o,"background-color",style.background)<0 ||
+       put_px(ctx,o,"font-size",style.scale*16)<0 || put_px(ctx,o,"border-radius",style.box.radius)<0 ||
+       put_px(ctx,o,"gap",style.box.gap)<0)goto fail;
+    for(unsigned i=0;i<4;i++) {
+        if((style.box.auto_margin&(1u<<i)?put_style(ctx,o,margins[i],"auto"):put_px(ctx,o,margins[i],style.box.margin[i]))<0 ||
+           put_px(ctx,o,paddings[i],style.box.padding[i])<0)goto fail;
+    }
+    return o;
+fail:
+    JS_FreeValue(ctx,o);return JS_EXCEPTION;
+}
 static const JSCFunctionListEntry methods[]={
-    JS_CGETSET_DEF("body",body,NULL), JS_CGETSET_DEF("documentElement",root,NULL),
+    JS_CGETSET_DEF("body",body,NULL), JS_CGETSET_DEF("head",head,NULL), JS_CGETSET_DEF("documentElement",root,NULL),
+    JS_CGETSET_DEF("nodeName",node_name,NULL), JS_CGETSET_DEF("tagName",tag_name,NULL), JS_CGETSET_DEF("localName",local_name,NULL),
+    JS_CGETSET_DEF("ownerDocument",owner_document,NULL), JS_CGETSET_DEF("lastChild",last_child,NULL),
+    JS_CGETSET_DEF("previousSibling",previous_sibling,NULL), JS_CGETSET_DEF("childNodes",child_nodes,NULL),
     JS_CGETSET_DEF("title",title,NULL), JS_CGETSET_DEF("nodeType",node_type,NULL),
     JS_CGETSET_DEF("parentElement",parent_element,NULL), JS_CGETSET_DEF("children",children,NULL),
     JS_CGETSET_DEF("firstElementChild",first_element,NULL), JS_CGETSET_DEF("nextElementSibling",next_element,NULL),
     JS_CGETSET_DEF("parentNode",parent,NULL), JS_CGETSET_DEF("firstChild",first_child,NULL),
     JS_CGETSET_DEF("nextSibling",next_sibling,NULL), JS_CGETSET_DEF("textContent",get_text,set_text),
-    JS_CGETSET_DEF("innerHTML",NULL,set_html),
+    JS_CGETSET_DEF("innerHTML",get_html,set_html),
+    JS_CFUNC_DEF("createDocumentFragment",0,create_fragment), JS_CFUNC_DEF("insertBefore",2,insert_before),
+    JS_CFUNC_DEF("contains",1,contains_node), JS_CFUNC_DEF("hasChildNodes",0,has_children),
+    JS_CFUNC_DEF("getAttributeNames",0,attribute_names),
     JS_CFUNC_DEF("getElementById",1,by_id), JS_CFUNC_DEF("querySelector",1,query_one),
     JS_CFUNC_DEF("querySelectorAll",1,query_all), JS_CFUNC_DEF("createElement",1,create_element),
     JS_CFUNC_DEF("createTextNode",1,create_text), JS_CFUNC_DEF("appendChild",1,append_child),
@@ -284,6 +459,10 @@ int web_dom_install(web_script_t *s) {
     if(JS_SetPropertyStr(ctx,global,"document",document)<0 ||
        JS_SetPropertyStr(ctx,global,"window",JS_DupValue(ctx,global))<0 ||
        JS_SetPropertyStr(ctx,global,"self",JS_DupValue(ctx,global))<0) goto done;
+    if(JS_SetPropertyStr(ctx,global,"__webCSSSupports",JS_NewCFunction(ctx,css_supports,"supports",2))<0 ||
+       JS_SetPropertyStr(ctx,global,"__webCSSMedia",JS_NewCFunction(ctx,css_media,"media",1))<0 ||
+       JS_SetPropertyStr(ctx,global,"__webViewport",JS_NewCFunction(ctx,viewport_width,"viewport",0))<0 ||
+       JS_SetPropertyStr(ctx,global,"__webComputedStyle",JS_NewCFunction(ctx,computed_style,"computed",1))<0)goto done;
     /* Do not expose blocking Atomics or shared memory before web isolation. */
     if(JS_SetPropertyStr(ctx,global,"Atomics",JS_UNDEFINED)<0 ||
        JS_SetPropertyStr(ctx,global,"SharedArrayBuffer",JS_UNDEFINED)<0) goto done;

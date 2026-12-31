@@ -66,6 +66,10 @@ int mt7921e_mcu_get_capabilities(mt7921e_mcu_capabilities_t *capabilities);
 int mt7921e_mcu_build_channel_switch(
     void *output, size_t capacity, uint8_t band, uint8_t channel,
     uint8_t spatial_streams);
+int mt7921e_mcu_build_channel_width(void *,size_t,uint8_t band,uint8_t channel,
+                                    uint8_t center,uint8_t spatial_streams);
+int mt7921e_mcu_set_channel_width(uint8_t band,uint8_t channel,uint8_t center,
+                                  uint8_t spatial_streams,uint32_t timeout_ms);
 int mt7921e_mcu_set_channel(uint8_t band, uint8_t channel,
                             uint8_t spatial_streams, uint32_t timeout_ms);
 /* Initialize the RX path on a passive-safe 2.4 GHz home channel. */

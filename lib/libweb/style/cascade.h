@@ -21,6 +21,7 @@ typedef struct {
 typedef struct {
     lxb_css_stylesheet_t *sheets[WEB_SHEET_MAX];
     lxb_css_rule_style_t *rules[WEB_RULE_MAX];
+    const lxb_css_selector_t *rule_keys[WEB_RULE_MAX];
     lxb_css_rule_style_t *pseudo_rules[256];
     unsigned pseudo_count,pseudo_checks;
     lxb_selectors_t *selectors;
@@ -34,6 +35,9 @@ int web_cascade_init(web_cascade_t *);
 int web_selector_supported(const lxb_css_selector_list_t *);
 char *web_css_prepare(web_cascade_t *,const char *,size_t,size_t *);
 int web_css_media(const char *,size_t,int);
+int web_css_supports(const char *name,const char *value);
+int web_document_computed(lxb_html_document_t *,lxb_dom_node_t *,const char *,
+                          web_session_t *,int,web_style_t *);
 void web_cascade_free(web_cascade_t *);
 void web_cascade_add(web_cascade_t *,const char *,size_t);
 void web_cascade_apply(web_cascade_t *,lxb_dom_node_t *,web_style_t *);

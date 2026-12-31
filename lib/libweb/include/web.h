@@ -43,7 +43,9 @@ int web_fetch_resource(const char *base,const char *url,const int *cancel,web_re
 typedef struct web_session web_session_t;
 typedef enum { WEB_RESOURCE_STYLE, WEB_RESOURCE_IMAGE, WEB_RESOURCE_SCRIPT } web_resource_kind_t;
 typedef struct { const char *url; web_resource_kind_t kind; } web_resource_request_t;
-/* One session per tab, owned by one worker at a time. Cookie jar is in memory
+/* One session per tab; navigation and uncached resource operations require
+ * exclusive ownership. Cached readers may overlap a single prefetch batch
+ * as long as the session is not reset or destroyed. Cookie jar is in memory
  * and partitioned by exact origin; no cross-origin credentials. */
 web_session_t *web_session_create(void);
 void web_session_destroy(web_session_t *);
@@ -115,11 +117,15 @@ int web_parse(const web_response_t *, web_page_t *);
 typedef int (*web_resource_loader_t)(const char *base,const char *url,void *ctx,web_response_t *);
 int web_parse_resources(const web_response_t *,web_resource_loader_t,void *,web_page_t *);
 int web_parse_session(const web_response_t *,web_session_t *,const int *cancel,web_page_t *);
-/* Experimental opt-in classic scripts and bounded event loop. No OS bindings
- * or module loader. CSP-bearing documents do not execute scripts yet.
+/* Experimental opt-in classic scripts, same-origin ES modules and bounded
+ * event loop. No OS bindings; CSP-bearing documents do not execute scripts yet.
  * All calls must be serialized; a page may move between threads after join. */
 int web_parse_scripted(const web_response_t *,web_session_t *,const int *cancel,web_page_t *);
 int web_parse_viewport(const web_response_t *,web_session_t *,const int *cancel,int scripted,int width,web_page_t *);
+/* Render after critical resources, leaving remote image URLs for a later prefetch. */
+int web_parse_viewport_progressive(const web_response_t *,web_session_t *,const int *cancel,int scripted,int width,web_page_t *);
+/* Rebuild from cached resources; never performs network I/O. */
+int web_page_refresh_cached(web_page_t *,web_session_t *);
 /* Rebuild using cached resources only, on the owning thread. */
 int web_page_viewport(web_page_t *,web_session_t *,int width);
 int web_page_eval(web_page_t *,const char *source,size_t length,web_session_t *,const int *cancel);
@@ -127,6 +133,8 @@ int web_page_eval(web_page_t *,const char *source,size_t length,web_session_t *,
  * Returns 1 when rendered content changed, 0 otherwise, -1 on failure. */
 int web_page_tick(web_page_t *,web_session_t *);
 int web_page_has_script(const web_page_t *);
+/* Borrowed last diagnostic, or NULL. */
+const char *web_page_script_diagnostic(const web_page_t *);
 /* Dispatch a click, returning 1 when the default action was prevented. */
 int web_page_click(web_page_t *,size_t block);
 int web_session_cached(web_session_t *,const char *base,const char *url,web_resource_kind_t,web_response_t *);

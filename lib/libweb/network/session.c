@@ -1,4 +1,7 @@
-/* Bounded per-tab cookie session and per-document resource cache.
+/* Cache slots are append-only during prefetch. Cached readers may run in parallel;
+ * a response becomes immutable after its release publication. Navigation/reset
+ * and noncached reads still require exclusive session ownership.
+ * Bounded per-tab cookie session and per-document resource cache.
  * All session operations are serialized by the owning browser worker, except
  * prefetch transfers to distinct slots, joined before any cache is consumed. */
 #include "session.h"
@@ -7,7 +10,8 @@
 #include <string.h>
 #include <strings.h>
 
-#define CACHE_MAX 32
+#define CACHE_MAX 48
+#define CACHE_BYTES_MAX (48u*1024u*1024u)
 #define WORKERS 4
 typedef struct {
     char *url;
@@ -17,11 +21,13 @@ typedef struct {
 } cache_entry_t;
 struct web_session {
     CURLSH *cookies;
+    /* Each lane is owned by at most one worker. Never share a live easy handle. */
+    CURL *clients[WORKERS];
     pthread_mutex_t locks[CURL_LOCK_DATA_LAST];
     char *origin,*base;
     int passive;
     cache_entry_t cache[CACHE_MAX];
-    size_t count;
+    size_t count,cache_bytes;
 };
 static void lock(CURL *c,curl_lock_data d,curl_lock_access a,void *ctx) {
     (void)c; (void)a;
@@ -35,10 +41,14 @@ static void clear_cache(web_session_t *s) {
     for(size_t i=0;i<s->count;i++) {
         free(s->cache[i].url); web_response_free(&s->cache[i].response);
     }
-    memset(s->cache,0,sizeof(s->cache)); s->count=0;
+    memset(s->cache,0,sizeof(s->cache)); s->count=0;s->cache_bytes=0;
 }
 static void reset_origin(web_session_t *s,const char *url) {
     if(web_same_origin(s->origin,url)) return;
+    for(unsigned i=0;i<WORKERS;i++) {
+        if(s->clients[i]) curl_easy_cleanup(s->clients[i]);
+        s->clients[i]=NULL;
+    }
     if(s->cookies) curl_share_cleanup(s->cookies);
     s->cookies=NULL; free(s->origin); s->origin=url?strdup(url):NULL;
     if(!s->origin) return;
@@ -50,6 +60,9 @@ static void reset_origin(web_session_t *s,const char *url) {
        curl_share_setopt(sh,CURLSHOPT_SHARE,CURL_LOCK_DATA_COOKIE)) {
         curl_share_cleanup(sh); return;
     }
+    /* Optional caches; a backend without session sharing still works. */
+    (void)curl_share_setopt(sh,CURLSHOPT_SHARE,CURL_LOCK_DATA_DNS);
+    (void)curl_share_setopt(sh,CURLSHOPT_SHARE,CURL_LOCK_DATA_SSL_SESSION);
     s->cookies=sh;
 }
 web_session_t *web_session_create(void) {
@@ -68,11 +81,17 @@ void web_session_destroy(web_session_t *s) {
     for(unsigned i=0;i<(unsigned)CURL_LOCK_DATA_LAST;i++) pthread_mutex_destroy(&s->locks[i]);
     free(s);
 }
+static CURL *client_for(web_session_t *s,unsigned lane,CURLSH *cookies) {
+    /* Credential-free cross-origin requests must not reuse cookie-bearing handles. */
+    if(!cookies) return NULL;
+    if(!s->clients[lane]) s->clients[lane]=curl_easy_init();
+    return s->clients[lane];
+}
 int web_session_fetch(web_session_t *s,const char *url,const int *cancel,web_response_t *out) {
     if(!s) return web_fetch(url,cancel,out);
     clear_cache(s); free(s->base); s->base=NULL; s->passive=0;
     reset_origin(s,url);
-    if(web_fetch_internal(url,cancel,out,0,0,s->cookies,WEB_BODY_MAX)) return -1;
+    if(web_fetch_reuse(url,cancel,out,0,0,s->cookies,WEB_BODY_MAX,client_for(s,0,s->cookies))) return -1;
     /* Redirect navigation uses a fresh credential-free request. Do not carry
      * a cookie jar across origins or through an uninspected redirect chain. */
     if(out->status>=300 && out->status<400) {
@@ -106,30 +125,42 @@ static int mime_ok(const char *mime,web_resource_kind_t kind) {
     }
     return 0;
 }
-static void transfer(web_session_t *s,cache_entry_t *e,const int *cancel) {
+static void transfer(web_session_t *s,cache_entry_t *e,const int *cancel,unsigned lane) {
     if(cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE)) return;
     CURLSH *cookies=web_same_origin(s->origin,e->url) && web_same_origin(s->base,e->url)?s->cookies:NULL;
-    if(web_fetch_internal(e->url,cancel,&e->response,1,0,cookies,WEB_RESOURCE_BODY_MAX)) return;
+    if(web_fetch_reuse(e->url,cancel,&e->response,1,0,cookies,WEB_RESOURCE_BODY_MAX,client_for(s,lane,cookies))) return;
     if(e->response.status>=200 && e->response.status<300 &&
-       web_same_origin(e->url,e->response.url) && mime_ok(e->response.mime,e->kind)) e->ok=1;
-    else web_response_free(&e->response);
+       web_same_origin(e->url,e->response.url) && mime_ok(e->response.mime,e->kind)) {
+        size_t size=e->response.size,used=__atomic_load_n(&s->cache_bytes,__ATOMIC_RELAXED);
+        while(size<=CACHE_BYTES_MAX-used) {
+            if(__atomic_compare_exchange_n(&s->cache_bytes,&used,used+size,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED)){
+                __atomic_store_n(&e->ok,1,__ATOMIC_RELEASE);return;
+            }
+        }
+    }
+    web_response_free(&e->response);
 }
 static cache_entry_t *find(web_session_t *s,const char *url,web_resource_kind_t kind) {
-    for(size_t i=0;i<s->count;i++) if(s->cache[i].kind==kind && !strcmp(s->cache[i].url,url)) return &s->cache[i];
+    size_t count=__atomic_load_n(&s->count,__ATOMIC_ACQUIRE);
+    for(size_t i=0;i<count;i++) if(s->cache[i].kind==kind && !strcmp(s->cache[i].url,url)) return &s->cache[i];
     return NULL;
 }
 static cache_entry_t *add(web_session_t *s,const char *url,web_resource_kind_t kind) {
-    if(s->count==CACHE_MAX || !web_resource_allowed(s->base,url,kind,s->passive)) return NULL;
+    size_t count=__atomic_load_n(&s->count,__ATOMIC_RELAXED);
+    if(count==CACHE_MAX || !web_resource_allowed(s->base,url,kind,s->passive)) return NULL;
     char *copy=strdup(url); if(!copy) return NULL;
-    cache_entry_t *e=&s->cache[s->count++]; e->url=copy; e->kind=kind; return e;
+    cache_entry_t *e=&s->cache[count];e->url=copy;e->kind=kind;
+    __atomic_store_n(&s->count,count+1,__ATOMIC_RELEASE);return e;
 }
 typedef struct { web_session_t *s; size_t next,end; const int *cancel; } batch_t;
+typedef struct { batch_t *batch; unsigned lane; } worker_arg_t;
 static void *worker(void *ctx) {
-    batch_t *b=ctx;
+    worker_arg_t *arg=ctx;
+    batch_t *b=arg->batch;
     for(;;) {
         size_t i=__atomic_fetch_add(&b->next,1,__ATOMIC_RELAXED);
         if(i>=b->end) break;
-        transfer(b->s,&b->s->cache[i],b->cancel);
+        transfer(b->s,&b->s->cache[i],b->cancel,arg->lane);
     }
     return NULL;
 }
@@ -140,8 +171,11 @@ void web_session_prefetch(web_session_t *s,const web_resource_request_t *req,siz
         if(req[i].url && !find(s,req[i].url,req[i].kind)) add(s,req[i].url,req[i].kind);
     if(start==s->count) return;
     batch_t b={s,start,s->count,cancel}; pthread_t threads[WORKERS-1]; unsigned n=0;
-    while(n<WORKERS-1 && !pthread_create(&threads[n],NULL,worker,&b)) n++;
-    worker(&b);
+    worker_arg_t args[WORKERS];
+    for(unsigned i=0;i<WORKERS;i++) args[i]=(worker_arg_t){&b,i};
+    size_t lanes=s->count-start;
+    while(n<WORKERS-1 && n+1<lanes && !pthread_create(&threads[n],NULL,worker,&args[n+1])) n++;
+    worker(&args[0]);
     for(unsigned i=0;i<n;i++) pthread_join(threads[i],NULL);
 }
 static int get_resource(web_session_t *s,const char *base,const char *url,web_resource_kind_t kind,const int *cancel,int cache_only,web_response_t *out) {
@@ -151,8 +185,8 @@ static int get_resource(web_session_t *s,const char *base,const char *url,web_re
        (cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE))) return -1;
     cache_entry_t *e=find(s,url,kind);
     if(!e && cache_only) return -1;
-    if(!e) { e=add(s,url,kind); if(!e) return -1; transfer(s,e,cancel); }
-    if(!e->ok) return -1;
+    if(!e) { e=add(s,url,kind); if(!e) return -1; transfer(s,e,cancel,0); }
+    if(!__atomic_load_n(&e->ok,__ATOMIC_ACQUIRE)) return -1;
     const web_response_t *r=&e->response;
     out->body=malloc(r->size+1); out->url=strdup(r->url); out->mime=strdup(r->mime);
     if(!out->body || !out->url || !out->mime) { web_response_free(out); return -1; }

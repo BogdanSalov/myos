@@ -82,6 +82,11 @@ int mt7921e_dma_rx_data_poll_ex(void *frame, size_t capacity,
                                 size_t *frame_length, int8_t *rssi_dbm,
                                 uint8_t *channel,
                                 mt7921e_dma_rx_security_t *security);
+/* Single-consumer batched RX: flush at the end of every poll pass. */
+int mt7921e_dma_rx_data_poll_batch(void *frame, size_t capacity,
+                                   size_t *frame_length, int8_t *rssi_dbm,
+                                   uint8_t *channel, mt7921e_dma_rx_security_t *security);
+void mt7921e_dma_rx_data_flush(void);
 /*
  * Poll one normal RX data MPDU after decoding the Connac2 RXD prefix.
  * channel is the RXD channel code; values >180 encode 6 GHz channels.

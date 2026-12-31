@@ -2,6 +2,7 @@
 #define DRIVERS_NET_MT7921E_MCU_STA_H
 
 #include <types.h>
+#include <drivers/net/mt7921e_assoc.h>
 #include <drivers/net/mt7921e_resources.h>
 
 #define MT7921E_MCU_UNI_BSS_INFO_UPDATE 0x02U
@@ -34,7 +35,7 @@
 #define MT7921E_MCU_STA_REC_WTBL 13U
 #define MT7921E_MCU_WTBL_RESET_AND_SET 1U
 #define MT7921E_MCU_MUAR_BMC 0x0eU
-#define MT7921E_MCU_STA_REC_PAYLOAD_MAX 80U
+#define MT7921E_MCU_STA_REC_PAYLOAD_MAX 148U
 #define MT7921E_MCU_BMC_WTBL_PAYLOAD_SIZE 60U
 
 /* The resource manager supplies firmware-visible identifiers. */
@@ -47,9 +48,11 @@ typedef struct {
     uint8_t active;
     uint8_t connection_state;
     uint8_t dtim_period;
+    uint8_t qos;
     uint8_t phy_mode;
     uint8_t phy_mode_ext;
     uint8_t link_index;
+    uint8_t channel_band,primary_channel,center_channel,spatial_streams;
     uint16_t wlan_index; /* Interface WTBL entry; used for BMC TX and STA idx. */
     uint16_t beacon_interval;
     uint16_t non_ht_basic_phy;
@@ -65,6 +68,11 @@ typedef struct {
     uint8_t peer_address[6];
     uint8_t connection_state;
     uint8_t newly_created;
+    mt7921e_ht_info_t ht;
+    uint8_t band;
+    uint8_t rcpi;
+    uint16_t basic_rates;
+    uint16_t legacy_rates;
 } mt7921e_mcu_station_config_t;
 
 /* Build complete UNI command payloads, excluding the 48-byte MCU TX header. */
@@ -93,6 +101,11 @@ int mt7921e_mcu_install_ccmp_key(uint8_t bss_index, uint16_t wlan_index,
                                  const uint8_t key[16], uint32_t timeout_ms);
 
 /* Send BSS_INFO_UPDATE / STA_REC_UPDATE and wait for firmware acknowledgement. */
+#define MT7921E_MCU_RLM_SIZE 20U
+int mt7921e_mcu_build_rlm(void *,size_t,const mt7921e_mcu_bss_config_t *);
+#define MT7921E_MCU_EDCA_SIZE 44U
+int mt7921e_mcu_build_edca(void *,size_t,uint8_t,uint8_t,const mt7921e_edca_ac_t[4]);
+int mt7921e_mcu_set_edca(uint8_t bss,uint8_t wmm,const mt7921e_edca_ac_t ac[4],uint32_t timeout_ms);
 int mt7921e_mcu_configure_bss(const mt7921e_mcu_bss_config_t *config,
                               uint32_t timeout_ms);
 int mt7921e_mcu_update_station(const mt7921e_mcu_station_config_t *config,

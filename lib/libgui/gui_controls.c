@@ -346,17 +346,41 @@ void gui_meter_set(gui_meter_t *m, int permille, const char *text) {
     gui_widget_invalidate(&m->widget);
 }
 
-static int tab_width(const char *label) {
-    return gui_text_width(label ? label : "", 1) + 28;
+static int tab_width(const gui_tabs_t *tabs, gui_rect_t r, int i) {
+    int w=gui_text_width(tabs->labels[i] ? tabs->labels[i] : "",1)+28;
+    if(!tabs->add_requested && !tabs->close_requested) return w;
+    w+=tabs->close_requested?22:0;
+    if(w<112)w=112;
+    if(w>220)w=220;
+    int room=r.w-4-(tabs->add_requested?34:0)-2*tabs->count;
+    int limit=tabs->count?room/tabs->count:room;
+    if(limit<1)limit=1;
+    return w<limit?w:limit;
+}
+static int tabs_end(const gui_tabs_t *tabs, gui_rect_t r) {
+    int x=r.x+4;
+    for(int i=0;i<tabs->count;i++)x+=tab_width(tabs,r,i)+2;
+    return x;
+}
+static int tabs_close_at(const gui_tabs_t *tabs,gui_rect_t r,int i,int x) {
+    int pos=r.x+4;
+    for(int j=0;j<i;j++)pos+=tab_width(tabs,r,j)+2;
+    int w=tab_width(tabs,r,i);
+    return tabs->close_requested && w>=26 && x>=pos+w-24;
+}
+void gui_tabs_set_actions(gui_tabs_t *tabs,void (*add)(gui_tabs_t *),
+                          void (*close)(gui_tabs_t *,int)) {
+    tabs->add_requested=add;tabs->close_requested=close;
+    gui_widget_invalidate(&tabs->widget);
 }
 
 int gui_tabs_at(const gui_tabs_t *tabs, int x, int y) {
     if(!tabs->widget.tree) return -1;
     gui_rect_t r = gui_widget_window_bounds((gui_widget_t *)&tabs->widget);
-    if(y < r.y || y >= r.y + r.h) return -1;
+    if(y < r.y || y >= r.y + r.h || x < r.x || x >= r.x+r.w) return -1;
     int pos = r.x + 4;
     for(int i = 0; i < tabs->count; i++) {
-        int w = tab_width(tabs->labels[i]);
+        int w = tab_width(tabs,r,i);
         if(x >= pos && x < pos + w) return i;
         pos += w + 2;
     }
@@ -370,20 +394,28 @@ static void tabs_paint(gui_widget_t *widget, gui_renderer_t *renderer,
     gui_render_fill(renderer, (gui_rect_t){r.x, r.y + r.h - 1, r.w, 1}, tabs->line);
     int x = r.x + 4;
     for(int i = 0; i < tabs->count; i++) {
-        int w = tab_width(tabs->labels[i]);
+        int w = tab_width(tabs,r,i);
         gui_rect_t tab = {x, r.y + 3, w, r.h - 3};
         int active = i == tabs->selected;
         if(active) {
             gui_render_rounded_fill(renderer, tab, 5, tabs->active_background);
-            gui_render_fill(renderer, (gui_rect_t){tab.x + 5, tab.y + tab.h - 3, tab.w - 10, 2}, tabs->accent);
+            if(tab.w>10)gui_render_fill(renderer, (gui_rect_t){tab.x + 5, tab.y + tab.h - 3, tab.w - 10, 2}, tabs->accent);
             if(state & GUI_WIDGET_FOCUSED)
                 gui_render_outline(renderer, tab, tabs->accent);
         } else if((state & GUI_WIDGET_HOVERED) && i==tabs->hot_tab) {
             gui_render_rounded_fill(renderer,tab,5,tabs->hover);
         }
-        gui_render_text(renderer, x + 14, tab.y + (tab.h - 15) / 2 + 1, w - 20, tabs->labels[i],
-                        active ? tabs->active_foreground : tabs->foreground, 1);
+        uint32_t fg=active?tabs->active_foreground:tabs->foreground;
+        int text_width=w-20-(tabs->close_requested?24:0);
+        if(text_width>0)gui_render_text(renderer,x+14,tab.y+(tab.h-15)/2+1,text_width,tabs->labels[i],fg,1);
+        if(tabs->close_requested && w>=26)
+            gui_render_text(renderer,x+w-19,tab.y+(tab.h-15)/2+1,16,"x",fg,1);
         x += w + 2;
+    }
+    if(tabs->add_requested && x+28<=r.x+r.w) {
+        gui_rect_t plus={x,r.y+3,28,r.h-6};
+        gui_render_rounded_fill(renderer,plus,5,tabs->active_background);
+        gui_render_text(renderer,x+10,r.y+(r.h-15)/2+1,16,"+",tabs->active_foreground,1);
     }
 }
 
@@ -405,9 +437,17 @@ static int tabs_event(gui_widget_t *widget, const gui_event_t *ev) {
         return 0;
     }
     if(ev->type == GUI_BUTTON) {
-        if(ev->code == BTN_LEFT && ev->value) {
-            int i = gui_tabs_at(tabs, ev->x, ev->y);
-            if(i >= 0) gui_tabs_select(tabs, i);
+        if(ev->value && (ev->code==BTN_LEFT || ev->code==BTN_MIDDLE)) {
+            int i=gui_tabs_at(tabs,ev->x,ev->y);
+            gui_rect_t r=gui_widget_window_bounds(widget);
+            if(i>=0) {
+                if(tabs->close_requested && (ev->code==BTN_MIDDLE || tabs_close_at(tabs,r,i,ev->x)))
+                    tabs->close_requested(tabs,i);
+                else if(ev->code==BTN_LEFT)gui_tabs_select(tabs,i);
+            } else if(ev->code==BTN_LEFT && tabs->add_requested) {
+                int x=tabs_end(tabs,r);
+                if(ev->x>=x && ev->x<x+28 && x+28<=r.x+r.w)tabs->add_requested(tabs);
+            }
         }
         return 1;
     }
@@ -445,7 +485,9 @@ int gui_tabs_add(gui_tabs_t *tabs, const char *label, gui_widget_t *page) {
     tabs->pages[tabs->count] = page;
     if(page) gui_widget_set_hidden(page, tabs->count != 0);
     if(tabs->selected < 0) tabs->selected = 0;
-    return tabs->count++;
+    int index=tabs->count++;
+    gui_widget_invalidate(&tabs->widget);
+    return index;
 }
 
 #define SLIDER_KNOB 10

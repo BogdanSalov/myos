@@ -7,8 +7,8 @@
 #include <string.h>
 #include <stdio.h>
 
-#define PAD 12
-#define TRACK 6
+#define PAD BROWSER_PAD
+#define TRACK BROWSER_TRACK
 typedef struct {
     browser_view_t *view;
     unsigned id,kind;

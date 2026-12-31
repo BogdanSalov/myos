@@ -163,6 +163,8 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
                 result.channel = channel;
                 result.band = 1U;
             }
+        } else if(id == 45U || id == 61U) {
+            (void)mt7921e_ht_parse_ie(&result.ht,id,ie,ie_length);
         } else if(id == WLAN_EID_RSN) {
             if(rsn_seen)
                 return -1;
@@ -249,6 +251,7 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
             bss_table[slot].dtim_period = result.dtim_period;
             bss_table[slot].capability = result.capability;
             bss_table[slot].qos = result.qos;
+            bss_table[slot].ht = result.ht;
             bss_table[slot].supported_rates_length =
                 result.supported_rates_length;
             memcpy(bss_table[slot].supported_rates,

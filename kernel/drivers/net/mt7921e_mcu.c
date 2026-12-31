@@ -98,11 +98,11 @@ static uint16_t load_le16(const void *ptr) {
  * Submit a validated Connac2 CHANNEL_SWITCH request. The pure payload builder
  * lives in mt7921e_mcu_sta.c, where test/mt7921e-wpa2-test.c runs it.
  */
-int mt7921e_mcu_set_channel(uint8_t band, uint8_t channel,
-                            uint8_t spatial_streams, uint32_t timeout_ms) {
+int mt7921e_mcu_set_channel_width(uint8_t band,uint8_t channel,uint8_t center,
+                                  uint8_t spatial_streams,uint32_t timeout_ms) {
     uint8_t payload[MT7921E_MCU_CHANNEL_SWITCH_PAYLOAD_SIZE];
-    int length = mt7921e_mcu_build_channel_switch(
-        payload, sizeof(payload), band, channel, spatial_streams);
+    int length = mt7921e_mcu_build_channel_width(
+        payload, sizeof(payload), band, channel, center, spatial_streams);
     if(length < 0)
         return -1;
     uint8_t response[16];
@@ -123,6 +123,10 @@ int mt7921e_mcu_set_channel(uint8_t band, uint8_t channel,
  * only the initial RX-path configuration, not a regulatory channel list.
  */
 /* Connac2 CE SET_CHAN_DOMAIN encodes channels grouped by band. */
+int mt7921e_mcu_set_channel(uint8_t band,uint8_t channel,uint8_t spatial_streams,uint32_t timeout_ms) {
+    return mt7921e_mcu_set_channel_width(band,channel,channel,spatial_streams,timeout_ms);
+}
+
 int mt7921e_mcu_set_channel_domain(const char country[2], int band_5ghz, uint32_t timeout_ms) {
     enum { HEADER_SIZE = 12U, CHANNEL_SIZE = 8U };
     uint8_t payload[HEADER_SIZE + CHANNEL_SIZE * MT7921E_SCAN_MAX_CHANNELS] = {0};
@@ -772,13 +776,30 @@ int mt7921e_mcu_get_capabilities(mt7921e_mcu_capabilities_t *capabilities) {
  */
 int mt7921e_mcu_configure_bss(const mt7921e_mcu_bss_config_t *config,
                               uint32_t timeout_ms) {
-    uint8_t payload[MT7921E_MCU_BSS_BASIC_PAYLOAD_SIZE];
+    uint8_t payload[MT7921E_MCU_BSS_BASIC_PAYLOAD_SIZE+8U];
     int length = mt7921e_mcu_build_bss_basic(payload, sizeof(payload), config);
-    if(length < 0)
+    if(length < 0 || config->qos>1U)
         return -1;
+    /* UNI_BSS_INFO_QBSS tag 15. Clear QoS on disconnect too. */
+    uint8_t *q=payload+length;memset(q,0,8U);
+    q[0]=15U;q[2]=8U;q[4]=config->connection_state==MT7921E_MCU_BSS_STATE_CONNECTED?config->qos:0U;
+    length+=8;
+    int rc=mt7921e_mcu_send_uni(MT7921E_MCU_UNI_BSS_INFO_UPDATE,
+                                MT7921E_MCU_F_SET,payload,(size_t)length,timeout_ms);
+    if(rc<0 || !config->primary_channel || config->connection_state!=MT7921E_MCU_BSS_STATE_CONNECTED)
+        return rc;
+    uint8_t rlm[MT7921E_MCU_RLM_SIZE];
+    length=mt7921e_mcu_build_rlm(rlm,sizeof(rlm),config);
+    if(length<0)return -1;
     return mt7921e_mcu_send_uni(MT7921E_MCU_UNI_BSS_INFO_UPDATE,
-                                MT7921E_MCU_F_SET, payload,
-                                (size_t)length, timeout_ms);
+                                MT7921E_MCU_F_SET,rlm,(size_t)length,timeout_ms);
+}
+
+int mt7921e_mcu_set_edca(uint8_t bss,uint8_t wmm,const mt7921e_edca_ac_t ac[4],uint32_t timeout_ms) {
+    uint8_t payload[MT7921E_MCU_EDCA_SIZE];
+    int length=mt7921e_mcu_build_edca(payload,sizeof(payload),bss,wmm,ac);
+    if(length<0)return -1;
+    return mt7921e_mcu_send_no_response(0x1dU,0U,MT7921E_MCU_F_SET,payload,(size_t)length,timeout_ms);
 }
 
 /* Register the station interface before using BSS index 0 in START_HW_SCAN. */

@@ -8,6 +8,7 @@
 #define WEB_JS_WRAPPERS 2048
 typedef struct { lxb_dom_node_t *node; JSValue value; } web_js_wrapper_t;
 #define WEB_JS_REQUESTS 4
+#define WEB_JS_MODULES 32
 typedef struct {
     pthread_t thread;
     char *url;
@@ -22,7 +23,16 @@ typedef struct web_script {
     uint64_t deadline;
     char *base;
     JSValue pump,dispatch;
-    unsigned requests;
+    unsigned requests,computed_queries,callback_errors;
+    char last_error[160];
+    unsigned log_count;
+    unsigned module_count,module_pending_count;
+    size_t module_bytes;
+    int module_loading;
+    char *module_names[WEB_JS_MODULES];
+    JSValue module_pending[WEB_JS_MODULES];
+    int viewport;
+    web_session_t *session; /* borrowed from owning tab; never used by JS worker */
     web_js_request_t network[WEB_JS_REQUESTS];
     const int *cancel;
     unsigned mutations,queries;
@@ -32,6 +42,10 @@ typedef struct web_script {
 web_script_t *web_script_create(lxb_html_document_t *,const char *base);
 void web_script_destroy(web_script_t *);
 int web_script_eval(web_script_t *,const char *,size_t,const int *);
+int web_script_eval_named(web_script_t *,const char *,size_t,const int *,const char *);
+int web_script_eval_module(web_script_t *,const char *,size_t,const int *,const char *);
+void web_script_report(web_script_t *,const char *,const char *,size_t);
+char *web_script_resource_url(lxb_dom_node_t *,const char *base);
 unsigned web_script_run_document(web_script_t *,const char *,web_session_t *,const int *);
 int web_dom_install(web_script_t *);
 JSValue web_dom_wrap(JSContext *,lxb_dom_node_t *);

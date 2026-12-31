@@ -35,4 +35,12 @@ int mt7921e_net_mpdu_to_ethernet(
     const uint8_t bssid[6], const uint8_t station[6],
     void *ethernet, size_t ethernet_capacity, size_t *ethernet_length);
 
+/* Parse an intact, decrypted A-MSDU. Validate every subframe before delivery.
+ * The iterator returns 1 for one frame, 0 at end, -1 on invalid input. */
+int mt7921e_net_amsdu_begin(const void *mpdu,size_t length,const uint8_t bssid[6],
+                            const uint8_t station[6],size_t *offset);
+int mt7921e_net_amsdu_next(const void *mpdu,size_t length,size_t *offset,
+                           const uint8_t station[6],void *ethernet,size_t capacity,
+                           size_t *ethernet_length);
+
 #endif

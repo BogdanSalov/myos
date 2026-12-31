@@ -176,6 +176,9 @@ struct gui_tabs {
     const char *labels[GUI_TABS_MAX];   /* Borrowed. */
     gui_widget_t *pages[GUI_TABS_MAX];  /* NULL: the tab has no page widget. */
     int count, selected, hot_tab;
+    /* Optional browser-style actions; ordinary tab rows remain unchanged. */
+    void (*close_requested)(gui_tabs_t *, int index);
+    void (*add_requested)(gui_tabs_t *);
     void (*changed)(gui_tabs_t *, int index);
     void *data;
     uint32_t background, foreground, active_background, active_foreground,
@@ -189,6 +192,8 @@ int gui_tabs_add(gui_tabs_t *, const char *label, gui_widget_t *page);
 void gui_tabs_select(gui_tabs_t *, int index);
 /* The tab under window point x, y, or -1. */
 int gui_tabs_at(const gui_tabs_t *, int x, int y);
+void gui_tabs_set_actions(gui_tabs_t *, void (*add)(gui_tabs_t *),
+                          void (*close)(gui_tabs_t *, int));
 
 /* On/off switch. The optional label is borrowed. The setter is silent;
  * mouse and keyboard changes call changed after invalidating the widget.

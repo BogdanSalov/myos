@@ -2,6 +2,7 @@
 #define DRIVERS_NET_MT7921E_H
 
 #include <drivers/net/mt7921e_mcu.h>
+#include <drivers/net/mt7921e_assoc.h>
 #include <drivers/net/mt7921e_tx.h>
 #include <drivers/net/mt7921e_wpa2.h>
 #include <drivers/net/mt7921e_crypto.h>
@@ -110,6 +111,7 @@ typedef struct {
     uint8_t supported_rates_length;
     uint8_t qos;
     uint8_t wpa2_psk_ccmp;
+    mt7921e_ht_info_t ht;
 } mt7921e_scan_result_t;
 
 /*

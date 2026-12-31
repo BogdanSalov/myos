@@ -145,6 +145,7 @@ typedef struct {
     dma_addr_t buffer_dma[MT7921E_RX_MAX_COUNT];
     uint16_t count;
     uint16_t consumer;
+    uint16_t pending_recycle;
     uint32_t buffer_size;
     uint32_t reg_base;
 } mt7921e_rx_ring_t;
@@ -710,18 +711,22 @@ static int consume_tx_free(const uint8_t *raw, size_t received) {
     return 1;
 }
 
+/* A slot is reusable only after both descriptor DMA and MSDU-token completion. */
+static int tx_reclaim_slot(mt7921e_tx_ring_t *ring, uint16_t i) {
+    mt7921e_tx_slot_t *slot = &ring->slots[i];
+    if(!slot->busy || slot->awaiting_tx_free)
+        return 0;
+    if(!(ring->desc[i].ctrl & MT7921E_DESC_DMA_DONE))
+        return 0;
+    dma_rmb();
+    slot->busy = 0;
+    return 1;
+}
+
 static unsigned tx_reclaim(mt7921e_tx_ring_t *ring) {
     unsigned reclaimed = 0;
-    for(uint16_t i = 0; i < ring->count; i++) {
-        mt7921e_tx_slot_t *slot = &ring->slots[i];
-        if(!slot->busy || slot->awaiting_tx_free)
-            continue;
-        dma_rmb();
-        if(ring->desc[i].ctrl & MT7921E_DESC_DMA_DONE) {
-            slot->busy = 0;
-            reclaimed++;
-        }
-    }
+    for(uint16_t i = 0; i < ring->count; i++)
+        reclaimed += tx_reclaim_slot(ring, i);
     return reclaimed;
 }
 
@@ -743,8 +748,9 @@ int mt7921e_dma_data_tx_submit(const void *txd, size_t txd_length,
         return -1;
 
     uint64_t irq_flags = spin_lock_irqsave(&data_tx_lock);
-    (void) tx_reclaim(&data_tx_ring);
     uint16_t idx = data_tx_ring.producer;
+    /* Only this slot can block submission. Avoid a full ring scan per packet. */
+    (void)tx_reclaim_slot(&data_tx_ring, idx);
     mt7921e_tx_slot_t *slot = &data_tx_ring.slots[idx];
     volatile mt7921e_dma_desc_t *desc = &data_tx_ring.desc[idx];
     if(slot->busy || !(desc->ctrl & MT7921E_DESC_DMA_DONE)) {
@@ -793,10 +799,22 @@ static void rx_recycle(mt7921e_rx_ring_t *ring, uint16_t idx) {
     desc->buf1 = 0;
     desc->info = 0;
     desc->ctrl = ring->buffer_size << MT7921E_DESC_LEN0_SHIFT;
-    dma_wmb();
     ring->consumer = (uint16_t) ((idx + 1U) % ring->count);
-    /* RX CPU index reports the last descriptor returned to the device. */
-    ring_write(ring->reg_base + MT7921E_REG_CPU_INDEX, idx);
+    ring->pending_recycle++;
+}
+
+static void rx_publish(mt7921e_rx_ring_t *ring) {
+    if(!ring->pending_recycle) return;
+    uint16_t last = ring->consumer ? ring->consumer - 1U : ring->count - 1U;
+    dma_wmb();
+    /* Publish every recycled descriptor up to last in a single doorbell. */
+    ring_write(ring->reg_base + MT7921E_REG_CPU_INDEX, last);
+    ring->pending_recycle = 0;
+}
+
+static void rx_recycle_immediate(mt7921e_rx_ring_t *ring, uint16_t idx) {
+    rx_recycle(ring, idx);
+    rx_publish(ring);
 }
 
 /*
@@ -819,11 +837,11 @@ static int rx_poll_ring(mt7921e_rx_ring_t *ring, void *buffer,
     size_t received =
         (ctrl & MT7921E_DESC_LEN0_MASK) >> MT7921E_DESC_LEN0_SHIFT;
     if(received == 0 || received > ring->buffer_size) {
-        rx_recycle(ring, idx);
+        rx_recycle_immediate(ring, idx);
         return -1;
     }
     if(consume_tx_free(ring->buffers[idx], received)) {
-        rx_recycle(ring, idx);
+        rx_recycle_immediate(ring, idx);
         return -1;
     }
     if(received > capacity) {
@@ -833,7 +851,7 @@ static int rx_poll_ring(mt7921e_rx_ring_t *ring, void *buffer,
 
     memcpy(buffer, ring->buffers[idx], received);
     *length = received;
-    rx_recycle(ring, idx);
+    rx_recycle_immediate(ring, idx);
     return 1;
 }
 
@@ -887,6 +905,9 @@ int mt7921e_rx_decode(const void *packet, size_t received, const uint8_t **mpdu,
                     ((uint32_t) raw[10] << 16) | ((uint32_t) raw[11] << 24);
     uint32_t rxd3 = (uint32_t) raw[12] | ((uint32_t) raw[13] << 8) |
                     ((uint32_t) raw[14] << 16) | ((uint32_t) raw[15] << 24);
+    /* RXD4 payload format != 0 is a hardware-split A-MSDU. Do not feed
+     * partial aggregates to the ordinary MPDU/CCMP replay path. */
+    if(raw[16]&3U)return -1;
 
     if(security) {
         security->cipher_mode=(uint8_t)((rxd1>>16)&0x1fU);
@@ -965,7 +986,7 @@ int mt7921e_rx_decode(const void *packet, size_t received, const uint8_t **mpdu,
     return 1;
 }
 
-int mt7921e_dma_rx_data_poll_ex(void *frame, size_t capacity,
+int mt7921e_dma_rx_data_poll_batch(void *frame, size_t capacity,
                                size_t *frame_length, int8_t *rssi_dbm,
                                uint8_t *channel,
                                mt7921e_dma_rx_security_t *security) {
@@ -998,6 +1019,21 @@ int mt7921e_dma_rx_data_poll_ex(void *frame, size_t capacity,
         }
     }
     rx_recycle(&data_ring, idx);
+    if(data_ring.pending_recycle >= 16U) rx_publish(&data_ring);
+    return result;
+}
+
+void mt7921e_dma_rx_data_flush(void) {
+    if(rings_prepared && dma_running) rx_publish(&data_ring);
+}
+
+int mt7921e_dma_rx_data_poll_ex(void *frame, size_t capacity,
+                               size_t *frame_length, int8_t *rssi_dbm,
+                               uint8_t *channel,
+                               mt7921e_dma_rx_security_t *security) {
+    int result = mt7921e_dma_rx_data_poll_batch(frame, capacity, frame_length,
+                                               rssi_dbm, channel, security);
+    mt7921e_dma_rx_data_flush();
     return result;
 }
 
