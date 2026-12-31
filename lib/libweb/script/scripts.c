@@ -234,7 +234,7 @@ int web_dynamic_pending(web_script_t *s){
     return 0;
 }
 void web_dynamic_pump(web_script_t *s){
-    if(s->suspended||(s->ui_turn&&web_script_budget_expired(s)))return;
+    if(s->suspended||(s->cancel&&__atomic_load_n(s->cancel,__ATOMIC_ACQUIRE))||(s->ui_turn&&web_script_budget_expired(s)))return;
     unsigned active=0;
     for(unsigned i=0;i<s->dynamic_count;i++)if(s->dynamic[i].stage==D_FETCHING)active++;
     for(unsigned i=0;i<s->dynamic_count&&active<4;i++){
@@ -246,7 +246,7 @@ void web_dynamic_pump(web_script_t *s){
     /* A bounded number of completions per turn prevents long UI stalls. */
     unsigned handled=0;
     for(unsigned i=0;i<s->dynamic_count&&handled<(s->ui_turn?1u:2u);i++){
-        if(s->suspended||(s->ui_turn&&web_script_budget_expired(s)))break;
+        if(s->suspended||(s->cancel&&__atomic_load_n(s->cancel,__ATOMIC_ACQUIRE))||(s->ui_turn&&web_script_budget_expired(s)))break;
         web_dynamic_script_t *d=&s->dynamic[i];int external=d->external,ok=0;
         if(d->stage==D_FETCHING){
             if(!__atomic_load_n(&d->done,__ATOMIC_ACQUIRE))continue;
