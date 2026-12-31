@@ -667,7 +667,7 @@ static void free_rings(r8168_dev_t *d) {
 
 static int alloc_rings(r8168_dev_t *d) {
     d->rx_descs = (volatile r8168_desc_t *) dma_page(d,&d->rx_descs_phys);
-    d->tx_descs = (volatile r8168_desc_t *) dma_page(&d->tx_descs_phys);
+    d->tx_descs = (volatile r8168_desc_t *) dma_page(d,&d->tx_descs_phys);
     if(d->rx_descs == NULL || d->tx_descs == NULL)
         return -1;
     for(int i = 0; i < RX_DESC_COUNT; i++) {

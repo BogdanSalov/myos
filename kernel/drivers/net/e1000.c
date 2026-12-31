@@ -362,7 +362,7 @@ static int init_rx_ring(e1000_dev_t *d) {
 }
 
 static int init_tx_ring(e1000_dev_t *d) {
-    d->tx_descs = (volatile e1000_tx_desc_t *) dma_page(&d->tx_descs_phys);
+    d->tx_descs = (volatile e1000_tx_desc_t *) dma_page(d,&d->tx_descs_phys);
     if(d->tx_descs == NULL)
         return -1;
     wr32(d, E1000_TDBAL, (uint32_t) d->tx_descs_phys);
