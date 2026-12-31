@@ -64,7 +64,7 @@ static int interrupt(JSRuntime *rt,void *opaque) {
 static void reset_budget(web_script_t *s,uint64_t now,unsigned ms) {
     s->timed_out=0;s->interrupt_fuel=WEB_JS_INTERRUPT_FUEL;
     s->deadline=now==UINT64_MAX?now:now+ms;
-    s->geometry_queries=0;
+    s->geometry_queries=0;s->geometry_turn_reflows=0;
 }
 static void finish_budget(web_script_t *s) {
     if(s->timed_out){
@@ -82,13 +82,20 @@ void web_script_report(web_script_t *s,const char *level,const char *message,siz
 }
 static void clear_exception(JSContext *ctx) {
     JSValue e=JS_GetException(ctx);
+    web_script_t *s=JS_GetContextOpaque(ctx);
+    /* Converting a thrown object can execute arbitrary JS getters/toString.
+     * Never run those after timeout, and never flood the synchronous log. */
+    if(s&&(s->timed_out||s->suspended)){
+        JS_FreeValue(ctx,e);return;
+    }
+    int log_stack=s&&s->log_count<32;
     size_t len=0;const char *message=JS_ToCStringLen(ctx,&len,e);
     if(message){web_script_report(JS_GetContextOpaque(ctx),"error",message,len);JS_FreeCString(ctx,message);}
     else {JSValue nested=JS_GetException(ctx);JS_FreeValue(ctx,nested);
         web_script_report(JS_GetContextOpaque(ctx),"error","JavaScript exception",20);}
     /* Preserve the source URL and line number in stderr without replacing the
      * short diagnostic with a generic secondary exception. */
-    if(JS_IsObject(e)){
+    if(log_stack&&JS_IsObject(e)&&!web_script_budget_expired(s)){
         JSValue stack=JS_GetPropertyStr(ctx,e,"stack");
         if(!JS_IsException(stack)){
             const char *trace=JS_ToCString(ctx,stack);
