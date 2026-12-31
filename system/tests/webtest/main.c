@@ -493,7 +493,7 @@ static int modern_layout(void) {
     return 0;
 }
 static int complex_selectors(void){
-    char html[]="<style>p:not(.skip){color:red} :is(.green,.other){color:green} "
+    char html[]="<style>p:not(.skip,.green){color:red} :is(.green,.other){color:green} "
         "li:nth-child(2) span{color:blue} @media (min-width: 39.5em){.responsive{color:orange}}"
         "div:where(.hidden){display:none}</style>"
         "<p>Red</p><p class=skip>Plain</p><p class=green>Green</p>"
