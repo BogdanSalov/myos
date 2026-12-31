@@ -625,16 +625,24 @@ static JSValue form_value_set(JSContext *ctx,JSValueConst self,int argc,JSValueC
     if(!c)return JS_FALSE;
     if(c->kind!=WEB_FORM_TEXT&&c->kind!=WEB_FORM_PASSWORD&&c->kind!=WEB_FORM_SELECT)return JS_FALSE;
     size_t len=0;const char *s=JS_ToCStringLen(ctx,&len,val);if(!s)return JS_EXCEPTION;
-    int rc=-1;
-    if(!memchr(s,0,len)&&len<=WEB_FORM_VALUE_MAX&&!mutation(ctx,len)){
-        if(c->kind==WEB_FORM_SELECT){
-            int selected=-1;for(unsigned i=0;i<c->option_count;i++)if(!strcmp(c->option_values[i],s)){selected=(int)i;break;}
-            rc=web_form_update_selection(c,selected);
-        }else rc=web_form_update_node(state(ctx)->document,c,s,0);
+    if(len>WEB_FORM_VALUE_MAX||memchr(s,0,len)){
+        JS_FreeCString(ctx,s);
+        return JS_ThrowRangeError(ctx,"form value exceeds native storage limit or contains NUL");
     }
+    /* Reassigning an identical value must not consume the mutation budget.
+     * Keep the original exception from mutation() instead of masking it. */
+    if(c->kind!=WEB_FORM_SELECT&&c->value&&!strcmp(c->value,s)){JS_FreeCString(ctx,s);return JS_TRUE;}
+    if(mutation(ctx,len)){JS_FreeCString(ctx,s);return JS_EXCEPTION;}
+    int changed;
+    if(c->kind==WEB_FORM_SELECT){
+        int selected=-1;for(unsigned i=0;i<c->option_count;i++)if(!strcmp(c->option_values[i],s)){selected=(int)i;break;}
+        changed=selected!=c->selected;
+        if(changed&&web_form_update_selection(c,selected))changed=-1;
+    }else changed=web_form_update_script_value(c,s,len);
     JS_FreeCString(ctx,s);
-    if(!rc)invalidate(ctx,c->node);
-    return rc?JS_ThrowRangeError(ctx,"form value budget"):JS_TRUE;
+    if(changed<0)return JS_ThrowInternalError(ctx,"cannot update form value");
+    if(changed)invalidate(ctx,c->node);
+    return JS_TRUE;
 }
 static JSValue form_checked(JSContext *ctx,JSValueConst self){
     web_control_t *c=form_state(ctx,self);return c&&(c->kind==WEB_FORM_CHECKBOX||c->kind==WEB_FORM_RADIO)?JS_NewBool(ctx,c->checked):JS_UNDEFINED;

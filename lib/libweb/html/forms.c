@@ -97,24 +97,55 @@ static int options_walk(web_control_t *c,lxb_dom_node_t *n,unsigned depth,unsign
 }
 static void secure_free(char *s){if(s){explicit_bzero(s,strlen(s));free(s);}}
 static int text_kind(unsigned k){return k==WEB_FORM_TEXT||k==WEB_FORM_PASSWORD;}
+/* Programmatic values are not user keystrokes: maxlength restricts editing,
+ * not assigning .value. Keep the DOM value separate from the GUI capacity. */
+static int ascii_whitespace(unsigned char ch){
+    return ch==' '||ch=='\t'||ch=='\n'||ch=='\r'||ch=='\f';
+}
+static char *normalize_value(lxb_dom_node_t *node,const char *value,size_t len){
+    char *out=malloc(len+1);if(!out)return NULL;
+    size_t at=0,tl=0;const char *type=attr(node,"type",&tl);
+    int textarea=node->local_name==LXB_TAG_TEXTAREA;
+    int trim=!textarea&&(eq(type,tl,"email")||eq(type,tl,"url"));
+    for(size_t i=0;i<len;i++){
+        char ch=value[i];
+        if(ch=='\r'){
+            if(textarea){out[at++]='\n';if(i+1<len&&value[i+1]=='\n')i++;}
+        }else if(ch!='\n'||textarea)out[at++]=ch;
+    }
+    if(trim){
+        size_t begin=0;while(begin<at&&ascii_whitespace((unsigned char)out[begin]))begin++;
+        while(at>begin&&ascii_whitespace((unsigned char)out[at-1]))at--;
+        memmove(out,out+begin,at-begin);at-=begin;
+    }
+    out[at]=0;return out;
+}
+/* Return 1 for a change, 0 for an identical value, -1 on allocation failure.
+ * The caller validates storage and execution budgets before entering. */
+int web_form_update_script_value(web_control_t *c,const char *value,size_t len){
+    if(!c||!text_kind(c->kind)||kind(c->node)!=c->kind)return -1;
+    char *s=normalize_value(c->node,value,len);if(!s)return -1;
+    if(c->value&&!strcmp(c->value,s)){secure_free(s);return 0;}
+    secure_free(c->value);c->value=s;return 1;
+}
 static lxb_dom_node_t *owner(lxb_dom_node_t *);
 unsigned web_form_register(web_document_t *d,lxb_dom_node_t *n) {
     if(!d || !n)return 0;
     unsigned k=kind(n);
     if(k==WEB_FORM_NONE)return 0;
     web_control_t *c=find(d,n);
-    if(c){
-        /* JS may toggle input.type between password and text. The native
-         * widget must follow the new type so a password is never painted as text. */
-        if(text_kind(k)&&text_kind(c->kind))c->kind=k;
-        c->disabled=disabled(n) || k!=c->kind || (k==WEB_FORM_SELECT&&!c->option_count);
+    if(c&&(k==c->kind||(text_kind(k)&&text_kind(c->kind)))){
+        c->kind=k;c->capacity=capacity(n);
+        c->disabled=disabled(n)||(k==WEB_FORM_SELECT&&!c->option_count);
         c->readonly=has(n,"readonly");
         return (unsigned)(c-d->controls)+1;
     }
-    if(d->control_count>=WEB_FORM_MAX)return 0;
+    /* Reuse the stable slot when input.type changes value mode. Do not
+     * leave the former control kind active after a type feature probe. */
+    if(!c&&d->control_count>=WEB_FORM_MAX)return 0;
     size_t cap=capacity(n);
-    char *value=k==WEB_FORM_TEXT && n->local_name==LXB_TAG_TEXTAREA?node_text(n,cap-1):
-        k==WEB_FORM_UNSUPPORTED?strdup(""):attribute(n,"value",cap-1);
+    char *value=k==WEB_FORM_TEXT && n->local_name==LXB_TAG_TEXTAREA?node_text(n,WEB_FORM_VALUE_MAX):
+        k==WEB_FORM_UNSUPPORTED?strdup(""):attribute(n,"value",WEB_FORM_VALUE_MAX);
     char *label=k==WEB_FORM_UNSUPPORTED?strdup("Unsupported control"):
         n->local_name==LXB_TAG_BUTTON?node_text(n,255):
         (k==WEB_FORM_SUBMIT||k==WEB_FORM_BUTTON||k==WEB_FORM_RESET)?attribute(n,"value",255):strdup("");
@@ -125,9 +156,13 @@ unsigned web_form_register(web_document_t *d,lxb_dom_node_t *n) {
     }
     if(label && !*label&&(k==WEB_FORM_SUBMIT||k==WEB_FORM_RESET||k==WEB_FORM_BUTTON)){free(label);label=strdup(k==WEB_FORM_SUBMIT?"Submit":k==WEB_FORM_RESET?"Reset":"Button");}
     if(!value || !label || !placeholder){free(value);free(label);free(placeholder);return 0;}
-    /* Search textareas are deliberately a single-line entry in this version. */
-    for(char *s=value;*s;s++)if(*s=='\n'||*s=='\r'||*s=='\t')*s=' ';
-    c=&d->controls[d->control_count++];
+    if(text_kind(k)){
+        char *normalized=normalize_value(n,value,strlen(value));
+        secure_free(value);value=normalized;
+        if(!value){free(label);free(placeholder);return 0;}
+    }
+    if(c){secure_free(c->value);free(c->label);free(c->placeholder);free_options(c);}
+    else c=&d->controls[d->control_count++];
     *c=(web_control_t){.node=n,.kind=k,.disabled=disabled(n),.readonly=has(n,"readonly"),
         .checked=has(n,"checked"),.capacity=cap,.value=value,.label=label,.placeholder=placeholder};
     c->selected=-1;
@@ -136,7 +171,7 @@ unsigned web_form_register(web_document_t *d,lxb_dom_node_t *n) {
         if(options_walk(c,n->first_child,0,&visited)){free_options(c);c->disabled=1;}
         else if(c->option_count){if(c->selected<0)c->selected=0;free(c->value);c->value=strdup(c->option_values[c->selected]);if(!c->value){c->value=strdup("");c->disabled=1;}}
     }
-    return d->control_count;
+    return (unsigned)(c-d->controls)+1;
 }
 void web_forms_free(web_document_t *d) {
     for(unsigned i=0;i<d->control_count;i++){
@@ -172,7 +207,8 @@ int web_form_update_node(web_document_t *d,web_control_t *c,const char *value,in
         }
         c->checked=1;return 0;
     }
-    if(!text_kind(c->kind) || !value || strlen(value)>=c->capacity ||
+    if(!text_kind(c->kind) || !value || strlen(value)>WEB_FORM_VALUE_MAX ||
+       (strlen(value)>=c->capacity&&(!c->value||strlen(value)>=strlen(c->value))) ||
        strpbrk(value,"\r\n"))return -1;
     if(c->value&&!strcmp(value,c->value))return 0;
     char *s=strdup(value);if(!s)return -1;
@@ -227,8 +263,8 @@ int web_form_activate(web_page_t *p,unsigned id){
         for(unsigned i=0;i<d->control_count;i++){
             web_control_t *a=&d->controls[i];if(owner(a->node)!=form)continue;
             if(text_kind(a->kind)){
-                char *val=a->node->local_name==LXB_TAG_TEXTAREA?node_text(a->node,a->capacity-1):attribute(a->node,"value",a->capacity-1);
-                if(val){secure_free(a->value);a->value=val;}
+                char *val=a->node->local_name==LXB_TAG_TEXTAREA?node_text(a->node,WEB_FORM_VALUE_MAX):attribute(a->node,"value",WEB_FORM_VALUE_MAX);
+                if(val){web_form_update_script_value(a,val,strlen(val));secure_free(val);}
             }else if(a->kind==WEB_FORM_CHECKBOX||a->kind==WEB_FORM_RADIO)a->checked=has(a->node,"checked");
             else if(a->kind==WEB_FORM_SELECT){
                 free_options(a);unsigned visited=0;
