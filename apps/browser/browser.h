@@ -57,7 +57,8 @@ typedef struct {
     pthread_t thread;
     browser_tab_t *tab;
     char *location, *effective;
-    int local, index, cancel, finished, active, success, scripting, viewport,discard;
+    int local, index, cancel, finished, active, success, scripting, discard;
+    web_window_metrics_t window;
     int images,next_local,next_index,next_scripting;
     char *next_location;
     web_form_request_t *form,*next_form;
@@ -69,8 +70,8 @@ typedef struct {
     long status;
 } browser_job_t;
 
-int job_start(browser_job_t *, browser_tab_t *, const char *, int local, int index,int scripting,int viewport);
-int job_start_request(browser_job_t *,browser_tab_t *,const char *,int,int,int,int,web_form_request_t *);
+int job_start(browser_job_t *, browser_tab_t *, const char *, int local, int index,int scripting,web_window_metrics_t window);
+int job_start_request(browser_job_t *,browser_tab_t *,const char *,int,int,int,web_window_metrics_t,web_form_request_t *);
 int job_start_images(browser_job_t *,browser_tab_t *,long status);
 int job_finished(const browser_job_t *);
 void job_cancel(browser_job_t *);
