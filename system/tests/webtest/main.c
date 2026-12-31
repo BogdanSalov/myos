@@ -331,6 +331,30 @@ static int web_interfaces(void){
     CHECK(!p.script_errors&&text_block(&p,"Interfaces OK")!=SIZE_MAX);
     web_page_free(&p);return 0;
 }
+static int modern_web_apis(void){
+    char html[]="<p id='out'>Old</p><script>"
+        "const out=document.getElementById('out'),enc=new TextEncoder(),dec=new TextDecoder();"
+        "const input='\\u041f\\u0440\\u0438\\u0432\\u0456\\u0442 \\ud83d\\ude00';if(dec.decode(enc.encode(input))!==input)throw Error('utf8');"
+        "if(dec.decode(enc.encode('\\ud800'))!=='\\ufffd'||enc.encodeInto('\\ud83d\\ude00',new Uint8Array(3)).read!==0)throw Error('surrogates');"
+        "if(dec.decode(new Uint8Array([240,159]),{stream:true})!==''||dec.decode(new Uint8Array([152,128]))!=='\\ud83d\\ude00')throw Error('stream');"
+        "if(dec.decode(new Uint8Array([239,187,191,65]))!=='A'||dec.decode(new Uint8Array([226,65]))!=='\\ufffdA')throw Error('decoder');"
+        "let invalid=false;try{new TextDecoder('utf-8',{fatal:true}).decode(new Uint8Array([255]));}catch(e){invalid=e instanceof TypeError;}if(!invalid)throw Error('fatal');"
+        "if(atob(btoa('\\x00\\xffA'))!=='\\x00\\xffA')throw Error('base64');"
+        "const list=out.classList;list.add('a','b');list.replace('a','c');if(list!==out.classList||list.length!==2||list[0]!=='c'||[...list].join(' ')!=='c b')throw Error('token list');"
+        "const ev=new MouseEvent('click',{clientX:12,ctrlKey:true});if(!(ev instanceof Event)||ev.x!==12||!ev.getModifierState('Control'))throw Error('event interface');"
+        "performance.mark('start',{startTime:1});performance.measure('delta',{start:'start',end:4});if(performance.getEntriesByName('delta')[0].duration!==3)throw Error('performance');"
+        "const h=new Headers([['X-Test',' a '],['x-test','b']]);if(h.get('X-TEST')!=='a, b')throw Error('headers');"
+        "const request=new Request('/data');if(request.url!=='https://example.com/data'||request.credentials!=='omit')throw Error('request');"
+        "(async()=>{try{const blob=new File([new Uint8Array([0,255]),'A'],'sample.bin');const b=new Uint8Array(await blob.arrayBuffer());if(blob.size!==3||b[1]!==255||blob.name!=='sample.bin'||await blob.slice(2).text()!=='A')throw Error('blob');"
+        "const r=Response.json({ok:true});if(!(await r.clone().json()).ok||r.bodyUsed||!(await r.json()).ok||!r.bodyUsed)throw Error('response');"
+        "let blocked=false;try{await fetch('/data',{credentials:'include'});}catch(e){blocked=true;}if(!blocked)throw Error('fetch policy');"
+        "out.textContent='Modern APIs OK';}catch(e){out.textContent='Modern APIs FAIL '+e;}})();"
+        "</script>";
+    web_response_t r={.body=html,.url="https://example.com/",.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(!p.script_errors&&text_block(&p,"Modern APIs OK")!=SIZE_MAX);
+    web_page_free(&p);return 0;
+}
 static int event_loop(void) {
     char html[]="<p id='target'>Initial</p><script>"
        "const p=document.getElementById('target');"
@@ -733,6 +757,37 @@ static int forms(void) {
     CHECK(!web_form_info(&p,field,&saved) && !strcmp(saved.value,"a+b"));
     web_layout_free(&l);web_page_free(&p);return 0;
 }
+static int scoped_css(void){
+    char html[]="<style>:root{--fg:red}.group{--fg:blue}.group span, p{color:var(--fg)}</style><div class=group><span>Blue</span></div><p>Red</p>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};
+    CHECK(!web_parse(&r,&p));size_t a=text_block(&p,"Blue"),b=text_block(&p,"Red");
+    CHECK(a!=SIZE_MAX&&b!=SIZE_MAX&&p.blocks[a].color==0x0000ff&&p.blocks[b].color==0xff0000);web_page_free(&p);return 0;
+}
+static int root_layout(void){
+    char html[]="<style>html{height:100%}body{height:100%;display:flex;flex-direction:column}</style><div style='height:50%'>Half</div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p)&&web_page_viewport_size(&p,NULL,400,300)>0&&!web_layout(&p,400,measure,NULL,&l));
+    CHECK(l.box_count>=3&&l.boxes[0].h>=300&&l.boxes[1].h>=300&&l.boxes[2].h>=150);web_layout_free(&l);web_page_free(&p);return 0;
+}
+static int css_shorthand_text(void){
+    char html[]="<style>.a{font:italic 700 20px/24px monospace;letter-spacing:2px;word-spacing:3px;background:red no-repeat center;border-width:2px 4px;line-clamp:2}</style><div class=a>Styled</div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};
+    CHECK(!web_parse(&r,&p));size_t i=text_block(&p,"Styled");CHECK(i!=SIZE_MAX&&p.blocks[i].font_px==20&&p.blocks[i].font_italic&&p.blocks[i].font_weight==700&&p.blocks[i].letter_spacing==2&&p.blocks[i].word_spacing==3);
+    web_page_free(&p);return 0;
+}
+static int svg_references(void){
+    char html[]="<svg width='12' height='12' style='color:red;fill:currentColor'><defs><g id='tile'><rect width='4' height='4'/></g></defs><use href='#tile' x='2' y='2'/></svg>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};CHECK(!web_parse(&r,&p));
+    int found=0;for(size_t i=0;i<p.count;i++)if(p.blocks[i].pixels.rgba){const gd_rgba_t *v=&p.blocks[i].pixels;CHECK(v->width==12&&v->height==12);const unsigned char *pixel=v->rgba+(3*v->width+3)*4;CHECK(pixel[0]>240&&pixel[1]<10&&pixel[2]<10&&pixel[3]>240);found=1;}
+    CHECK(found);web_page_free(&p);return 0;
+}
+static int alpha_and_affine(void){
+    char html[]="<div style='width:80px;height:40px;opacity:.5;background-color:rgba(255,0,0,.25);transform:rotate(90deg) translateX(5px)'>Turn</div>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};web_layout_t l={0};
+    CHECK(!web_parse(&r,&p)&&!web_layout(&p,200,measure,NULL,&l));
+    CHECK(l.box_count&&l.boxes[0].opacity_set&&l.boxes[0].opacity==128&&l.boxes[0].affine_set&&l.boxes[0].background_alpha>=63&&l.boxes[0].background_alpha<=64);
+    CHECK(l.paint_count&&l.paint[l.paint_count-1].is_box==2);web_layout_free(&l);web_page_free(&p);return 0;
+}
 int main(void) {
     CHECK(web_init()==0);
     char *url=web_url("https://example.com/a/b","../next");
@@ -786,6 +841,7 @@ int main(void) {
     CHECK(!dynamic_script());
     CHECK(!event_loop());
     CHECK(!web_interfaces());
+    CHECK(!modern_web_apis());
     CHECK(!dom_legacy());
     CHECK(!extended_html_css());
     CHECK(!boxes());
@@ -811,6 +867,11 @@ int main(void) {
     CHECK(!local_face_and_scale());
     CHECK(!font_policy());
     CHECK(!nested_scroll());
+    CHECK(!scoped_css());
+    CHECK(!root_layout());
+    CHECK(!css_shorthand_text());
+    CHECK(!svg_references());
+    CHECK(!alpha_and_affine());
     CHECK(!image_and_text_properties());
     web_shutdown();
     puts("webtest: OK");

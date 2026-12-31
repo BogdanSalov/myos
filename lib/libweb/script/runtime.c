@@ -146,10 +146,12 @@ static void poll_modules(web_script_t *s) {
 }
 web_script_t *web_script_create(lxb_html_document_t *dom,const char *base,const web_csp_t *csp) {
     web_script_t *s=calloc(1,sizeof(*s));
-    if(!s) return NULL;
+    if(!s) { fprintf(stderr,"[browser JS init] script allocation failed\n"); return NULL; }
+    const char *stage="base URL allocation";
     s->pump=JS_UNDEFINED; s->dispatch=JS_UNDEFINED; s->dom_types=JS_UNDEFINED; s->viewport=1024;
     s->base=base?strdup(base):NULL;
     if(base && !s->base) goto fail;
+    stage="QuickJS runtime";
     s->dom=dom;s->csp=csp; s->deadline=UINT64_MAX; s->rt=JS_NewRuntime();
     if(!s->rt) goto fail;
     JS_SetMemoryLimit(s->rt,32u*1024u*1024u);
@@ -157,13 +159,19 @@ web_script_t *web_script_create(lxb_html_document_t *dom,const char *base,const 
     JS_SetCanBlock(s->rt,0);
     JS_SetInterruptHandler(s->rt,interrupt,s);
     JS_SetModuleLoaderFunc2(s->rt,module_normalize,module_loader,import_attributes,s);
+    stage="QuickJS context";
     s->ctx=JS_NewContext(s->rt);
     if(!s->ctx) goto fail;
     JS_SetContextOpaque(s->ctx,s);
     JS_SetDynamicCodeAllowed(s->ctx,web_csp_allow(csp,CSP_EVAL,base,NULL,NULL,0,NULL,0));
-    if(web_dom_install(s) || web_api_install(s)) goto fail;
+    stage="DOM bindings";
+    if(web_dom_install(s)) goto fail;
+    stage="Web API bootstrap";
+    if(web_api_install(s)) goto fail;
     return s;
 fail:
+    fprintf(stderr,"[browser JS init] %s failed\n",stage);
+    if(s->ctx) clear_exception(s->ctx);
     web_script_destroy(s); return NULL;
 }
 void web_script_destroy(web_script_t *s) {

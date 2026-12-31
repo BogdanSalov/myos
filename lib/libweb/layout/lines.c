@@ -21,35 +21,41 @@ static int push(web_layout_t *l,web_line_t fragment) {
     l->lines[l->count++]=fragment;
     return 0;
 }
+typedef struct {size_t lf,le,bf,be;int h;} flow_atom_t;
 typedef struct {
     web_layout_t *out;
+    flow_atom_t *atoms;size_t atom_count,atom_capacity;
     int width,x,y,height,zoom,ox,oy,align,nowrap;
     size_t first;
 } flow_t;
 static void end_line(flow_t *f,int gap) {
     /* Bottom align differently sized runs and images on one line. */
-    int used=0;
-    for(size_t i=f->first;i<f->out->count;i++) {
-        web_line_t *line=&f->out->lines[i];
-        int right=line->x-f->ox+line->w;
-        if(right>used)used=right;
-    }
-    int spare=f->width-used;
+    int spare=f->width-f->x;
     int shift=spare>0?(f->align==WEB_ALIGN_CENTER?spare/2:f->align==WEB_ALIGN_RIGHT?spare:0):0;
-    for(size_t i=f->first;i<f->out->count;i++) {
+    size_t atom=0;
+    for(size_t i=f->first;i<f->out->count;i++){
+        while(atom<f->atom_count&&i>=f->atoms[atom].le)atom++;
+        if(atom<f->atom_count&&i>=f->atoms[atom].lf)continue;
         f->out->lines[i].x+=shift;
-        f->out->lines[i].y=f->oy+f->y+f->height-f->out->lines[i].h;
+        int extra=f->height-f->out->lines[i].h;
+        f->out->lines[i].y=f->oy+f->y+(f->out->lines[i].vertical_align==1?0:f->out->lines[i].vertical_align==2?extra/2:extra);
     }
+    for(size_t i=0;i<f->atom_count;i++){
+        flow_atom_t *a=&f->atoms[i];int dy=f->height-a->h;
+        for(size_t j=a->lf;j<a->le;j++)if(f->out->lines[j].position!=WEB_POSITION_FIXED){f->out->lines[j].x+=shift;f->out->lines[j].y+=dy;f->out->lines[j].pin_origin+=dy;}
+        for(size_t j=a->bf;j<a->be;j++)if(f->out->boxes[j].position!=WEB_POSITION_FIXED){f->out->boxes[j].x+=shift;f->out->boxes[j].y+=dy;f->out->boxes[j].pin_origin+=dy;}
+    }
+    f->atom_count=0;
     f->y+=f->height;
     if(f->y && gap==2) f->y+=8*f->zoom;
     f->x=0; f->height=0; f->first=f->out->count;
 }
-static int fragment(flow_t *f,size_t b,size_t at,size_t n,int w,int h,int align) {
+static int fragment(flow_t *f,size_t b,size_t at,size_t n,int w,int h,int align,int vertical_align) {
     if(!f->nowrap&&w>f->width) w=f->width;
     if(w<1) w=1;
     if(!f->nowrap&&f->x && w>f->width-f->x) end_line(f,0);
     if(f->first==f->out->count)f->align=align;
-    int rc=push(f->out,(web_line_t){.block=b,.start=at,.length=n,.x=f->ox+f->x,.y=f->oy+f->y,.w=w,.h=h});
+    int rc=push(f->out,(web_line_t){.block=b,.start=at,.length=n,.x=f->ox+f->x,.y=f->oy+f->y,.w=w,.h=h,.vertical_align=vertical_align});
     if(!rc) {
         f->x+=w;
         if(h>f->height) f->height=h;
@@ -112,6 +118,26 @@ static void scale_geometry(web_layout_t *out,size_t first,size_t ri,int ox,int o
     }
 }
 static int layout_table(const web_page_t *,size_t,size_t,int,int,web_measure_t,void *,web_layout_t *,int,int,unsigned,int *);
+static int intrinsic(const web_page_t *p,size_t start,size_t stop,int mode,int zoom,web_measure_t measure,void *ctx,web_layout_t *out){
+    int widest=1,line=0;
+    for(size_t i=start;i<stop;i++){
+        const web_block_t *b=&p->blocks[i];if(b->break_before){widest=maximum(widest,line);line=0;}
+        if(b->box_kind||!b->text)continue;
+        int width=0;
+        if(b->pixels.rgba)width=b->box.width&&!b->box.width_percent?b->box.width*zoom:(int)b->pixels.width*zoom;
+        else if(b->control)width=b->box.width&&!b->box.width_percent?b->box.width*zoom:120*zoom;
+        else{
+            size_t n=strlen(b->text);for(size_t k=0;k<n;){
+                size_t e=k;while(e<n&&e-k<240&&(!mode||b->text[e]!=' '))e=next(b->text,e,n);
+                if(e==k){e++;k=e;continue;}
+                int w=styled_measure(out,measure,ctx,b,b->text+k,e-k,b->scale,zoom);
+                if(mode==1)widest=maximum(widest,w);else width+=w;k=e;
+            }
+        }
+        if(mode==1)widest=maximum(widest,width);else line=minimum(32768,line+width);
+    }
+    return maximum(widest,line);
+}
 static int layout_box(const web_page_t *p,size_t start,size_t stop,int available,int zoom,
                       web_measure_t measure,void *ctx,web_layout_t *out,int x,int y,unsigned depth,int *height,int flex_item) {
     if(depth>64){out->truncated=1;return 1;}
@@ -143,6 +169,7 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
         outer=maximum(deco+1,minimum(outer,cap));
     }
     if(b->min_width){int floor=b->min_width_percent?available*b->min_width/100:b->min_width*zoom;if(!b->border_box)floor+=deco;outer=maximum(outer,minimum(available-ml-mr,floor));}
+    if(b->intrinsic_width&&!flex_item){int wanted=intrinsic(p,start+1,stop,b->intrinsic_width==1?1:0,zoom,measure,ctx,out)+deco;outer=maximum(deco+1,minimum(outer,wanted));}
     int spare=maximum(0,available-ml-mr-outer);
     if(b->auto_margin & (1u<<3)) ml+=(b->auto_margin & (1u<<1))?spare/2:spare;
     int content=maximum(1,outer-deco),cx=x+ml+pl+edges[3],cy=y+mt+pt+edges[0];
@@ -152,10 +179,19 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
                                       .radius=b->radius*zoom,.hidden=node->hidden,.block=start},&ri);
     if(rc)return rc;
     for(unsigned i=0;i<4;i++){out->boxes[ri].corners[i]=((b->corner_mask&(1u<<i))?b->corners[i]:b->radius)*zoom;out->boxes[ri].border_sides[i]=edges[i];out->boxes[ri].border_colors[i]=colors[i];}
+    out->boxes[ri].background_alpha=node->background_alpha;out->boxes[ri].background_alpha_set=node->background_alpha_set;
+    out->boxes[ri].opacity_set=b->opacity_set;out->boxes[ri].opacity=b->opacity;
+    out->boxes[ri].affine_set=b->affine_set;memcpy(out->boxes[ri].affine,b->affine,sizeof(b->affine));out->boxes[ri].affine[4]*=zoom;out->boxes[ri].affine[5]*=zoom;
+    out->boxes[ri].origin_x=b->origin_set?b->origin_x:50;out->boxes[ri].origin_y=b->origin_set?b->origin_y:50;
     out->boxes[ri].gradient=b->gradient;out->boxes[ri].gradient_start=b->gradient_start;out->boxes[ri].gradient_end=b->gradient_end;
     out->boxes[ri].shadow=b->shadow;out->boxes[ri].shadow_x=b->shadow_x*zoom;out->boxes[ri].shadow_y=b->shadow_y*zoom;
     out->boxes[ri].shadow_blur=b->shadow_blur*zoom;out->boxes[ri].shadow_color=b->shadow_color;
     int rowgap=b->row_gap_set?b->row_gap:b->gap,colgap=b->column_gap_set?b->column_gap:b->gap;
+    int previous_height=out->containing_height;
+    int bh=b->height_percent?(previous_height>0?previous_height*b->height/100:0):b->height*zoom;
+    int mh=b->min_height_percent?(previous_height>0?previous_height*b->min_height/100:0):b->min_height*zoom;
+    int maxh=b->max_height_percent?(previous_height>0?previous_height*b->max_height/100:0):b->max_height*zoom;
+    out->containing_height=bh?maximum(0,bh-(b->border_box?pt+pb+vertical_border:0)):0;
     int used=0;
     if(b->mode==WEB_BOX_TABLE) {
         rc=layout_table(p,start+1,stop,content,zoom,measure,ctx,out,cx,cy,depth+1,&used);
@@ -226,7 +262,7 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
                 if(rc){free(items);return rc;}
                 row_height=maximum(row_height,it->h);left+=it->w+gap;
             }
-            int cross=b->wrap?row_height:maximum(row_height,b->height*zoom-pt-pb-vertical_border);
+            int cross=b->wrap?row_height:maximum(row_height,bh-pt-pb-vertical_border);
             for(size_t i=line;i<end;i++){
                 item_t *it=&items[i];
                 int align=p->blocks[it->start].box.self_align?p->blocks[it->start].box.self_align-1:b->cross;
@@ -306,7 +342,7 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
         }
         int row_sum=0,row_weight=0;
         for(int j=0;j<nrows;j++){row_sum+=rows[j];if(j<b->grid_rows&&b->grid_heights[j]<0)row_weight-=b->grid_heights[j];}
-        int spare_h=maximum(0,b->height*zoom-pt-pb-vertical_border-row_sum-rg*maximum(0,nrows-1));
+        int spare_h=maximum(0,bh-pt-pb-vertical_border-row_sum-rg*maximum(0,nrows-1));
         for(int j=0;j<nrows;j++){
             if(row_weight&&j<b->grid_rows&&b->grid_heights[j]<0)rows[j]+=(int)((int64_t)spare_h*(-b->grid_heights[j])/row_weight);
             ys[j+1]=ys[j]+rows[j]+rg;
@@ -350,21 +386,27 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
         if(rc)return rc;
     }
     int vertical=pt+pb+vertical_border;
-    int specified=maximum(b->height,b->min_height)*zoom;
-    if((b->height||b->min_height) && b->border_box)specified=maximum(0,specified-vertical);
+    out->containing_height=previous_height;
+    int specified=maximum(bh,mh);
+    if(specified && b->border_box)specified=maximum(0,specified-vertical);
     if(b->aspect_w&&!b->height){int ratio=(int)((int64_t)content*b->aspect_h/b->aspect_w);specified=maximum(specified,minimum(ratio,32768));}
     int total=maximum(used,specified)+vertical;
-    if(b->height&&b->overflow_y)total=specified+vertical;
-    if(b->has_max_height){int cap=b->max_height*zoom+(b->border_box?0:vertical);total=maximum(vertical,minimum(total,maximum(cap,b->min_height*zoom+(b->border_box?0:vertical))));}
+    int clamp=node->line_clamp>0?node->line_clamp*(node->line_height?node->line_height:node->font_px?node->font_px+(node->font_px+2)/3:16*node->scale)*zoom:0;
+    if(clamp&&used>clamp){total=minimum(total,clamp+vertical);int bottom=cy+clamp;size_t last=SIZE_MAX;
+        for(size_t i=first;i<out->count;i++)if(out->lines[i].y+out->lines[i].h<=bottom&&out->lines[i].length)last=i;
+        if(last!=SIZE_MAX)out->lines[last].ellipsis=1;
+    }
+    if(bh&&b->overflow_y)total=specified+vertical;
+    if(b->has_max_height&&(!b->max_height_percent||previous_height>0)){int cap=maxh+(b->border_box?0:vertical);total=maximum(vertical,minimum(total,maximum(cap,mh+(b->border_box?0:vertical))));}
     out->boxes[ri].h=total;
-    out->boxes[ri].overflow_x=b->overflow_x;out->boxes[ri].overflow_y=b->overflow_y;
+    out->boxes[ri].overflow_x=b->overflow_x;out->boxes[ri].overflow_y=clamp?1:b->overflow_y;
     if(b->overflow_y>=2)out->boxes[ri].scroll_max_y=maximum(0,used+vertical-total);
     if(b->overflow_x>=2){
         int right=x+ml+outer;
         for(size_t i=first;i<out->count;i++)if(!out->lines[i].clip_parent&&out->lines[i].position!=WEB_POSITION_FIXED)out->boxes[ri].scroll_max_x=maximum(out->boxes[ri].scroll_max_x,out->lines[i].x+out->lines[i].w-right);
         for(size_t i=ri+1;i<out->box_count;i++)if(!out->boxes[i].clip_parent&&out->boxes[i].position!=WEB_POSITION_FIXED)out->boxes[ri].scroll_max_x=maximum(out->boxes[ri].scroll_max_x,out->boxes[i].x+out->boxes[i].w-right);
     }
-    if(b->overflow_x||b->overflow_y){
+    if(b->overflow_x||b->overflow_y||clamp){
         for(size_t i=first;i<out->count;i++)if(!out->lines[i].clip_parent&&out->lines[i].position!=WEB_POSITION_FIXED)out->lines[i].clip_parent=ri+1;
         for(size_t i=ri+1;i<out->box_count;i++)if(!out->boxes[i].clip_parent&&out->boxes[i].position!=WEB_POSITION_FIXED)out->boxes[i].clip_parent=ri+1;
     }
@@ -399,7 +441,7 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
             out->boxes[i].position=b->position;out->boxes[i].pin_top=top;out->boxes[i].pin_origin=origin;
         }
     }
-    if((b->z_set&&(b->position||flex_item))||b->position==WEB_POSITION_FIXED||b->position==WEB_POSITION_STICKY||b->translate_x||b->translate_y||b->animation_defined||b->transition_ms||b->transform_scale){
+    if((b->z_set&&(b->position||flex_item))||b->position==WEB_POSITION_FIXED||b->position==WEB_POSITION_STICKY||b->translate_x||b->translate_y||b->animation_defined||b->transition_ms||b->transform_scale||b->affine_set||b->opacity_set){
         out->boxes[ri].stack_context=1;out->boxes[ri].z_index=b->z_set?b->z_index:0;
         for(size_t i=first;i<out->count;i++)if(!out->lines[i].stack_parent)out->lines[i].stack_parent=ri+1;
         for(size_t i=ri+1;i<out->box_count;i++)if(!out->boxes[i].stack_parent)out->boxes[i].stack_parent=ri+1;
@@ -500,9 +542,20 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
         if(block->box_kind==3) continue;
         if(block->break_before) end_line(&f,block->break_before);
         if(block->box_kind==1 && block->box_end>b && block->box_end<stop) {
-            end_line(&f,0);
             int height=0;
             const web_box_style_t *s=&block->box;
+            if(s->inline_box&&!s->position){
+                int span=s->width?(s->width_percent?width*s->width/100:s->width*zoom):intrinsic(p,b+1,block->box_end,0,zoom,measure,ctx,out);
+                span=minimum(width,maximum(1,span+(s->border_box?0:(s->padding[1]+s->padding[3]+2*s->border)*zoom)));
+                if(f.x&&f.x+span>width)end_line(&f,0);
+                if(f.atom_count==f.atom_capacity){size_t cap=f.atom_capacity?f.atom_capacity*2:4;flow_atom_t *v=realloc(f.atoms,cap*sizeof(*v));if(!v){rc=-1;goto done;}f.atoms=v;f.atom_capacity=cap;}
+                size_t lf=out->count,bf=out->box_count;
+                rc=layout_box(p,b,block->box_end,span,zoom,measure,ctx,out,ox+f.x,oy+f.y,depth+1,&height,1);
+                if(rc)goto done;
+                if(!f.x)f.align=block->align;
+                f.atoms[f.atom_count++]=(flow_atom_t){lf,out->count,bf,out->box_count,height};f.x+=span;f.height=maximum(f.height,height);b=block->box_end;continue;
+            }
+            end_line(&f,0);
             int fixed=s->position==WEB_POSITION_FIXED;
             int abs=s->position==WEB_POSITION_ABSOLUTE || fixed;
             int span=fixed?out->viewport_width:width;
@@ -532,7 +585,7 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
             if(block->box.min_width)w=maximum(w,block->box.min_width_percent?width*block->box.min_width/100:block->box.min_width*zoom);
             if(block->box.has_max_width)w=minimum(w,block->box.max_width_percent?width*block->box.max_width/100:block->box.max_width*zoom);
             h=maximum(h,block->box.min_height*zoom);
-            rc=fragment(&f,b,0,0,w,h,block->align);
+            rc=fragment(&f,b,0,0,w,h,block->align,block->vertical_align);
             if(rc) goto done;
             continue;
         }
@@ -556,7 +609,7 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
             }
             if(w>(unsigned)width) { h=h*(unsigned)width/w; w=(unsigned)width; }
             if(h>480u*(unsigned)zoom) { w=w*480u*(unsigned)zoom/h; h=480u*(unsigned)zoom; }
-            rc=fragment(&f,b,0,0,(int)(w?w:1),(int)(h?h:1),block->align);
+            rc=fragment(&f,b,0,0,(int)(w?w:1),(int)(h?h:1),block->align,block->vertical_align);
             if(rc) break;
             continue;
         }
@@ -575,7 +628,7 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
             }
             if(s[at]==' '&&preserve){
                 int w=styled_measure(out,measure,ctx,block," ",1,scale,zoom);
-                rc=fragment(&f,b,at,1,w,height,block->align);if(rc)goto done;
+                rc=fragment(&f,b,at,1,w,height,block->align,block->vertical_align);if(rc)goto done;
                 at++;continue;
             }
             if(s[at]==' ') {
@@ -626,13 +679,13 @@ static int layout_range(const web_page_t *p,size_t start,size_t stop,int width,i
                 end=bounds[lo?lo-1:0];
                 w=styled_measure(out,measure,ctx,block,s+at,end-at,scale,zoom);
             }
-            rc=fragment(&f,b,at,end-at,w,height,block->align);
+            rc=fragment(&f,b,at,end-at,w,height,block->align,block->vertical_align);
             if(rc) goto done;
             at=end;
         }
     }
 done:
-    end_line(&f,0); *height=f.y;
+    end_line(&f,0);free(f.atoms); *height=f.y;
     return rc;
 }
 /* Flatten nested stacking contexts atomically. Within each context negative
@@ -652,27 +705,31 @@ static void paint_group(web_layout_t *l,const paint_record_t *records,const size
     for(size_t i=start[group];i<end[group];i++){
         const paint_record_t *p=&records[i];
         l->paint[l->paint_count++]=(web_paint_item_t){p->index,p->is_box};
-        if(p->is_box&&l->boxes[p->index].stack_context)paint_group(l,records,start,end,p->index+1,depth+1);
+        if(p->is_box&&l->boxes[p->index].stack_context){
+            paint_group(l,records,start,end,p->index+1,depth+1);
+            if(l->boxes[p->index].opacity_set||l->boxes[p->index].affine_set)l->paint[l->paint_count++]=(web_paint_item_t){p->index,2};
+        }
     }
 }
 static int build_paint(web_layout_t *l){
     size_t count=l->count+l->box_count;
     if(!count)return 0;
     paint_record_t *r=calloc(count,sizeof(*r));size_t *start=calloc(l->box_count+1,sizeof(*start)),*end=calloc(l->box_count+1,sizeof(*end));
-    l->paint=calloc(count,sizeof(*l->paint));
+    l->paint=calloc(count+l->box_count,sizeof(*l->paint));
     if(!r||!start||!end||!l->paint){free(r);free(start);free(end);return -1;}
     for(size_t i=0;i<l->box_count;i++){const web_box_rect_t *b=&l->boxes[i];r[i]=(paint_record_t){b->stack_parent,b->block,i,1,b->stack_context?b->z_index:0};}
     for(size_t i=0;i<l->count;i++){const web_line_t *b=&l->lines[i];r[l->box_count+i]=(paint_record_t){b->stack_parent,b->block,i,0,0};}
     qsort(r,count,sizeof(*r),paint_compare);
     for(size_t i=0;i<count;){size_t j=i+1;while(j<count&&r[j].group==r[i].group)j++;start[r[i].group]=i;end[r[i].group]=j;i=j;}
     paint_group(l,r,start,end,0,0);
-    free(r);free(start);free(end);return l->paint_count==count?0:-1;
+    size_t extra=0;for(size_t i=0;i<l->box_count;i++)if(l->boxes[i].opacity_set||l->boxes[i].affine_set)extra++;
+    free(r);free(start);free(end);return l->paint_count==count+extra?0:-1;
 }
 int web_layout_styled(const web_page_t *p,int width,int zoom,web_measure_t measure,web_style_measure_t styled,void *ctx,web_layout_t *out) {
     if(!out)return -1;
     memset(out,0,sizeof(*out));
     if(!p || !measure || width<=0 || width>32768 || zoom<1 || zoom>2)return -1;
-    out->viewport_width=width;out->style_measure=styled;
+    out->viewport_width=width;out->containing_height=(p->viewport_height?p->viewport_height:768)*zoom;out->style_measure=styled;
     int rc=layout_range(p,0,p->count,width,zoom,measure,ctx,out,0,0,0,&out->height);
     if(rc<0){web_layout_free(out);return -1;}
     if(rc>0) out->truncated=1;
@@ -789,7 +846,7 @@ void web_layout_transitions(web_layout_t *next,const web_layout_t *previous){
 int web_layout_scroll_at(web_layout_t *l,int x,int y,int page_scroll,int delta,int horizontal){
     if(!l||!delta)return 0;
     for(size_t n=l->paint_count;n>0;){
-        const web_paint_item_t *item=&l->paint[--n];if(!item->is_box)continue;
+        const web_paint_item_t *item=&l->paint[--n];if(item->is_box!=1)continue;
         size_t index=item->index;web_box_rect_t *b=&l->boxes[index];
         int max=horizontal?b->scroll_max_x:b->scroll_max_y;
         if(!max||b->hidden)continue;
@@ -808,4 +865,18 @@ int web_layout_scroll_at(web_layout_t *l,int x,int y,int page_scroll,int delta,i
         return 1;
     }
     return 0;
+}
+
+void web_layout_local_point(const web_layout_t *l,size_t parent,int scroll,int *x,int *y){
+    size_t chain[128];unsigned count=0;
+    while(parent&&parent<=l->box_count&&count<128){chain[count++]=parent-1;parent=l->boxes[parent-1].stack_parent;}
+    double px=*x,py=*y;
+    while(count){
+        const web_box_rect_t *b=&l->boxes[chain[--count]];if(!b->affine_set)continue;
+        const double *a=b->affine;double det=a[0]*a[3]-a[1]*a[2];if(det<0.0001&&det> -0.0001)continue;
+        double ox=b->x+b->w*b->origin_x/100.0,oy=web_viewport_y(b->y,b->position,b->pin_top,b->pin_origin,scroll)+b->h*b->origin_y/100.0;
+        double xx=px-ox-a[4],yy=py-oy-a[5];px=ox+(a[3]*xx-a[2]*yy)/det;py=oy+(-a[1]*xx+a[0]*yy)/det;
+        if(px>1000000||px< -1000000||py>1000000||py< -1000000){*x=*y=-1000000;return;}
+    }
+    *x=(int)px;*y=(int)py;
 }

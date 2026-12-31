@@ -16,7 +16,7 @@ typedef enum {
     GUI_DRAW_TEXT_ELLIPSIZED,
     GUI_DRAW_IMAGE,
     GUI_DRAW_PIXELS,
-    GUI_DRAW_TEXT_SHAPED, GUI_DRAW_TEXT_FACE
+    GUI_DRAW_TEXT_SHAPED, GUI_DRAW_TEXT_FACE, GUI_DRAW_LAYER_BEGIN, GUI_DRAW_LAYER_END
 } gui_draw_kind_t;
 
 typedef struct {
@@ -24,7 +24,8 @@ typedef struct {
     gui_rect_t clip;
     gui_rect_t bounds; /* For text, x/y is the top left and w is the width limit. */
     uint32_t color;
-    int scale;
+    unsigned alpha;double matrix[6];
+    int scale,letter_spacing,word_spacing;
     struct gui_font *font;
     size_t text_offset; /* Byte offset into the frame's NUL-terminated string data. */
     /* GUI_DRAW_IMAGE: source rectangle of the RGBA pixels scaled into bounds. */
@@ -55,6 +56,7 @@ struct gui_renderer {
     void *target;
     gui_rect_t clip, damage;
     int drawing, failed;
+    unsigned alpha;
     gui_draw_command_t *commands;
     size_t count, capacity;
     char *strings;
@@ -69,6 +71,10 @@ void gui_renderer_destroy(gui_renderer_t *);
 int gui_renderer_begin(gui_renderer_t *, gui_rect_t damage);
 int gui_renderer_end(gui_renderer_t *);
 gui_rect_t gui_render_intersect(gui_rect_t, gui_rect_t);
+/* Alpha applies to subsequent primitives. Layers isolate group opacity and affine transforms. */
+void gui_render_alpha(gui_renderer_t *,unsigned alpha);
+void gui_render_layer_begin(gui_renderer_t *,unsigned alpha,const double matrix[6]);
+void gui_render_layer_end(gui_renderer_t *);
 void gui_render_fill(gui_renderer_t *, gui_rect_t, uint32_t color);
 void gui_render_outline(gui_renderer_t *, gui_rect_t, uint32_t color);
 /* Rounded controls are recorded as ordinary clipped fill commands, so every
@@ -82,6 +88,7 @@ void gui_render_text_clipped(gui_renderer_t *, int x, int y, int width,
 void gui_render_text(gui_renderer_t *, int x, int y, int width,
                      const char *, uint32_t color, int scale);
 /* Opt-in shaping for document text; does not change existing widget metrics. */
+void gui_render_text_face_spaced(gui_renderer_t *,int,int,int,int,const char *,uint32_t,struct gui_font *,unsigned,int,int);
 void gui_render_text_face(gui_renderer_t *,int x,int y,int width,int height,const char *,uint32_t color,struct gui_font *,unsigned px);
 void gui_render_text_shaped(gui_renderer_t *,int x,int y,int width,
                             const char *,uint32_t color,int scale);

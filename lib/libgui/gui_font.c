@@ -398,7 +398,7 @@ int gui_font_draw_clipped(gui_font_t *font, gui_canvas_t *canvas,
 /* The same glyph cache and clipping as the old path. Shaping is explicitly
  * requested, so text-field cursor positions and terminal cells do not change. */
 static int shaped(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
-                  const char *utf8, uint32_t color) {
+                  const char *utf8, uint32_t color,int letter,int word) {
     if(!font || !utf8 || strlen(utf8)>65536 ||
        (canvas && (!canvas->pixels || canvas->clip_depth<1)))
         return GUI_FONT_E_ARGUMENT;
@@ -434,6 +434,7 @@ static int shaped(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
                         (int64_t)baseline-(vertical+pos[i].y_offset)/64-bitmap->top,color);
         }
         pen+=pos[i].x_advance; vertical+=pos[i].y_advance;
+        if(i+1==count||info[i].cluster!=info[i+1].cluster){if(i+1<count)pen+=(int64_t)letter*64;if(utf8[info[i].cluster]==' ')pen+=(int64_t)word*64;}
         if(pen/64>INT_MAX || pen/64<INT_MIN) { result=GUI_FONT_E_OVERFLOW; goto done; }
     }
     result=(int)(pen/64);
@@ -444,7 +445,7 @@ done:
 
 int gui_font_width_shaped(gui_font_t *font,const char *utf8) {
 #ifdef MYOS_HAVE_HARFBUZZ
-    return shaped(font,NULL,0,0,utf8,0);
+    return shaped(font,NULL,0,0,utf8,0,0,0);
 #else
     return gui_font_width(font,utf8);
 #endif
@@ -453,8 +454,23 @@ int gui_font_draw_shaped(gui_font_t *font,gui_canvas_t *canvas,int x,int baselin
                          const char *utf8,uint32_t color) {
 #ifdef MYOS_HAVE_HARFBUZZ
     if(!canvas) return GUI_FONT_E_ARGUMENT;
-    return shaped(font,canvas,x,baseline,utf8,color);
+    return shaped(font,canvas,x,baseline,utf8,color,0,0);
 #else
     return gui_font_draw(font,canvas,x,baseline,utf8,color);
+#endif
+}
+
+int gui_font_width_spaced(gui_font_t *font,const char *utf8,int letter,int word){
+#ifdef MYOS_HAVE_HARFBUZZ
+    return shaped(font,NULL,0,0,utf8,0,letter,word);
+#else
+    (void)letter;(void)word;return gui_font_width(font,utf8);
+#endif
+}
+int gui_font_draw_spaced(gui_font_t *font,gui_canvas_t *canvas,int x,int baseline,const char *utf8,uint32_t color,int letter,int word){
+#ifdef MYOS_HAVE_HARFBUZZ
+    return shaped(font,canvas,x,baseline,utf8,color,letter,word);
+#else
+    (void)letter;(void)word;return gui_font_draw(font,canvas,x,baseline,utf8,color);
 #endif
 }

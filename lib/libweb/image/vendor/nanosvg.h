@@ -287,8 +287,8 @@ static void nsvg__parseElement(char* s,
 
 	// Get tag name
 	name = s;
-	while (*s && !nsvg__isspace(*s)) s++;
-	if (*s) { *s++ = '\0'; }
+	while (*s && !nsvg__isspace(*s) && *s!='/') s++;
+	if (*s=='/') { *s++='\0';end=1; } else if (*s) { *s++ = '\0'; }
 
 	// Get attribs
 	while (!end && *s && nattr < NSVG_XML_MAX_ATTRIBS-3) {
@@ -420,12 +420,15 @@ typedef struct NSVGgradientData
 	struct NSVGgradientData* next;
 } NSVGgradientData;
 
+/* MyOS: support inherited SVG currentColor for fill/stroke. */
 typedef struct NSVGattrib
 {
 	char id[64];
 	float xform[6];
 	unsigned int fillColor;
 	unsigned int strokeColor;
+	unsigned int currentColor;
+	char fillCurrent,strokeCurrent;
 	float opacity;
 	float fillOpacity;
 	float strokeOpacity;
@@ -1028,7 +1031,7 @@ static void nsvg__addShape(NSVGparser* p)
 		shape->fill.type = NSVG_PAINT_NONE;
 	} else if (attr->hasFill == 1) {
 		shape->fill.type = NSVG_PAINT_COLOR;
-		shape->fill.color = attr->fillColor;
+		shape->fill.color = attr->fillCurrent?attr->currentColor:attr->fillColor;
 		shape->fill.color |= (unsigned int)(attr->fillOpacity*255) << 24;
 	} else if (attr->hasFill == 2) {
 		shape->fill.type = NSVG_PAINT_UNDEF;
@@ -1039,7 +1042,7 @@ static void nsvg__addShape(NSVGparser* p)
 		shape->stroke.type = NSVG_PAINT_NONE;
 	} else if (attr->hasStroke == 1) {
 		shape->stroke.type = NSVG_PAINT_COLOR;
-		shape->stroke.color = attr->strokeColor;
+		shape->stroke.color = attr->strokeCurrent?attr->currentColor:attr->strokeColor;
 		shape->stroke.color |= (unsigned int)(attr->strokeOpacity*255) << 24;
 	} else if (attr->hasStroke == 2) {
 		shape->stroke.type = NSVG_PAINT_UNDEF;
@@ -1870,7 +1873,11 @@ static int nsvg__parseAttr(NSVGparser* p, const char* name, const char* value)
 			attr->visible = 0;
 		// Don't reset ->visible on display:inline, one display:none hides the whole subtree
 
+	} else if (strcmp(name, "color") == 0) {
+		if(strcmp(value,"currentColor")&&strcmp(value,"inherit"))attr->currentColor=nsvg__parseColor(value);
 	} else if (strcmp(name, "fill") == 0) {
+		if(!strcmp(value,"inherit"))return 1;
+		attr->fillCurrent=!strcmp(value,"currentColor");
 		if (strcmp(value, "none") == 0) {
 			attr->hasFill = 0;
 		} else if (strncmp(value, "url(", 4) == 0) {
@@ -1885,6 +1892,8 @@ static int nsvg__parseAttr(NSVGparser* p, const char* name, const char* value)
 	} else if (strcmp(name, "fill-opacity") == 0) {
 		attr->fillOpacity = nsvg__parseOpacity(value);
 	} else if (strcmp(name, "stroke") == 0) {
+		if(!strcmp(value,"inherit"))return 1;
+		attr->strokeCurrent=!strcmp(value,"currentColor");
 		if (strcmp(value, "none") == 0) {
 			attr->hasStroke = 0;
 		} else if (strncmp(value, "url(", 4) == 0) {
@@ -1916,7 +1925,7 @@ static int nsvg__parseAttr(NSVGparser* p, const char* name, const char* value)
 		nsvg__parseTransform(xform, value);
 		nsvg__xformPremultiply(attr->xform, xform);
 	} else if (strcmp(name, "stop-color") == 0) {
-		attr->stopColor = nsvg__parseColor(value);
+		attr->stopColor = !strcmp(value,"currentColor")?attr->currentColor:nsvg__parseColor(value);
 	} else if (strcmp(name, "stop-opacity") == 0) {
 		attr->stopOpacity = nsvg__parseOpacity(value);
 	} else if (strcmp(name, "offset") == 0) {
@@ -2780,9 +2789,9 @@ static void nsvg__parseGradient(NSVGparser* p, const char** attr, signed char ty
 					grad->spread = NSVG_SPREAD_REFLECT;
 				else if (strcmp(attr[i+1], "repeat") == 0)
 					grad->spread = NSVG_SPREAD_REPEAT;
-			} else if (strcmp(attr[i], "xlink:href") == 0) {
+			} else if (strcmp(attr[i], "xlink:href") == 0 || strcmp(attr[i], "href") == 0) {
 				const char *href = attr[i+1];
-				strncpy(grad->ref, href+1, 62);
+				if(*href=='#')strncpy(grad->ref, href+1, 62);
 				grad->ref[62] = '\0';
 			}
 		}

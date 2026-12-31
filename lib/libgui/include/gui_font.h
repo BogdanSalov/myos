@@ -63,6 +63,8 @@ int gui_font_draw(gui_font_t *font, gui_canvas_t *canvas, int x, int baseline,
 /* Shape one UTF-8 run with HarfBuzz, if built. Not a paragraph bidi engine.
  * The legacy APIs retain their old glyph/cursor behavior. */
 int gui_font_width_shaped(gui_font_t *, const char *utf8);
+int gui_font_width_spaced(gui_font_t *,const char *,int letter,int word);
+int gui_font_draw_spaced(gui_font_t *,gui_canvas_t *,int,int,const char *,uint32_t,int letter,int word);
 int gui_font_draw_shaped(gui_font_t *, gui_canvas_t *, int x, int baseline,
                          const char *utf8, uint32_t color);
 

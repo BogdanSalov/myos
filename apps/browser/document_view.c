@@ -167,8 +167,14 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
     r->clip=viewport_clip;
     for(size_t i=0;i<t->layout.paint_count;i++){
     const web_paint_item_t *item=&t->layout.paint[i];
+    if(item->is_box==2){gui_render_alpha(r,255);gui_render_layer_end(r);continue;}
     if(item->is_box){
         const web_box_rect_t *v=&t->layout.boxes[item->index];
+        if(v->opacity_set||v->affine_set){
+            r->clip=viewport_clip;double m[6]={1,0,0,1,0,0};
+            if(v->affine_set){memcpy(m,v->affine,sizeof(m));double ox=content.x+v->x+v->w*v->origin_x/100.0,oy=content.y+web_viewport_y(v->y,v->position,v->pin_top,v->pin_origin,t->offset)+v->h*v->origin_y/100.0;m[4]+=ox-m[0]*ox-m[2]*oy;m[5]+=oy-m[1]*ox-m[3]*oy;}
+            gui_render_layer_begin(r,v->opacity_set?(unsigned)v->opacity:255,m);
+        }
         if(v->hidden)continue;
         r->clip=fragment_clip(&t->layout,v->clip_parent,t->offset,content,viewport_clip);
         if(r->clip.w<=0||r->clip.h<=0)continue;
@@ -189,7 +195,7 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
         int inner_rad[4];for(unsigned j=0;j<4;j++){int a=edges[j==0||j==1?0:2],b=edges[j==0||j==3?3:1];inner_rad[j]=v->corners[j]-(a>b?a:b);if(inner_rad[j]<0)inner_rad[j]=0;}
         gui_rect_t inner={box.x+edges[3],box.y+edges[0],box.w-edges[1]-edges[3],box.h-edges[0]-edges[2]};
         if(v->gradient)gradient(r,inner,v->radius>border?v->radius-border:0,v);
-        else corner_fill(r,inner,inner_rad,v->background);
+        else {gui_render_alpha(r,v->background_alpha_set?v->background_alpha:255);corner_fill(r,inner,inner_rad,v->background);gui_render_alpha(r,255);}
         paint_background_image(r,inner,&t->page.blocks[v->block],t->zoom);
         /* Side-specific bands clipped by the outer corner outline. */
         gui_rect_t clip=r->clip;
@@ -207,7 +213,7 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
         const web_block_t *block=&t->page.blocks[f->block];
         if(block->hidden||block->control) continue; /* Native child widget paints this fragment. */
         gui_rect_t box={content.x+f->x,y,f->w,f->h};
-        if(block->background!=WEB_TRANSPARENT) gui_render_fill(r,box,block->background);
+        if(block->background!=WEB_TRANSPARENT){gui_render_alpha(r,block->background_alpha_set?block->background_alpha:255);gui_render_fill(r,box,block->background);gui_render_alpha(r,255);}
         if(block->pixels.rgba) {
             image_fit(r,box,block,t->zoom);
             continue;
@@ -221,14 +227,16 @@ static void paint(gui_widget_t *widget,gui_renderer_t *r,gui_rect_t b,unsigned s
             while(n&&gui_text_width_shaped(text,scale)+dots>box.w){do{n--;}while(n&&((unsigned char)text[n]&0xc0)==0x80);text[n]=0;}
             if(n+3<sizeof(text))memcpy(text+n,"…",4);
         }
-        if(block->font_px||block->font_family[0]||block->font_weight||block->font_italic||f->visual_scale){
+        gui_render_alpha(r,block->color_alpha_set?block->color_alpha:255);
+        if(block->font_px||block->font_family[0]||block->font_weight||block->font_italic||f->visual_scale||block->letter_spacing||block->word_spacing){
             unsigned px=(unsigned)(block->font_px?block->font_px:12*block->scale)*t->zoom;
             if(f->visual_scale)px=(unsigned)((uint64_t)px*f->visual_scale/1000);
             if(!px)px=1;if(px>256)px=256;
             gui_font_t *font=browser_font_face(t,block);
-            if(font)gui_render_text_face(r,box.x,box.y,box.w,box.h,text,block->color,font,px);
+            if(font)gui_render_text_face_spaced(r,box.x,box.y,box.w,box.h,text,block->color,font,px,block->letter_spacing*t->zoom,block->word_spacing*t->zoom);
             else gui_render_text_shaped(r,box.x,box.y,box.w,text,block->color,scale);
         }else gui_render_text_shaped(r,box.x,box.y,box.w,text,block->color,scale);
+        gui_render_alpha(r,255);
         int thick=block->decoration_thickness?block->decoration_thickness*t->zoom:1;
         if(thick>box.h)thick=box.h;
         uint32_t dc=block->decoration_color_set?block->decoration_color:block->color;
@@ -294,8 +302,9 @@ static int event(gui_widget_t *widget,const gui_event_t *e) {
                 if(item->is_box)continue;
                 const web_line_t *f=&v->tab->layout.lines[item->index];
                 int fy=web_viewport_y(f->y,f->position,f->pin_top,f->pin_origin,v->tab->offset);
-                int clip[4]={x,y,1,1};web_layout_clip(&v->tab->layout,f->clip_parent,v->tab->offset,clip);
-                if(clip[2]&&clip[3]&&x>=f->x && x<f->x+f->w && y>=fy && y<fy+f->h) {
+                int lx=x,ly=y;web_layout_local_point(&v->tab->layout,f->stack_parent,v->tab->offset,&lx,&ly);
+                int clip[4]={lx,ly,1,1};web_layout_clip(&v->tab->layout,f->clip_parent,v->tab->offset,clip);
+                if(clip[2]&&clip[3]&&lx>=f->x && lx<f->x+f->w && ly>=fy && ly<fy+f->h) {
                     if(v->tab->page.blocks[f->block].hidden||v->tab->page.blocks[f->block].pointer_none)continue;
                     const char *url=v->tab->page.blocks[f->block].href;
                     if(!web_page_click(&v->tab->page,f->block) && url && v->navigate) v->navigate(url);

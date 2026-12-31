@@ -79,16 +79,19 @@ static int measure(const char *s,int scale,void *ctx) {
     e->hash=hash;e->scale=scale;e->width=w;memcpy(e->text,s,n+1);return w;
 }
 static int measure_styled(const char *text,const web_block_t *block,int zoom,void *ctx){
-    if(!block->font_px&&!block->font_family[0]&&!block->font_weight&&!block->font_italic)return measure(text,block->scale,ctx);
+    if(!block->font_px&&!block->font_family[0]&&!block->font_weight&&!block->font_italic&&!block->letter_spacing&&!block->word_spacing)return measure(text,block->scale,ctx);
     unsigned px=(unsigned)(block->font_px?block->font_px:12*block->scale)*zoom;
-    measure_context_t *m=ctx;return gui_text_face_width(browser_font_face(m->tab,block),text,px);
+    measure_context_t *m=ctx;gui_font_t *font=browser_font_face(m->tab,block);
+    if(font&&gui_font_set_size(font,px)==GUI_FONT_OK)return gui_font_width_spaced(font,text,block->letter_spacing*zoom,block->word_spacing*zoom);
+    return measure(text,block->scale,ctx);
 }
 static void reflow(void) {
     browser_tab_t *t = tab();
     int width = win->canvas.width-BROWSER_CONTENT_INSET;
     if(width < 1) width = 1;
     if(!navigating(t)) {
-        if(web_page_viewport(&t->page,t->session,width/t->zoom)>0) {
+        int height=win->canvas.height-CONTENT-STATUS;if(height<1)height=1;
+        if(web_page_viewport_size(&t->page,t->session,width/t->zoom,height/t->zoom)>0) {
             if(view.tab==t)browser_forms_clear(&view);
             t->layout_valid=0;
         }
@@ -510,7 +513,7 @@ int main(int argc,char **argv) {
             gui_status_bar_set_text(&status_bar,status_text);
         }
         if(last_width!=win->canvas.width)reflow();
-        else if(last_height!=win->canvas.height){last_height=win->canvas.height;browser_view_scroll(&view,0);browser_forms_position(&view);gui_widget_invalidate(&view.widget);}
+        else if(last_height!=win->canvas.height)reflow();
         if(web_layout_animate(&tab()->layout,(uint64_t)(mx_clock_get_monotonic()/1000000))){browser_forms_sync(&view);gui_widget_invalidate(&view.widget);}
         if(gui_app_step(&app,NULL,0,(running() || web_page_has_script(&tab()->page)||tab()->layout.animated)?20:-1)<0)result=-1;
         if(pending_command){int id=pending_command;pending_command=0;if(!command_state(id,NULL))command(id,NULL);}
