@@ -855,8 +855,13 @@ static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,we
                 d->script->document=d;
                 d->script->viewport=viewport>0?viewport:1024;
                 d->script->session=session;
+                /* Keep navigation cancellation valid for initial lifecycle events
+                 * and nested dynamic scripts, then detach the worker's pointer. */
+                d->script->cancel=cancel;
                 out->script_errors=web_script_run_document(d->script,d->base,session,cancel);
-                web_script_dispatch(d->script,lxb_dom_interface_node(doc),"load");
+                if(!(cancel&&__atomic_load_n(cancel,__ATOMIC_ACQUIRE)))
+                    web_script_dispatch(d->script,lxb_dom_interface_node(doc),"load");
+                d->script->cancel=NULL;
                 out->script_errors+=d->script->callback_errors;
                 d->rendered_mutations=d->script->render_revision;
             }
