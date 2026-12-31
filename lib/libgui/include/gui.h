@@ -248,6 +248,9 @@ typedef char gui_message_size_check[sizeof(gui_msg_t)==136 ? 1 : -1];
 #define GUI_SURFACE_ANIMATE 61 /* code=properties (0 cancels), x,y,target opacity=value,
                                 * w=duration ms,h=easing,ch=client cookie */
 #define GUI_ANIMATION_READY 62
+#define GUI_FEATURE_WINDOW_METRICS 512
+#define GUI_SUBSCRIBE_METRICS 64 /* owned top-level window; value=1 subscribe, 0 unsubscribe */
+#define GUI_WINDOW_METRICS 65 /* frame x,y,w,h; code/value=work w/h; ch/mods=screen w/h */
 #define GUI_ANIMATION_DONE 63 /* ch=cookie, value=1 completed, 0 canceled; not presentation */
 #define GUI_ANIMATE_POSITION 1
 #define GUI_ANIMATE_OPACITY 2
@@ -307,10 +310,15 @@ typedef struct {
  * the screen, and only damaged parts are copied there. While frame_pending is
  * set the last frame isn't shown yet; drawing then may be seen half done.
  */
+typedef struct {
+    int x,y,width,height,avail_width,avail_height,screen_width,screen_height;
+} gui_window_metrics_t;
 typedef struct gui_window {
     uint32_t id;
     gui_canvas_t canvas;
     int frame_pending;
+    gui_window_metrics_t metrics;
+    int metrics_valid;
     int x, y;                   /* where it was created or put by gui_move */
     void *user;
     gui_buffer_t buf[GUI_BUFFERS];
@@ -400,6 +408,9 @@ int gui_manage(uint32_t id, int action);
 /* Trusted: makes keyboard layout `group` active (GUI_LAYOUT tells the watchers) */
 int gui_set_keyboard_layout(int group);
 void gui_screen_size(int *w, int *h);
+/* One initial subscription round trip; subsequent updates arrive as events. */
+int gui_subscribe_window_metrics(gui_window_t *win);
+int gui_get_window_metrics(const gui_window_t *win,gui_window_metrics_t *out);
 /* A picture of this part of the screen, all of it inside; waits for it. The
  * caller frees it with gui_buffer_free */
 int gui_capture(int x, int y, int w, int h, gui_buffer_t *out);
