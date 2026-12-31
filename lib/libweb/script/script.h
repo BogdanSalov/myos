@@ -12,7 +12,11 @@ typedef struct { lxb_dom_node_t *node; JSValue value; } web_js_wrapper_t;
 #define WEB_JS_DYNAMIC_SCRIPTS 48
 typedef struct web_js_request {
     pthread_t thread;
-    char *url;
+    char *url,*headers,*response_headers;
+    char method[16];
+    uint8_t *body;size_t body_size;
+    const char *base;const web_csp_t *csp;
+    int redirected;
     web_response_t response;
     JSValue callback;
     uint64_t id;

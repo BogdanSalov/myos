@@ -1,9 +1,10 @@
-/* Native async GET transport. A worker owns only C data; JS values are
+/* Native asynchronous HTTP transport. A worker owns only C data; JS values are
  * created and consumed exclusively on the owning thread. */
 #include "script.h"
 #include "../network/session.h"
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/random.h>
 #include <errno.h>
 #include <mbedtls/md.h>
@@ -53,12 +54,51 @@ static JSValue now(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv)
 }
 static void *download(void *opaque) {
     web_js_request_t *r=opaque;
-    r->ok=!web_fetch_internal(r->url,&r->cancel,&r->response,1,0,NULL,WEB_RESOURCE_BODY_MAX) &&
-        r->response.url && web_same_origin(r->url,r->response.url) &&
-        r->response.status>=200 && r->response.status<600 &&
-        !(r->response.status>=300 && r->response.status<400);
-    __atomic_store_n(&r->done,1,__ATOMIC_RELEASE);
-    return NULL;
+    const char *url=r->url;char *next=NULL;
+    web_http_options_t options={.method=r->method,.headers=r->headers,.body=r->body,.body_size=r->body_size,.response_headers=&r->response_headers};
+    for(unsigned hop=0;hop<=8;hop++){
+        if(__atomic_load_n(&r->cancel,__ATOMIC_ACQUIRE))break;
+        if(web_fetch_http(url,&r->cancel,&r->response,&options))break;
+        if(!r->response.url||!web_same_origin(r->base,r->response.url))break;
+        long status=r->response.status;
+        if(status==301||status==302||status==303||status==307||status==308){
+            if(hop==8||!r->response.redirect||!web_same_origin(r->base,r->response.redirect)||
+               !web_csp_allow(r->csp,CSP_CONNECT,r->base,r->response.redirect,NULL,0,NULL,0))break;
+            free(next);next=r->response.redirect;r->response.redirect=NULL;
+            web_response_free(&r->response);free(r->response_headers);r->response_headers=NULL;
+            url=next;r->redirected=1;
+            if((status==303&&strcmp(options.method,"HEAD"))||((status==301||status==302)&&!strcmp(options.method,"POST"))){
+                options.method="GET";options.body=NULL;options.body_size=0;
+            }
+            continue;
+        }
+        r->ok=status>=200&&status<600;break;
+    }
+    free(next);__atomic_store_n(&r->done,1,__ATOMIC_RELEASE);return NULL;
+}
+static int forbidden_header(const char *p,size_t n){
+    static const char *names[]={"host","cookie","cookie2","content-length","connection","transfer-encoding","upgrade","origin","referer","te","trailer","expect","keep-alive","via","access-control-request-method","access-control-request-headers","accept-encoding","user-agent"};
+    if(n>=4&&!strncasecmp(p,"sec-",4))return 1;
+    if(n>=6&&!strncasecmp(p,"proxy-",6))return 1;
+    for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++)if(strlen(names[i])==n&&!strncasecmp(p,names[i],n))return 1;
+    return 0;
+}
+static int header_block_valid(const char *p,size_t n){
+    if(n>65536||memchr(p,0,n)||memchr(p,'\r',n))return 0;
+    const char *end=p+n;
+    while(p<end){
+        const char *line=memchr(p,'\n',(size_t)(end-p));if(!line)line=end;
+        const char *colon=memchr(p,':',(size_t)(line-p));
+        if(!colon||colon==p||forbidden_header(p,(size_t)(colon-p)))return 0;
+        for(const char *q=p;q<colon;q++)if(!((*q>='a'&&*q<='z')||(*q>='A'&&*q<='Z')||(*q>='0'&&*q<='9')||strchr("!#$%&'*+-.^_`|~",*q)))return 0;
+        for(const char *q=colon+1;q<line;q++)if(((unsigned char)*q<32&&*q!='\t')||*q==127)return 0;
+        p=line<end?line+1:end;
+    }
+    return 1;
+}
+static void free_request_data(JSContext *ctx,web_js_request_t *r){
+    js_free(ctx,r->url);js_free(ctx,r->headers);js_free(ctx,r->body);
+    free(r->response_headers);web_response_free(&r->response);
 }
 /* Queue requests in submission order. Only active transfers occupy a
  * worker slot; pending requests and their URLs use the runtime allocator.
@@ -79,7 +119,7 @@ static void start_requests(web_script_t *s){
 static JSValue request(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
     (void)self;
     web_script_t *s=JS_GetContextOpaque(ctx);
-    if(argc!=2||!JS_IsFunction(ctx,argv[1])||!s->base||s->suspended)
+    if(argc!=5||!JS_IsFunction(ctx,argv[4])||!s->base||s->suspended)
         return JS_ThrowTypeError(ctx,"request unavailable");
     size_t n=0;const char *raw=JS_ToCStringLen(ctx,&n,argv[0]);
     if(!raw)return JS_EXCEPTION;
@@ -92,14 +132,36 @@ static JSValue request(JSContext *ctx,JSValueConst self,int argc,JSValueConst *a
     size_t len=strlen(url)+1;r->url=js_malloc(ctx,len);
     if(!r->url){free(url);js_free(ctx,r);return JS_EXCEPTION;}
     memcpy(r->url,url,len);free(url);
-    r->callback=JS_DupValue(ctx,argv[1]);r->id=++s->request_serial;
+    const char *method=JS_ToCString(ctx,argv[1]);size_t hn=0;
+    const char *headers=JS_ToCStringLen(ctx,&hn,argv[3]);
+    int method_ok=method&&(!strcmp(method,"GET")||!strcmp(method,"HEAD")||!strcmp(method,"POST")||!strcmp(method,"PUT")||!strcmp(method,"PATCH")||!strcmp(method,"DELETE")||!strcmp(method,"OPTIONS"));
+    if(!method_ok||!headers||!header_block_valid(headers,hn)){
+        if(method)JS_FreeCString(ctx,method);if(headers)JS_FreeCString(ctx,headers);
+        free_request_data(ctx,r);js_free(ctx,r);return JS_ThrowTypeError(ctx,"invalid HTTP request");
+    }
+    strcpy(r->method,method);JS_FreeCString(ctx,method);
+    r->headers=js_malloc(ctx,hn+1);
+    if(r->headers)memcpy(r->headers,headers,hn+1);
+    JS_FreeCString(ctx,headers);
+    if(!r->headers){free_request_data(ctx,r);js_free(ctx,r);return JS_EXCEPTION;}
+    if(!JS_IsNull(argv[2])){
+        size_t bn=0;uint8_t *bytes=JS_GetArrayBuffer(ctx,&bn,argv[2]);
+        if(!bytes||bn>WEB_RESOURCE_BODY_MAX||!strcmp(r->method,"GET")||!strcmp(r->method,"HEAD")){
+            free_request_data(ctx,r);js_free(ctx,r);return JS_ThrowTypeError(ctx,"invalid HTTP request body");
+        }
+        r->body=js_malloc(ctx,bn?bn:1);
+        if(!r->body){free_request_data(ctx,r);js_free(ctx,r);return JS_EXCEPTION;}
+        if(bn)memcpy(r->body,bytes,bn);r->body_size=bn;
+    }
+    r->base=s->base;r->csp=s->csp;
+    r->callback=JS_DupValue(ctx,argv[4]);r->id=++s->request_serial;
     uint64_t id=r->id;
     if(s->network_tail)s->network_tail->next=r;else s->network_head=r;
     s->network_tail=r;start_requests(s);s->wake_at=0;
     return JS_NewFloat64(ctx,(double)id);
 }
 static void release_pending(web_script_t *s,web_js_request_t *r){
-    JS_FreeValue(s->ctx,r->callback);js_free(s->ctx,r->url);js_free(s->ctx,r);
+    JS_FreeValue(s->ctx,r->callback);free_request_data(s->ctx,r);js_free(s->ctx,r);
 }
 static JSValue cancel_request(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
     (void)self;web_script_t *s=JS_GetContextOpaque(ctx);double id=0;
@@ -126,21 +188,22 @@ void web_api_network_poll(web_script_t *s) {
         if(!r->active||!__atomic_load_n(&r->done,__ATOMIC_ACQUIRE))continue;
         if(r->started)pthread_join(r->thread,NULL);
         JSValue cb=r->callback;int cancelled=__atomic_load_n(&r->cancel,__ATOMIC_ACQUIRE);
-        JSValue args[5];
+        JSValue args[7];
         if(!cancelled){
             args[0]=JS_NewBool(ctx,r->ok);
             args[1]=JS_NewArrayBufferCopy(ctx,(const uint8_t *)(r->ok&&r->response.body?r->response.body:""),r->ok?r->response.size:0);
             args[2]=JS_NewInt32(ctx,(int)r->response.status);
             args[3]=JS_NewString(ctx,r->response.url?r->response.url:"");
             args[4]=JS_NewString(ctx,r->response.mime?r->response.mime:"");
+            args[5]=JS_NewString(ctx,r->response_headers?r->response_headers:"");args[6]=JS_NewBool(ctx,r->redirected);
         }
-        js_free(ctx,r->url);web_response_free(&r->response);*r=(web_js_request_t){0};
+        free_request_data(ctx,r);*r=(web_js_request_t){0};
         start_requests(s);
         if(!cancelled){
-            int valid=1;for(unsigned j=0;j<5;j++)if(JS_IsException(args[j]))valid=0;
-            JSValue v=valid?JS_Call(ctx,cb,JS_UNDEFINED,5,args):JS_EXCEPTION;
+            int valid=1;for(unsigned j=0;j<7;j++)if(JS_IsException(args[j]))valid=0;
+            JSValue v=valid?JS_Call(ctx,cb,JS_UNDEFINED,7,args):JS_EXCEPTION;
             if(JS_IsException(v)){JSValue e=JS_GetException(ctx);JS_FreeValue(ctx,e);}
-            JS_FreeValue(ctx,v);for(unsigned j=0;j<5;j++)JS_FreeValue(ctx,args[j]);
+            JS_FreeValue(ctx,v);for(unsigned j=0;j<7;j++)JS_FreeValue(ctx,args[j]);
         }
         JS_FreeValue(ctx,cb);
         break; /* one network completion is one task */
@@ -158,7 +221,7 @@ void web_api_destroy(web_script_t *s) {
     for(unsigned i=0;i<WEB_JS_REQUESTS;i++){
         web_js_request_t *r=&s->network[i];if(!r->active)continue;
         if(r->started)pthread_join(r->thread,NULL);
-        JS_FreeValue(s->ctx,r->callback);js_free(s->ctx,r->url);web_response_free(&r->response);
+        JS_FreeValue(s->ctx,r->callback);free_request_data(s->ctx,r);
     }
     JS_FreeValue(s->ctx,s->pump);JS_FreeValue(s->ctx,s->dispatch);
 }
@@ -537,21 +600,21 @@ static const char bootstrap[] =
 "function consume(o){const s=rs(o);if(s.used)throw TypeError(\"body used\");if(s.bytes!==null)s.used=true;return s.bytes??new Uint8Array(0);}\n"
 "class Response {\n"
 " constructor(body=null,init={}){const status=init.status===undefined?200:Number(init.status);if(!Number.isInteger(status)||status<200||status>599)throw RangeError(\"invalid response status\");if(body!=null&&[204,205,304].includes(status))throw TypeError(\"null body status\");const statusText=String(init.statusText??\"\");if(/[\\r\\n]/.test(statusText))throw TypeError(\"invalid status text\");const headers=new Headers(init.headers);if(body!=null&&!headers.has(\"content-type\")){const type=blobs.has(body)?blobState(body).type:typeof body===\"string\"?\"text/plain;charset=UTF-8\":\"\";if(type)headers.set(\"content-type\",type);}responses.set(this,{bytes:bodyBytes(body),used:false,status,statusText,headers,url:\"\",type:\"default\"});}\n"
-" get status(){return rs(this).status;}get statusText(){return rs(this).statusText;}get ok(){return this.status>=200&&this.status<300;}get url(){return rs(this).url;}get type(){return rs(this).type;}get redirected(){return false;}get headers(){return rs(this).headers;}get bodyUsed(){return rs(this).used;}\n"
+" get status(){return rs(this).status;}get statusText(){return rs(this).statusText;}get ok(){return this.status>=200&&this.status<300;}get url(){return rs(this).url;}get type(){return rs(this).type;}get redirected(){return !!rs(this).redirected;}get headers(){return rs(this).headers;}get bodyUsed(){return rs(this).used;}\n"
 " async text(){return new TextDecoder().decode(consume(this));}async json(){return JSON.parse(await this.text());}async arrayBuffer(){return consume(this).slice().buffer;}async bytes(){return consume(this).slice();}async blob(){return new Blob([consume(this)],{type:this.headers.get(\"content-type\")??\"\"});}\n"
-" clone(){const s=rs(this);if(s.used)throw TypeError(\"body used\");const r=new Response(s.bytes,{status:s.status||200,statusText:s.statusText,headers:s.headers});const t=rs(r);t.status=s.status;t.url=s.url;t.type=s.type;hs(t.headers).immutable=hs(s.headers).immutable;return r;}\n"
+" clone(){const s=rs(this);if(s.used)throw TypeError(\"body used\");const r=new Response(s.bytes,{status:s.status||200,statusText:s.statusText,headers:s.headers});const t=rs(r);t.status=s.status;t.url=s.url;t.type=s.type;t.redirected=s.redirected;hs(t.headers).immutable=hs(s.headers).immutable;return r;}\n"
 " static error(){const r=new Response();const s=rs(r);s.status=0;s.type=\"error\";hs(s.headers).immutable=true;return r;}\n"
 " static json(data,init={}){const text=JSON.stringify(data);if(text===undefined)throw TypeError(\"invalid JSON body\");const headers=new Headers(init.headers);if(!headers.has(\"content-type\"))headers.set(\"content-type\",\"application/json\");return new Response(text,{...init,headers});}\n"
 "}\n"
-"function networkResponse(body,status,url,mime){const headers=new Headers();if(mime)headers.set(\"content-type\",mime);const r=new Response([204,205,304].includes(status)?null:body,{status,headers});const s=rs(r);s.url=url;s.type=\"basic\";hs(s.headers).immutable=true;return r;}\n"
+"function networkResponse(body,status,url,mime,raw,redirected,head){const headers=new Headers();for(const line of String(raw).split(\"\\r\\n\")){const i=line.indexOf(\":\");if(i>0)try{headers.append(line.slice(0,i),line.slice(i+1));}catch{}}if(mime&&!headers.has(\"content-type\"))headers.set(\"content-type\",mime);const r=new Response(head||[204,205,304].includes(status)?null:body,{status,headers});const s=rs(r);s.url=url;s.type=\"basic\";s.redirected=!!redirected;hs(s.headers).immutable=true;return r;}\n"
 "const requestsState=new WeakMap();\n"
 "function rq(o){const s=requestsState.get(o);if(!s)throw TypeError(\"Request receiver\");return s;}\n"
 "class Request {\n"
-" constructor(input,init={}){const previous=requestsState.get(input),url=validated(previous?previous.url:input,base||undefined).href;const method=String(init.method??previous?.method??\"GET\").toUpperCase();if(method!==\"GET\"||init.body!=null)throw TypeError(\"only GET supported\");const credentials=init.credentials??previous?.credentials??\"omit\";if(credentials!==\"omit\")throw TypeError(\"only credential-free requests supported\");const headers=new Headers(init.headers??previous?.headers);const signal=init.signal??previous?.signal??new AbortController().signal;if(!signalState.has(signal))throw TypeError(\"AbortSignal required\");requestsState.set(this,{url,method,credentials,headers,signal});}\n"
-" get url(){return rq(this).url;}get method(){return rq(this).method;}get headers(){return rq(this).headers;}get credentials(){return rq(this).credentials;}get signal(){return rq(this).signal;}get bodyUsed(){return false;}clone(){return new Request(this);}\n"
+" constructor(input,init={}){const previous=requestsState.get(input),url=validated(previous?previous.url:input,base||undefined).href;const method=String(init.method??previous?.method??\"GET\").toUpperCase();if(![\"GET\",\"HEAD\",\"POST\",\"PUT\",\"PATCH\",\"DELETE\",\"OPTIONS\"].includes(method))throw TypeError(\"unsupported method\");const credentials=init.credentials??previous?.credentials??\"omit\";if(credentials!==\"omit\")throw TypeError(\"only credential-free requests supported\");const headers=new Headers(init.headers??previous?.headers);const signal=init.signal??previous?.signal??new AbortController().signal;if(!signalState.has(signal))throw TypeError(\"AbortSignal required\");const raw=init.body===undefined?previous?.body:init.body;const body=bodyBytes(raw);if(body&&[\"GET\",\"HEAD\"].includes(method))throw TypeError(\"body forbidden for GET/HEAD\");if(body&&!headers.has(\"content-type\")){const type=raw instanceof URLSearchParams?\"application/x-www-form-urlencoded;charset=UTF-8\":blobs.has(raw)?blobState(raw).type:typeof raw===\"string\"?\"text/plain;charset=UTF-8\":\"\";if(type)headers.set(\"content-type\",type);}requestsState.set(this,{url,method,credentials,headers,signal,body,used:false});}\n"
+" get url(){return rq(this).url;}get method(){return rq(this).method;}get headers(){return rq(this).headers;}get credentials(){return rq(this).credentials;}get signal(){return rq(this).signal;}get bodyUsed(){return rq(this).used;}clone(){if(this.bodyUsed)throw TypeError(\"body used\");return new Request(this);}async arrayBuffer(){const s=rq(this);if(s.used)throw TypeError(\"body used\");s.used=!!s.body;return (s.body??new Uint8Array()).slice().buffer;}async text(){return new TextDecoder().decode(await this.arrayBuffer());}async json(){return JSON.parse(await this.text());}\n"
 "}\n"
 "Object.assign(globalThis,{Headers,Request,Response});\n"
-"globalThis.fetch=(input,options={})=>new Promise((resolve,reject)=>{const r=new Request(input,options);if([...r.headers].length)throw TypeError(\"custom request headers unsupported\");const signal=r.signal;if(signal.aborted){reject(signal.reason);return;}let id=0;const abort=()=>{if(id)cancelRequest(id);reject(signal.reason);};signal.addEventListener(\"abort\",abort,{once:true});try{id=request(r.url,(ok,body,status,finalUrl,mime)=>{signal.removeEventListener(\"abort\",abort);if(signal.aborted)return;try{if(ok)resolve(networkResponse(body,status,finalUrl,mime));else reject(TypeError(\"network request failed\"));}catch(e){reject(e);}});}catch(e){signal.removeEventListener(\"abort\",abort);reject(e);}});\n"
+"globalThis.fetch=(input,options={})=>new Promise((resolve,reject)=>{const r=new Request(input,options),s=rq(r);if(input instanceof Request&&input.bodyUsed)throw TypeError(\"body used\");const signal=r.signal;if(signal.aborted){reject(signal.reason);return;}let id=0;const abort=()=>{if(id)cancelRequest(id);reject(signal.reason);};signal.addEventListener(\"abort\",abort,{once:true});try{id=request(r.url,r.method,s.body?s.body.buffer:null,Array.from(r.headers,([k,v])=>k+\": \"+v).join(\"\\n\"),(ok,body,status,finalUrl,mime,headers,redirected)=>{signal.removeEventListener(\"abort\",abort);if(signal.aborted)return;try{if(ok)resolve(networkResponse(body,status,finalUrl,mime,headers,redirected,r.method===\"HEAD\"));else reject(TypeError(\"network request failed\"));}catch(e){reject(e);}});if(input instanceof Request&&rq(input).body)rq(input).used=true;}catch(e){signal.removeEventListener(\"abort\",abort);reject(e);}});\n"
 "/* Browser-facing event constructors, DOMTokenList and timing entries. */\n"
 "class UIEvent extends Event {constructor(type,init={}){super(type,init);this.view=init.view??null;this.detail=Number(init.detail??0)|0;}}\n"
 "class MouseEvent extends UIEvent {constructor(type,init={}){super(type,init);for(const k of [\"screenX\",\"screenY\",\"clientX\",\"clientY\",\"movementX\",\"movementY\"])this[k]=Number(init[k]??0)||0;this.button=Number(init.button??0)|0;this.buttons=Number(init.buttons??0)>>>0;this.relatedTarget=init.relatedTarget??null;for(const k of [\"ctrlKey\",\"shiftKey\",\"altKey\",\"metaKey\"])this[k]=!!init[k];}get x(){return this.clientX;}get y(){return this.clientY;}getModifierState(k){return modifier(this,k);}}\n"
@@ -744,7 +807,7 @@ int web_api_install(web_script_t *s) {
     JSContext *ctx=s->ctx;
     JSValue f=JS_Eval(ctx,bootstrap,sizeof(bootstrap)-1,"web-api.js",JS_EVAL_TYPE_GLOBAL);
     if(JS_IsException(f))return -1;
-    JSValue args[8]={JS_NewCFunction(ctx,now,"now",0),JS_NewCFunction(ctx,request,"request",2),JS_NewString(ctx,s->base?s->base:""),JS_NewCFunction(ctx,report,"report",2),JS_NewCFunction(ctx,parse_url,"parseURL",2),JS_NewCFunction(ctx,cancel_request,"cancelRequest",1),JS_NewCFunction(ctx,random_bytes,"randomBytes",1),JS_NewCFunction(ctx,digest_bytes,"digestBytes",2)};
+    JSValue args[8]={JS_NewCFunction(ctx,now,"now",0),JS_NewCFunction(ctx,request,"request",5),JS_NewString(ctx,s->base?s->base:""),JS_NewCFunction(ctx,report,"report",2),JS_NewCFunction(ctx,parse_url,"parseURL",2),JS_NewCFunction(ctx,cancel_request,"cancelRequest",1),JS_NewCFunction(ctx,random_bytes,"randomBytes",1),JS_NewCFunction(ctx,digest_bytes,"digestBytes",2)};
     int valid=1;
     for(unsigned i=0;i<8;i++) if(JS_IsException(args[i])) valid=0;
     JSValue result=valid?JS_Call(ctx,f,JS_UNDEFINED,8,args):JS_EXCEPTION;
