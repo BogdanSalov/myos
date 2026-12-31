@@ -22,8 +22,8 @@
 
 #define NET_BUDGET      32                      // frames per device per pass
 #define POLL_FAST_NS    (1 * NSEC_PER_MSEC)     // polled device, traffic in the last BUSY_NS
-#define POLL_SLOW_NS    (10 * NSEC_PER_MSEC)    // polled device, idle
-#define TICK_NS         (250 * NSEC_PER_MSEC)   // protocol timers at least this often
+#define POLL_SLOW_NS    (4 * NSEC_PER_MSEC)     // polled device, idle
+#define TICK_NS         (25 * NSEC_PER_MSEC)    // protocol timer resolution
 #define BUSY_NS         (200 * NSEC_PER_MSEC)
 #define MAX_PROTOS      8
 #define MAX_NOTIFIERS   8
@@ -254,13 +254,19 @@ static void net_main() {
         if(now >= next_tick) {
             for(int i = 0; i < ntimers; i++)
                 timers[i](now);
-            next_tick = now + TICK_NS / 2;
+            next_tick = now + TICK_NS;
         }
-        if(more)
-            continue;
         if(any)
             busy_until = now + BUSY_NS;
+        if(more)
+            continue;
         uint64_t timeout = !polled ? TICK_NS : now < busy_until ? POLL_FAST_NS : POLL_SLOW_NS;
+        // Do not oversleep the next protocol timer, even on IRQ-only devices.
+        uint64_t current = clock_ns();
+        if(current >= next_tick)
+            continue;
+        if(timeout > next_tick - current)
+            timeout = next_tick - current;
         uint64_t f = irq_save();
         waitq_reason("packets");
         waitq_sleep_seq(&net_wq, seq, timeout);
