@@ -747,7 +747,7 @@ static void geometry_add(const web_layout_t *layout,int scroll,int zoom,int x,in
 int web_document_geometry(web_script_t *s,lxb_dom_node_t *node,double rect[4],double clipped[4],int *present) {
     memset(rect,0,4*sizeof(double));memset(clipped,0,4*sizeof(double));*present=0;
     if(!s||!s->document||!node||!geometry_contains(lxb_dom_interface_node(s->dom),node))return 0;
-    if(++s->geometry_queries>256)return -1;
+    if(web_script_budget_expired(s)||++s->geometry_queries>256)return -1;
     const web_page_t *page=s->geometry_page;const web_layout_t *layout=s->geometry_layout;
     int scroll=s->geometry_scroll,zoom=s->geometry_zoom>0?s->geometry_zoom:1;
     if(!page||!layout||s->document->rendered_mutations!=s->mutations){
@@ -901,7 +901,7 @@ int web_page_eval(web_page_t *page,const char *source,size_t length,web_session_
     page->script_errors+=rc!=0;
     return redraw(page,session,cancel,0)?-1:rc;
 }
-int web_page_has_script(const web_page_t *page) { return page && page->document && page->document->script; }
+int web_page_has_script(const web_page_t *page) { return page && page->document && page->document->script && !page->document->script->suspended; }
 const char *web_page_script_diagnostic(const web_page_t *page) {
     if(!page || !page->document)return NULL;
     const web_document_t *d=page->document;
@@ -912,7 +912,7 @@ const char *web_page_script_diagnostic(const web_page_t *page) {
     return NULL;
 }
 int web_page_tick(web_page_t *page,web_session_t *session) {
-    if(!web_page_has_script(page)) return 0;
+    if(!page||!page->document||!page->document->script)return 0;
     web_document_t *d=page->document;
     unsigned previous=d->script->callback_errors;
     if(web_script_pump(d->script)) page->script_errors++;
@@ -921,7 +921,7 @@ int web_page_tick(web_page_t *page,web_session_t *session) {
     return redraw(page,session,NULL,1)?-1:1;
 }
 int web_page_tick_layout(web_page_t *page,web_session_t *session,const web_layout_t *layout,int scroll,int zoom) {
-    if(!web_page_has_script(page))return 0;
+    if(!page||!page->document||!page->document->script)return 0;
     web_script_t *s=page->document->script;
     s->geometry_page=layout?page:NULL;s->geometry_layout=layout;
     s->geometry_scroll=scroll;s->geometry_zoom=zoom;
