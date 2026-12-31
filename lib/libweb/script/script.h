@@ -45,6 +45,7 @@ int web_script_eval(web_script_t *,const char *,size_t,const int *);
 int web_script_eval_named(web_script_t *,const char *,size_t,const int *,const char *);
 int web_script_eval_module(web_script_t *,const char *,size_t,const int *,const char *);
 void web_script_report(web_script_t *,const char *,const char *,size_t);
+char *web_script_resource_url(lxb_dom_node_t *,const char *base);
 unsigned web_script_run_document(web_script_t *,const char *,web_session_t *,const int *);
 int web_dom_install(web_script_t *);
 JSValue web_dom_wrap(JSContext *,lxb_dom_node_t *);

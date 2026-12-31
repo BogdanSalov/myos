@@ -164,11 +164,17 @@ static void expand(web_cascade_t *c,buf_t *b,const char *s,size_t n,unsigned dep
 }
 char *web_css_prepare(web_cascade_t *c,const char *s,size_t n,size_t *length) {
     if(!s||n>WEB_CSS_BYTES_MAX)return NULL;
-    char *flat=malloc(n+1),*out=malloc(WEB_CSS_BYTES_MAX+1);
-    if(!flat||!out){free(flat);free(out);return NULL;}
+    char *flat=malloc(n+1);
+    if(!flat)return NULL;
     buf_t f={flat,0,n,0};flatten(&f,s,n,c->viewport,0);
-    if(!f.fail)collect(c,flat,f.n);
-    buf_t b={out,0,WEB_CSS_BYTES_MAX,0};if(!f.fail)expand(c,&b,flat,f.n,0);
+    if(f.fail){free(flat);return NULL;}
+    collect(c,flat,f.n);
+    int has_var=0;
+    for(size_t i=0;i+4<=f.n;i++)if(!memcmp(flat+i,"var(",4)){has_var=1;break;}
+    if(!has_var){flat[f.n]=0;*length=f.n;return flat;}
+    char *out=malloc(WEB_CSS_BYTES_MAX+1);
+    if(!out){free(flat);return NULL;}
+    buf_t b={out,0,WEB_CSS_BYTES_MAX,0};expand(c,&b,flat,f.n,0);
     free(flat);
     if(f.fail||b.fail){free(out);return NULL;}
     out[b.n]=0;*length=b.n;return out;

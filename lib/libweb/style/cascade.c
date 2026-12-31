@@ -523,6 +523,41 @@ void web_cascade_free(web_cascade_t *c) {
     for(unsigned i=0;i<c->sheet_count;i++) lxb_css_stylesheet_destroy(c->sheets[i],true);
     memset(c,0,sizeof(*c));
 }
+/* A required simple selector in the rightmost compound can reject a
+ * candidate without calling the full Lexbor matcher. Never reject grouped
+ * selectors or namespaced selectors on this fast path. */
+static const lxb_css_selector_t *rule_key(const lxb_css_selector_list_t *list) {
+    if(!list || list->next)return NULL;
+    const lxb_css_selector_t *best=NULL;
+    for(const lxb_css_selector_t *s=list->last;s;s=s->prev) {
+        if(!s->ns.length && s->name.length &&
+           (s->type==LXB_CSS_SELECTOR_TYPE_ID || s->type==LXB_CSS_SELECTOR_TYPE_CLASS ||
+            s->type==LXB_CSS_SELECTOR_TYPE_ELEMENT)) {
+            if(s->type==LXB_CSS_SELECTOR_TYPE_ID)return s;
+            if(!best || s->type==LXB_CSS_SELECTOR_TYPE_CLASS)best=s;
+        }
+        if(s->combinator!=LXB_CSS_SELECTOR_COMBINATOR_CLOSE)break;
+    }
+    return best;
+}
+typedef struct {const lxb_char_t *tag,*id,*classes;size_t tag_len,id_len,class_len;} element_key_t;
+static int ascii_space(unsigned char c){return c==' '||c=='\t'||c=='\n'||c=='\r'||c=='\f';}
+static int candidate(const lxb_css_selector_t *key,const element_key_t *e) {
+    if(!key)return 1;
+    size_t n=key->name.length;
+    const char *name=(const char *)key->name.data;
+    if(key->type==LXB_CSS_SELECTOR_TYPE_ELEMENT)
+        return e->tag && e->tag_len==n && !strncasecmp((const char *)e->tag,name,n);
+    if(key->type==LXB_CSS_SELECTOR_TYPE_ID)
+        return e->id && e->id_len==n && !strncasecmp((const char *)e->id,name,n);
+    if(!e->classes)return 0;
+    for(size_t i=0;i<e->class_len;) {
+        while(i<e->class_len && ascii_space(e->classes[i]))i++;
+        size_t start=i;while(i<e->class_len && !ascii_space(e->classes[i]))i++;
+        if(i-start==n && !strncasecmp((const char *)e->classes+start,name,n))return 1;
+    }
+    return 0;
+}
 void web_cascade_add(web_cascade_t *c,const char *text,size_t length) {
     if(!c->selectors || !length || length>WEB_CSS_BYTES_MAX || c->sheet_count==WEB_SHEET_MAX ||
        c->rule_count==WEB_RULE_MAX) return;
@@ -541,7 +576,10 @@ void web_cascade_add(web_cascade_t *c,const char *text,size_t length) {
     for(lxb_css_rule_t *r=list->first;r && c->rule_count<WEB_RULE_MAX;r=r->next) {
         if(r->type!=LXB_CSS_RULE_STYLE) continue;
         lxb_css_rule_style_t *rule=(lxb_css_rule_style_t *)r;
-        if(web_selector_supported(rule->selector)) c->rules[c->rule_count++]=rule;
+        if(web_selector_supported(rule->selector)) {
+            c->rule_keys[c->rule_count]=rule_key(rule->selector);
+            c->rules[c->rule_count++]=rule;
+        }
         else if(c->pseudo_count<256) {
             lxb_css_selector_t nodes[12];lxb_css_selector_list_t copy;
             if(pseudo_selector(rule->selector,0,&copy,nodes)||pseudo_selector(rule->selector,1,&copy,nodes))c->pseudo_rules[c->pseudo_count++]=rule;
@@ -554,7 +592,14 @@ done:
 }
 void web_cascade_apply(web_cascade_t *c,lxb_dom_node_t *node,web_style_t *style) {
     match_t m={.style=style,.inherited_scale=style->scale,.inherited_background=style->background,.opacity=255};
-    if(c->selectors) for(unsigned i=0;i<c->rule_count && c->checks<WEB_CSS_CHECK_MAX;i++,c->checks++) {
+    element_key_t e={0};
+    lxb_dom_element_t *el=lxb_dom_interface_element(node);
+    e.tag=lxb_dom_element_local_name(el,&e.tag_len);
+    e.id=lxb_dom_element_get_attribute(el,(const lxb_char_t *)"id",2,&e.id_len);
+    e.classes=lxb_dom_element_get_attribute(el,(const lxb_char_t *)"class",5,&e.class_len);
+    if(c->selectors) for(unsigned i=0;i<c->rule_count && c->checks<WEB_CSS_CHECK_MAX;i++) {
+        if(!candidate(c->rule_keys[i],&e))continue;
+        c->checks++;
         m.declarations=c->rules[i]->declarations;
         lxb_selectors_match_node(c->selectors,node,c->rules[i]->selector,matched,&m);
     }
@@ -568,9 +613,16 @@ void web_cascade_apply(web_cascade_t *c,lxb_dom_node_t *node,web_style_t *style)
     if(!p || !memory || lxb_css_memory_init(memory,128)!=LXB_STATUS_OK ||
        lxb_css_parser_init(p,NULL)!=LXB_STATUS_OK) goto done;
     p->memory=memory;
-    size_t prepared_len=0;
-    char *prepared=web_css_prepare(c,(const char *)raw,len,&prepared_len);
-    if(prepared){apply(&m,lxb_css_declaration_list_parse(p,(const lxb_char_t *)prepared,prepared_len),0,1);free(prepared);}
+    /* Most inline declarations have no custom-property reference. Avoid
+     * preprocessing and large scratch allocations in that common case. */
+    int has_var=0;
+    for(size_t i=0;i+4<=len;i++)if(!memcmp(raw+i,"var(",4)){has_var=1;break;}
+    if(!has_var)apply(&m,lxb_css_declaration_list_parse(p,raw,len),0,1);
+    else {
+        size_t prepared_len=0;
+        char *prepared=web_css_prepare(c,(const char *)raw,len,&prepared_len);
+        if(prepared){apply(&m,lxb_css_declaration_list_parse(p,(const lxb_char_t *)prepared,prepared_len),0,1);free(prepared);}
+    }
 done:
     if(p) lxb_css_parser_destroy(p,true);
     if(memory) lxb_css_memory_destroy(memory,true);

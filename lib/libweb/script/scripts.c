@@ -20,6 +20,22 @@ static int script_kind(lxb_dom_node_t *n) {
     return !t || !len || (len==15 && !strncasecmp(t,"text/javascript",15)) ||
            (len==22 && !strncasecmp(t,"application/javascript",22));
 }
+/* Shared eligibility rules keep the HTML prefetch pass from downloading
+ * scripts that the execution pass would reject. Caller owns the URL. */
+char *web_script_resource_url(lxb_dom_node_t *n,const char *base) {
+    if(!base || n->local_name!=LXB_TAG_SCRIPT || n->ns!=LXB_NS_HTML)return NULL;
+    int kind=script_kind(n);
+    if(!kind)return NULL;
+    lxb_dom_element_t *el=lxb_dom_interface_element(n);
+    if(lxb_dom_element_has_attribute(el,(const lxb_char_t *)"integrity",9) ||
+       (kind==1 && lxb_dom_element_has_attribute(el,(const lxb_char_t *)"nomodule",8)))return NULL;
+    size_t len=0;const char *src=attr(n,"src",&len);
+    if(!src || !len || len>WEB_URL_MAX || memchr(src,0,len))return NULL;
+    char *raw=strndup(src,len),*url=raw?web_url(base,raw):NULL;
+    free(raw);
+    if(url && !web_same_origin(base,url)){free(url);return NULL;}
+    return url;
+}
 static void collect(lxb_dom_node_t *n,const char *base,script_item_t *items,unsigned *count,
                     size_t *bytes,unsigned *visited,unsigned depth) {
     if(depth>64) return;
@@ -40,13 +56,9 @@ static void collect(lxb_dom_node_t *n,const char *base,script_item_t *items,unsi
            (!module && lxb_dom_element_has_attribute(el,(const lxb_char_t *)"nomodule",8)))continue;
         unsigned phase=lxb_dom_element_has_attribute(el,(const lxb_char_t *)"async",5)?2:
                        module || lxb_dom_element_has_attribute(el,(const lxb_char_t *)"defer",5)?1:0;
-        size_t len=0; const char *src=attr(n,"src",&len);
         if(lxb_dom_element_has_attribute(el,(const lxb_char_t *)"src",3)) {
-            if(!base || !src || !len || len>WEB_URL_MAX || memchr(src,0,len)) continue;
-            char *raw=strndup(src,len),*url=raw?web_url(base,raw):NULL;
-            free(raw);
-            if(url && web_same_origin(base,url)) items[(*count)++]=(script_item_t){.url=url,.phase=phase,.module=module};
-            else free(url);
+            char *url=web_script_resource_url(n,base);
+            if(url)items[(*count)++]=(script_item_t){.url=url,.phase=phase,.module=module};
             continue;
         }
         size_t size=0;

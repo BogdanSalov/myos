@@ -62,9 +62,20 @@ static void status(const char *s) {
     snprintf(status_text, sizeof(status_text), "%s", tab()->status);
     gui_status_bar_set_text(&status_bar,status_text);
 }
-static int measure(const char *s, int scale, void *ctx) {
-    browser_tab_t *t = ctx;
-    return gui_text_width_shaped(s, scale*t->zoom);
+/* Text shaping is expensive and layout asks for the same runs repeatedly.
+ * The cache is scoped to a layout pass (font/zoom cannot become stale). */
+#define MEASURE_SLOTS 512
+typedef struct {uint32_t hash;int scale,width;char text[256];} measure_entry_t;
+typedef struct {int zoom;measure_entry_t *entries;} measure_context_t;
+static int measure(const char *s,int scale,void *ctx) {
+    measure_context_t *m=ctx;scale*=m->zoom;
+    size_t n=strlen(s);uint32_t hash=2166136261u^(unsigned)scale;
+    if(!m->entries || n>=256)return gui_text_width_shaped(s,scale);
+    for(size_t i=0;i<n;i++)hash=(hash^(unsigned char)s[i])*16777619u;
+    measure_entry_t *e=&m->entries[hash%MEASURE_SLOTS];
+    if(e->scale==scale && e->hash==hash && !strcmp(e->text,s))return e->width;
+    int w=gui_text_width_shaped(s,scale);
+    e->hash=hash;e->scale=scale;e->width=w;memcpy(e->text,s,n+1);return w;
 }
 static void reflow(void) {
     browser_tab_t *t = tab();
@@ -78,7 +89,9 @@ static void reflow(void) {
     }
     if(!t->layout_valid || t->layout.viewport_width!=width || t->layout_zoom!=t->zoom) {
         web_layout_free(&t->layout);
-        t->layout_valid=!web_layout_zoom(&t->page,width,t->zoom,measure,t,&t->layout);
+        measure_context_t m={.zoom=t->zoom,.entries=calloc(MEASURE_SLOTS,sizeof(measure_entry_t))};
+        t->layout_valid=!web_layout_zoom(&t->page,width,t->zoom,measure,&m,&t->layout);
+        free(m.entries);
         t->layout_zoom=t->zoom;
         if(!t->layout_valid)status("Cannot lay out document");
         t->selected=-1;

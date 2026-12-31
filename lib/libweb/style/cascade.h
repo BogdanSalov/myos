@@ -21,6 +21,7 @@ typedef struct {
 typedef struct {
     lxb_css_stylesheet_t *sheets[WEB_SHEET_MAX];
     lxb_css_rule_style_t *rules[WEB_RULE_MAX];
+    const lxb_css_selector_t *rule_keys[WEB_RULE_MAX];
     lxb_css_rule_style_t *pseudo_rules[256];
     unsigned pseudo_count,pseudo_checks;
     lxb_selectors_t *selectors;

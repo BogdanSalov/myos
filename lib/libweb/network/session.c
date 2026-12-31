@@ -7,7 +7,8 @@
 #include <string.h>
 #include <strings.h>
 
-#define CACHE_MAX 32
+#define CACHE_MAX 48
+#define CACHE_BYTES_MAX (48u*1024u*1024u)
 #define WORKERS 4
 typedef struct {
     char *url;
@@ -23,7 +24,7 @@ struct web_session {
     char *origin,*base;
     int passive;
     cache_entry_t cache[CACHE_MAX];
-    size_t count;
+    size_t count,cache_bytes;
 };
 static void lock(CURL *c,curl_lock_data d,curl_lock_access a,void *ctx) {
     (void)c; (void)a;
@@ -37,7 +38,7 @@ static void clear_cache(web_session_t *s) {
     for(size_t i=0;i<s->count;i++) {
         free(s->cache[i].url); web_response_free(&s->cache[i].response);
     }
-    memset(s->cache,0,sizeof(s->cache)); s->count=0;
+    memset(s->cache,0,sizeof(s->cache)); s->count=0;s->cache_bytes=0;
 }
 static void reset_origin(web_session_t *s,const char *url) {
     if(web_same_origin(s->origin,url)) return;
@@ -126,8 +127,15 @@ static void transfer(web_session_t *s,cache_entry_t *e,const int *cancel,unsigne
     CURLSH *cookies=web_same_origin(s->origin,e->url) && web_same_origin(s->base,e->url)?s->cookies:NULL;
     if(web_fetch_reuse(e->url,cancel,&e->response,1,0,cookies,WEB_RESOURCE_BODY_MAX,client_for(s,lane,cookies))) return;
     if(e->response.status>=200 && e->response.status<300 &&
-       web_same_origin(e->url,e->response.url) && mime_ok(e->response.mime,e->kind)) e->ok=1;
-    else web_response_free(&e->response);
+       web_same_origin(e->url,e->response.url) && mime_ok(e->response.mime,e->kind)) {
+        size_t size=e->response.size,used=__atomic_load_n(&s->cache_bytes,__ATOMIC_RELAXED);
+        while(size<=CACHE_BYTES_MAX-used) {
+            if(__atomic_compare_exchange_n(&s->cache_bytes,&used,used+size,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED)){
+                e->ok=1;return;
+            }
+        }
+    }
+    web_response_free(&e->response);
 }
 static cache_entry_t *find(web_session_t *s,const char *url,web_resource_kind_t kind) {
     for(size_t i=0;i<s->count;i++) if(s->cache[i].kind==kind && !strcmp(s->cache[i].url,url)) return &s->cache[i];
@@ -159,7 +167,8 @@ void web_session_prefetch(web_session_t *s,const web_resource_request_t *req,siz
     batch_t b={s,start,s->count,cancel}; pthread_t threads[WORKERS-1]; unsigned n=0;
     worker_arg_t args[WORKERS];
     for(unsigned i=0;i<WORKERS;i++) args[i]=(worker_arg_t){&b,i};
-    while(n<WORKERS-1 && !pthread_create(&threads[n],NULL,worker,&args[n+1])) n++;
+    size_t lanes=s->count-start;
+    while(n<WORKERS-1 && n+1<lanes && !pthread_create(&threads[n],NULL,worker,&args[n+1])) n++;
     worker(&args[0]);
     for(unsigned i=0;i<n;i++) pthread_join(threads[i],NULL);
 }
