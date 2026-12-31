@@ -864,7 +864,30 @@ int web_document_box_metrics(web_script_t *s,lxb_dom_node_t *n,double v[12],lxb_
     }else if(seen){
         /* Replaced controls and images have a client box even without a wrapper. */
         for(size_t i=0;i<p->count;i++)if(p->blocks[i].event_node==n&&(p->blocks[i].control||p->blocks[i].pixels.rgba||p->blocks[i].src)){
-            v[6]=v[2];v[7]=v[3];break;
+            const web_box_style_t *style=&p->blocks[i].box;
+            int edge[4];for(unsigned k=0;k<4;k++)edge[k]=(style->border_mask&(1u<<k))?style->border_sides[k]:style->border;
+            v[4]=edge[3];v[5]=edge[0];
+            v[6]=v[2]>edge[1]+edge[3]?v[2]-edge[1]-edge[3]:0;
+            v[7]=v[3]>edge[0]+edge[2]?v[3]-edge[0]-edge[2]:0;
+            break;
+        }
+        /* The reader omits paint boxes for ordinary flow blocks without
+         * decorations. Their client width is still the containing width. */
+        if(!v[6]&&(block(n->local_name)||n->local_name==LXB_TAG_BODY||n->local_name==LXB_TAG_HTML)&&n->local_name!=LXB_TAG_BR){
+            web_style_t style={0};
+            if(!web_document_computed_script(s,n,&style)&&style.display==WEB_DISPLAY_BLOCK){
+                double width=d->viewport;
+                for(lxb_dom_node_t *a=n->parent;a;a=a->parent){
+                    const web_box_rect_t *ab=node_box(l,a);
+                    if(ab){
+                        width=nonnegative(ab->w-ab->border_sides[1]-ab->border_sides[3])/(double)zoom;
+                        if(ab->block<p->count)width-=p->blocks[ab->block].box.padding[1]+p->blocks[ab->block].box.padding[3];
+                        break;
+                    }
+                }
+                if(width>0)v[2]=v[6]=width;
+                v[7]=v[3];
+            }
         }
         v[10]=v[6];v[11]=v[7];
     }
