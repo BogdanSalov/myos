@@ -41,6 +41,9 @@ typedef struct web_script {
     const web_csp_t *csp; /* immutable, owned by document */
     JSValue pump,dispatch,dom_types;
     unsigned requests,computed_queries,callback_errors;
+    void *computed_cache;
+    unsigned computed_revision;
+    int computed_width,computed_height,computed_turn;
     char last_error[160];
     unsigned log_count;
     unsigned module_count,module_pending_count;
