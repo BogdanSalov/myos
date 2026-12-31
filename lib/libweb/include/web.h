@@ -77,6 +77,7 @@ typedef struct {
     uint32_t border_colors[4];
     int overflow_x,overflow_y,text_ellipsis;
     int translate_x,translate_y,translate_percent;
+    int transform_scale,origin_x,origin_y,origin_set;
     int z_index,z_set;
     int animation_ms,animation_delay,animation_repeat,animation_fill,animation_ease;
     int animation_defined,animation_from[2],animation_to[2];
@@ -111,7 +112,7 @@ typedef struct {
     char *text, *href, *anchor;
     uint32_t color;
     int scale;
-    char font_family[64];int font_weight,font_italic,font_px;
+    char font_family[64],font_local[64];int font_weight,font_italic,font_px;
     uint32_t background;
     int align; /* inherited CSS text-align */
     int whitespace,decoration;
@@ -190,7 +191,7 @@ web_form_request_t *web_form_prepare(web_page_t *,unsigned id,char *error,size_t
 void web_form_request_free(web_form_request_t *);
 int web_session_submit(web_session_t *,const web_form_request_t *,const int *cancel,web_response_t *);
 
-typedef struct { size_t block, start, length; int x,y,w,h; int position,pin_top,pin_origin; size_t clip_parent,stack_parent; int ellipsis; } web_line_t;
+typedef struct { size_t block, start, length; int x,y,w,h; int position,pin_top,pin_origin; size_t clip_parent,stack_parent; int ellipsis,visual_scale; } web_line_t;
 typedef struct { int x,y,w,h,border; uint32_t background,border_color; int radius; int position,pin_top,pin_origin; int hidden;
     size_t clip_parent,block,stack_parent; int overflow_x,overflow_y,z_index,stack_context;
     int corners[4],border_sides[4];uint32_t border_colors[4];

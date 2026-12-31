@@ -92,6 +92,24 @@ static void shift_range(web_layout_t *out,size_t first,size_t boxes,int dx,int d
     for(size_t i=first;i<out->count;i++)if(out->lines[i].position!=WEB_POSITION_FIXED){out->lines[i].x+=dx;out->lines[i].y+=dy;out->lines[i].pin_origin+=dy;}
     for(size_t i=boxes;i<out->box_count;i++)if(out->boxes[i].position!=WEB_POSITION_FIXED){out->boxes[i].x+=dx;out->boxes[i].y+=dy;out->boxes[i].pin_origin+=dy;}
 }
+static int scaled_value(int value,int scale){
+    int64_t v=(int64_t)value*scale/1000;return v>1000000?1000000:v< -1000000?-1000000:(int)v;
+}
+static void scale_geometry(web_layout_t *out,size_t first,size_t ri,int ox,int oy,int scale){
+    for(size_t i=first;i<out->count;i++){
+        web_line_t *v=&out->lines[i];if(v->position==WEB_POSITION_FIXED)continue;
+        v->x=ox+scaled_value(v->x-ox,scale);v->y=oy+scaled_value(v->y-oy,scale);v->pin_origin=oy+scaled_value(v->pin_origin-oy,scale);
+        v->w=maximum(1,scaled_value(v->w,scale));v->h=maximum(1,scaled_value(v->h,scale));
+        v->visual_scale=minimum(16000,maximum(63,scaled_value(v->visual_scale?v->visual_scale:1000,scale)));
+    }
+    for(size_t i=ri;i<out->box_count;i++){
+        web_box_rect_t *v=&out->boxes[i];if(v->position==WEB_POSITION_FIXED)continue;
+        v->x=ox+scaled_value(v->x-ox,scale);v->y=oy+scaled_value(v->y-oy,scale);v->pin_origin=oy+scaled_value(v->pin_origin-oy,scale);
+        v->w=maximum(1,scaled_value(v->w,scale));v->h=maximum(1,scaled_value(v->h,scale));
+        v->radius=minimum(256,scaled_value(v->radius,scale));v->border=scaled_value(v->border,scale);
+        for(unsigned j=0;j<4;j++){v->corners[j]=minimum(256,scaled_value(v->corners[j],scale));v->border_sides[j]=scaled_value(v->border_sides[j],scale);}
+    }
+}
 static int layout_table(const web_page_t *,size_t,size_t,int,int,web_measure_t,void *,web_layout_t *,int,int,unsigned,int *);
 static int layout_box(const web_page_t *p,size_t start,size_t stop,int available,int zoom,
                       web_measure_t measure,void *ctx,web_layout_t *out,int x,int y,unsigned depth,int *height,int flex_item) {
@@ -347,6 +365,10 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
         int right=out->boxes[ri].x+outer-edges[1];
         for(size_t i=first;i<out->count;i++)if(out->lines[i].x<right&&out->lines[i].x+out->lines[i].w>right&&out->lines[i].length){out->lines[i].ellipsis=1;out->lines[i].w=right-out->lines[i].x;}
     }
+    if(b->transform_scale&&b->transform_scale!=1000){
+        int ox=out->boxes[ri].x+outer*(b->origin_set?b->origin_x:50)/100,oy=out->boxes[ri].y+total*(b->origin_set?b->origin_y:50)/100;
+        scale_geometry(out,first,ri,ox,oy,b->transform_scale);
+    }
     int dx=b->translate_percent&1?outer*b->translate_x/100:b->translate_x*zoom;int dy=b->translate_percent&2?total*b->translate_y/100:b->translate_y*zoom;
     if(dx||dy)shift_range(out,first,ri,dx,dy);
     web_box_rect_t *anim=&out->boxes[ri];anim->line_first=first;anim->line_end=out->count;anim->box_end=out->box_count;anim->node=node->event_node;
@@ -370,7 +392,7 @@ static int layout_box(const web_page_t *p,size_t start,size_t stop,int available
             out->boxes[i].position=b->position;out->boxes[i].pin_top=top;out->boxes[i].pin_origin=origin;
         }
     }
-    if((b->z_set&&(b->position||flex_item))||b->position==WEB_POSITION_FIXED||b->position==WEB_POSITION_STICKY||b->translate_x||b->translate_y||b->animation_defined||b->transition_ms){
+    if((b->z_set&&(b->position||flex_item))||b->position==WEB_POSITION_FIXED||b->position==WEB_POSITION_STICKY||b->translate_x||b->translate_y||b->animation_defined||b->transition_ms||b->transform_scale){
         out->boxes[ri].stack_context=1;out->boxes[ri].z_index=b->z_set?b->z_index:0;
         for(size_t i=first;i<out->count;i++)if(!out->lines[i].stack_parent)out->lines[i].stack_parent=ri+1;
         for(size_t i=ri+1;i<out->box_count;i++)if(!out->boxes[i].stack_parent)out->boxes[i].stack_parent=ri+1;

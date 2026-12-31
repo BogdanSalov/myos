@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, BASIS, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, GRADIENT, SHADOW, OPACITY, WHITE_SPACE, DECORATION, MIN_HEIGHT, MIN_WIDTH, MAX_HEIGHT, ROW_GAP, COLUMN_GAP, ORDER, SELF_ALIGN, LINE_HEIGHT, VISIBILITY, POINTER_EVENTS, TEXT_TRANSFORM, LIST_STYLE, ASPECT_RATIO, BG_SIZE, BG_POSITION, BG_REPEAT, OVERFLOW_X, OVERFLOW_Y, TEXT_OVERFLOW, TRANSLATE, WRAP, GRID_ROWS, GRID_COL, GRID_ROW, OBJECT_FIT, OBJECT_POSITION, TEXT_INDENT, DECOR_COLOR, DECOR_THICKNESS, FONT_FAMILY, FONT_WEIGHT, FONT_STYLE, CORNER_TL, CORNER_TR, CORNER_BR, CORNER_BL, BORDER_T, BORDER_R, BORDER_B, BORDER_L, BORDER_CT, BORDER_CR, BORDER_CB, BORDER_CL, Z_INDEX, ANIM_NAME, ANIM_DURATION, ANIM_DELAY, ANIM_REPEAT, ANIM_FILL, ANIM_EASE, TRANSITION, PROPERTIES };
+enum { COLOR, BACKGROUND, SCALE, DISPLAY, WIDTH, HEIGHT, MARGIN, MARGIN_R, MARGIN_B, MARGIN_L, PADDING, PADDING_R, PADDING_B, PADDING_L, BORDER, SIZING, DIRECTION, COLUMNS, GAP, MAX_WIDTH, ALIGN, GROW, SHRINK, BASIS, JUSTIFY, CROSS, POSITION, TOP, RIGHT, BOTTOM, LEFT, RADIUS, CONTENT, GRADIENT, SHADOW, OPACITY, WHITE_SPACE, DECORATION, MIN_HEIGHT, MIN_WIDTH, MAX_HEIGHT, ROW_GAP, COLUMN_GAP, ORDER, SELF_ALIGN, LINE_HEIGHT, VISIBILITY, POINTER_EVENTS, TEXT_TRANSFORM, LIST_STYLE, ASPECT_RATIO, BG_SIZE, BG_POSITION, BG_REPEAT, OVERFLOW_X, OVERFLOW_Y, TEXT_OVERFLOW, TRANSLATE, WRAP, GRID_ROWS, GRID_COL, GRID_ROW, OBJECT_FIT, OBJECT_POSITION, TEXT_INDENT, DECOR_COLOR, DECOR_THICKNESS, FONT_FAMILY, FONT_WEIGHT, FONT_STYLE, CORNER_TL, CORNER_TR, CORNER_BR, CORNER_BL, BORDER_T, BORDER_R, BORDER_B, BORDER_L, BORDER_CT, BORDER_CR, BORDER_CB, BORDER_CL, Z_INDEX, ANIM_NAME, ANIM_DURATION, ANIM_DELAY, ANIM_REPEAT, ANIM_FILL, ANIM_EASE, TRANSITION, TRANSFORM_ORIGIN, PROPERTIES };
 typedef struct {
     web_style_t *style;
     int inherited_scale,viewport,inherited_font_px;
@@ -346,8 +346,22 @@ static int logical(match_t *m,const char *name,const char *value,uint64_t rank){
         if(strcmp(name,"overflow-x")&&rank_set(m,OVERFLOW_Y,rank))b->overflow_y=y;
         return 1;
     }
+    if(!strcmp(name,"transform-origin")){
+        char a[32],z[32];int used=0,count=sscanf(value,"%31s %31s %n",a,z,&used);
+        if(count==1)strcpy(z,"center");else if(count!=2||!used||value[used])return 0;
+        int x=0,y=0;
+        if(!strcmp(a,"left"))x=0;else if(!strcmp(a,"center"))x=50;else if(!strcmp(a,"right"))x=100;else if(!simple_length(m,a,&x,&pct)||!pct)return 0;
+        if(!strcmp(z,"top"))y=0;else if(!strcmp(z,"center"))y=50;else if(!strcmp(z,"bottom"))y=100;else if(!simple_length(m,z,&y,&pct)||!pct)return 0;
+        if(rank_set(m,TRANSFORM_ORIGIN,rank)){b->origin_x=x;b->origin_y=y;b->origin_set=1;}return 1;
+    }
     if(!strcmp(name,"transform")||!strcmp(name,"translate")){
-        int x=0,y=0,xp=0,yp=0;
+        int x=0,y=0,xp=0,yp=0,scale=0;
+        if(!strcmp(name,"transform")&&!strncmp(value,"scale(",6)){
+            char *end;double n=strtod(value+6,&end);
+            if(end==value+6||strcmp(end,")")||!(n>=0.25&&n<=4))return 0;
+            scale=(int)(n*1000+0.5);
+            if(rank_set(m,TRANSLATE,rank)){b->transform_scale=scale;b->translate_x=b->translate_y=b->translate_percent=0;}return 1;
+        }
         if(strcmp(value,"none")){
             char a[48],z[48];int used=0;
             if(!strcmp(name,"translate")){
@@ -361,7 +375,7 @@ static int logical(match_t *m,const char *name,const char *value,uint64_t rank){
             }
             if(!signed_length(m,a,&x,&xp)||!signed_length(m,z,&y,&yp))return 0;
         }
-        if(rank_set(m,TRANSLATE,rank)){b->translate_x=x;b->translate_y=y;b->translate_percent=xp|(yp<<1);}
+        if(rank_set(m,TRANSLATE,rank)){b->translate_x=x;b->translate_y=y;b->translate_percent=xp|(yp<<1);b->transform_scale=0;}
         return 1;
     }
     if(!strcmp(name,"grid-template-columns")||!strcmp(name,"grid-template-rows")){
@@ -1200,6 +1214,8 @@ done:
     if(p) lxb_css_parser_destroy(p,true);
     if(memory) lxb_css_memory_destroy(memory,true);
 finish:
+    style->font_local[0]=0;
+    for(unsigned i=0;i<c->font_face_count;i++)if(!strcasecmp(c->font_faces[i].family,style->font_family)){strcpy(style->font_local,c->font_faces[i].local);break;}
     if(style->box.animation_ms&&style->animation_name[0])for(unsigned i=0;i<c->keyframe_count;i++)if(!strcmp(c->keyframes[i].name,style->animation_name)){
         style->box.animation_defined=1;memcpy(style->box.animation_from,c->keyframes[i].from,sizeof(style->box.animation_from));memcpy(style->box.animation_to,c->keyframes[i].to,sizeof(style->box.animation_to));break;
     }
@@ -1213,6 +1229,6 @@ int web_css_keyframe_translation(const char *s,size_t n,int xy[2]){
     if(!s||!n||n>256)return 0;
     char value[257];memcpy(value,s,n);value[n]=0;
     web_style_t style={0};match_t m={.style=&style,.inherited_scale=1,.viewport=1024};
-    if(!logical(&m,"transform",value,1)||style.box.translate_percent)return 0;
+    if(!logical(&m,"transform",value,1)||style.box.translate_percent||style.box.transform_scale)return 0;
     xy[0]=style.box.translate_x;xy[1]=style.box.translate_y;return 1;
 }

@@ -81,7 +81,7 @@ static int measure(const char *s,int scale,void *ctx) {
 static int measure_styled(const char *text,const web_block_t *block,int zoom,void *ctx){
     if(!block->font_px&&!block->font_family[0]&&!block->font_weight&&!block->font_italic)return measure(text,block->scale,ctx);
     unsigned px=(unsigned)(block->font_px?block->font_px:12*block->scale)*zoom;
-    return gui_text_face_width(gui_text_face(block->font_family,block->font_weight,block->font_italic),text,px);
+    return gui_text_face_width(gui_text_face(block->font_local[0]?block->font_local:block->font_family,block->font_weight,block->font_italic),text,px);
 }
 static void reflow(void) {
     browser_tab_t *t = tab();

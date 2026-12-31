@@ -121,6 +121,48 @@ static int namechar(unsigned char c){return isalnum(c)||c=='-'||c=='_';}
 extern int web_css_keyframe_translation(const char *,size_t,int [2]);
 /* Two-endpoint transform keyframes. Other declarations and intermediate
  * offsets are rejected rather than silently reported as animated. */
+static int face_name(const char *s,size_t n,char out[64]){
+    size_t a=ws(s,0,n);n=endws(s,a,n);
+    if(n>a+1&&(s[a]=='"'||s[a]=='\'')&&s[n-1]==s[a]){a++;n--;}
+    if(n<=a||n-a>=64)return 0;
+    for(size_t i=a;i<n;i++)if(s[i]=='\\'||s[i]=='"'||s[i]=='\''||s[i]==','||(unsigned char)s[i]<32)return 0;
+    memcpy(out,s+a,n-a);out[n-a]=0;return 1;
+}
+static void collect_local_faces(web_cascade_t *c,const char *s,size_t n){
+    for(size_t i=0;i<n;){
+        if(s[i]=='"'||s[i]=='\''){i=quoted(s,i,n);continue;}
+        if(i+1<n&&s[i]=='/'&&s[i+1]=='*'){i=comment(s,i,n);continue;}
+        if(s[i]=='{'){size_t e=closing(s,i+1,n,'{','}');i=e<n?e+1:n;continue;}
+        if(n-i<10||strncasecmp(s+i,"@font-face",10)){i++;continue;}
+        size_t brace=ws(s,i+10,n);if(brace>=n||s[brace]!='{'){i+=10;continue;}
+        size_t stop=closing(s,brace+1,n,'{','}');if(stop==n)return;
+        char family[64]={0},local[64]={0};
+        for(size_t j=brace+1;j<stop;){
+            j=ws(s,j,stop);size_t a=j;
+            while(j<stop&&s[j]!=':'&&s[j]!=';')j++;
+            if(j==stop)break;
+            if(s[j]==';'){j++;continue;}
+            size_t key=endws(s,a,j)-a,val=ws(s,j+1,stop),end=val;
+            while(end<stop&&s[end]!=';'){
+                if(s[end]=='"'||s[end]=='\'')end=quoted(s,end,stop);
+                else if(s[end]=='('){size_t e=closing(s,end+1,stop,'(',')');end=e<stop?e+1:stop;}
+                else end++;
+            }
+            size_t last=endws(s,val,end);
+            if(eq(s+a,key,"font-family"))face_name(s+val,last-val,family);
+            else if(eq(s+a,key,"src")&&last-val>=7&&!strncasecmp(s+val,"local(",6)){
+                size_t e=closing(s,val+6,last,'(',')');
+                if(e<last)face_name(s+val+6,e-val-6,local);
+            }
+            j=end<stop?end+1:stop;
+        }
+        if(*family&&*local){
+            unsigned k=0;while(k<c->font_face_count&&strcasecmp(c->font_faces[k].family,family))k++;
+            if(k<32){if(k==c->font_face_count)c->font_face_count++;strcpy(c->font_faces[k].family,family);strcpy(c->font_faces[k].local,local);}
+        }
+        i=stop+1;
+    }
+}
 static void collect_keyframes(web_cascade_t *c,const char *s,size_t n){
     for(size_t i=0;i<n;){
         if(s[i]=='"'||s[i]=='\''){i=quoted(s,i,n);continue;}
@@ -326,6 +368,7 @@ char *web_css_prepare(web_cascade_t *c,const char *s,size_t n,size_t *length) {
     if(f.fail){free(flat);return NULL;}
     collect(c,flat,f.n);
     collect_keyframes(c,flat,f.n);
+    collect_local_faces(c,flat,f.n);
     int has_var=0;
     for(size_t i=0;i+4<=f.n;i++)if(!memcmp(flat+i,"var(",4)){has_var=1;break;}
     if(!has_var){flat[f.n]=0;}
