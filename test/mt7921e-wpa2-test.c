@@ -588,6 +588,31 @@ int main(void) {
         sta_rec[53] == 1U && sta_rec[65] == 1U && sta_rec[67] == 1U &&
         sta_rec[72] == 6U && sta_rec[76] == 1U && sta_rec[78] == 1U;
     check("MT7921 STA_REC_WTBL peer entry on CONNECT only", sta_rec_ok);
+    /* Exercise wire layouts of the newly negotiated HT PHY. */
+    uint8_t ht_cap[MT7921E_HT_CAP_SIZE];
+    mt7921e_ht_info_t ht_peer={0},ht_final={0};
+    check("HT capability and MCS 0-15",mt7921e_ht_local_cap(ht_cap,2,1,1)==0 &&
+        mt7921e_ht_parse_ie(&ht_peer,45U,ht_cap,sizeof(ht_cap))==1 && ht_peer.mcs[0]==255U && ht_peer.mcs[1]==255U &&
+        mt7921e_ht_negotiate(&ht_final,&ht_peer,1,0,0)==0 && ht_final.mcs[1]==0 &&
+        !(ht_final.capability&(MT7921E_HT_CAP_40MHZ|MT7921E_HT_CAP_LDPC)));
+    mt7921e_mcu_station_config_t ht_sta=sta_cfg;ht_sta.ht=ht_peer;ht_sta.band=2U;
+    ht_sta.rcpi=120U;ht_sta.basic_rates=0x15U;ht_sta.legacy_rates=0x3fc0U;
+    check("HT station record includes PHY, RA and nested WTBL HT",mt7921e_mcu_build_sta_rec(sta_rec,sizeof(sta_rec),&ht_sta)==148 &&
+        sta_rec[2]==6U && sta_rec[28]==9U && sta_rec[36]==21U && sta_rec[42]==0x18U &&
+        sta_rec[48]==1U && sta_rec[64]==7U && sta_rec[76]==13U && sta_rec[78]==72U &&
+        sta_rec[82]==5U && sta_rec[128]==2U && sta_rec[132]==1U && sta_rec[140]==13U);
+    ht_sta.connection_state=MT7921E_MCU_CONN_STATE_PORT_SECURE;
+    check("HT port authorization preserves WTBL and keys",mt7921e_mcu_build_sta_rec(sta_rec,sizeof(sta_rec),&ht_sta)==28);
+    uint8_t ht_ch[MT7921E_MCU_CHANNEL_SWITCH_PAYLOAD_SIZE];
+    check("HT40 channel switch",mt7921e_mcu_build_channel_width(ht_ch,sizeof(ht_ch),2U,36U,38U,2U)==(int)sizeof(ht_ch) && ht_ch[0]==36U && ht_ch[1]==38U && ht_ch[2]==1U &&
+        mt7921e_mcu_build_channel_width(ht_ch,sizeof(ht_ch),1U,6U,8U,2U)<0);
+    mt7921e_mcu_bss_config_t ht_bss={.bss_index=2U,.channel_band=2U,.primary_channel=36U,.center_channel=38U,.spatial_streams=2U};
+    uint8_t rlm[MT7921E_MCU_RLM_SIZE];
+    check("HT40 RLM width, streams and secondary channel",mt7921e_mcu_build_rlm(rlm,sizeof(rlm),&ht_bss)==20 && rlm[8]==36U && rlm[9]==38U && rlm[11]==1U && rlm[12]==2U && rlm[13]==3U && rlm[16]==1U);
+    uint8_t wmm[]={0,0x50,0xf2,2,1,1,0,0,3,0xa4,0,0,0x27,0xa4,0,0,0x42,0x43,94,0,0x62,0x32,47,0};
+    mt7921e_edca_ac_t ac[4];uint8_t edca[MT7921E_MCU_EDCA_SIZE];
+    check("AP WMM parameters and firmware EDCA",mt7921e_wmm_parse(wmm,sizeof(wmm),ac)==0 && ac[0].cw_min==15U && ac[0].cw_max==1023U && ac[2].txop==94U &&
+        mt7921e_mcu_build_edca(edca,sizeof(edca),2U,1U,ac)==44 && edca[4]==94U && edca[40]==2U && edca[41]==1U && edca[42]==1U);
     sta_cfg.connection_state = MT7921E_MCU_CONN_STATE_PORT_SECURE;
     sta_cfg.wlan_index = 0x400U;
     int sta_reject_wlan = mt7921e_mcu_build_sta_basic(

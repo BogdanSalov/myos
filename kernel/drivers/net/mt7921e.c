@@ -1377,6 +1377,10 @@ static int mt7921e_connect_start(const wifi_connect_request_t *request) {
     bss_config.connection_state = MT7921E_MCU_BSS_STATE_CONNECTED;
     bss_config.dtim_period = bss.dtim_period ? bss.dtim_period : 1U;
     bss_config.phy_mode = bss.band == 1U ? 0x06U : 0x01U;
+    bss_config.channel_band=bss.band;
+    bss_config.primary_channel=bss.channel;
+    bss_config.center_channel=bss.channel;
+    bss_config.spatial_streams=mt7921e_capabilities.spatial_streams;
     /* Keep initial authentication legacy; switch the BSS PHY after HT negotiation. */
     int ht_requested = mt7921e_capabilities.ht && bss.qos && bss.ht.present && bss.ht.mcs[0] &&
         (bss.ht.primary_channel==0U || bss.ht.primary_channel==bss.channel);
@@ -1720,6 +1724,7 @@ static void mt7921e_connect_worker(uint64_t now_ns) {
                     if(rate&128U)station.basic_rates|=(uint16_t)(1U<<(station.band==2U?j-4U:j));
                 }
             }
+            snapshot.bss_config.center_channel=ht_center;
             snapshot.bss_config.phy_mode|=station.band==1U?0x08U:0x10U;
             snapshot.bss_config.non_ht_basic_phy=station.band==1U?0x03U:0x08U;
         }

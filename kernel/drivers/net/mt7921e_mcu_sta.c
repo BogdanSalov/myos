@@ -70,6 +70,21 @@ static void put_le32(uint8_t *p, uint32_t value) {
     p[3] = (uint8_t)(value >> 24);
 }
 
+/* Separate UNI BSS_INFO_RLM command: keep firmware BSS width in sync with RF. */
+int mt7921e_mcu_build_rlm(void *output,size_t capacity,const mt7921e_mcu_bss_config_t *c) {
+    if(!output||!c||capacity<MT7921E_MCU_RLM_SIZE||
+       (c->channel_band!=1U&&c->channel_band!=2U)||!c->primary_channel||
+       !c->spatial_streams||c->spatial_streams>2U)return -1;
+    int delta=(int)c->center_channel-c->primary_channel;
+    if(delta && (c->channel_band!=2U||(delta!=2&&delta!=-2)))return -1;
+    uint8_t *p=output;memset(p,0,MT7921E_MCU_RLM_SIZE);
+    p[0]=c->bss_index;put_le16(p+4,2U);put_le16(p+6,16U);
+    p[8]=c->primary_channel;p[9]=c->center_channel;p[11]=delta?1U:0U;
+    p[12]=c->spatial_streams;p[13]=(uint8_t)((1U<<c->spatial_streams)-1U);
+    p[14]=1U;p[15]=delta?4U:0U;p[16]=delta>0?1U:delta<0?3U:0U;
+    p[17]=c->channel_band-1U;return MT7921E_MCU_RLM_SIZE;
+}
+
 /* CE SET_EDCA uses firmware slot order VI, VO, BE, BK. */
 int mt7921e_mcu_build_edca(void *output,size_t capacity,uint8_t bss,uint8_t wmm,
                            const mt7921e_edca_ac_t ac[4]) {

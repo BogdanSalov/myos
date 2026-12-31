@@ -784,9 +784,15 @@ int mt7921e_mcu_configure_bss(const mt7921e_mcu_bss_config_t *config,
     uint8_t *q=payload+length;memset(q,0,8U);
     q[0]=15U;q[2]=8U;q[4]=config->connection_state==MT7921E_MCU_BSS_STATE_CONNECTED?config->qos:0U;
     length+=8;
+    int rc=mt7921e_mcu_send_uni(MT7921E_MCU_UNI_BSS_INFO_UPDATE,
+                                MT7921E_MCU_F_SET,payload,(size_t)length,timeout_ms);
+    if(rc<0 || !config->primary_channel || config->connection_state!=MT7921E_MCU_BSS_STATE_CONNECTED)
+        return rc;
+    uint8_t rlm[MT7921E_MCU_RLM_SIZE];
+    length=mt7921e_mcu_build_rlm(rlm,sizeof(rlm),config);
+    if(length<0)return -1;
     return mt7921e_mcu_send_uni(MT7921E_MCU_UNI_BSS_INFO_UPDATE,
-                                MT7921E_MCU_F_SET, payload,
-                                (size_t)length, timeout_ms);
+                                MT7921E_MCU_F_SET,rlm,(size_t)length,timeout_ms);
 }
 
 int mt7921e_mcu_set_edca(uint8_t bss,uint8_t wmm,const mt7921e_edca_ac_t ac[4],uint32_t timeout_ms) {

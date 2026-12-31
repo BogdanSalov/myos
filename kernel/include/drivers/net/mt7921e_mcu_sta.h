@@ -52,6 +52,7 @@ typedef struct {
     uint8_t phy_mode;
     uint8_t phy_mode_ext;
     uint8_t link_index;
+    uint8_t channel_band,primary_channel,center_channel,spatial_streams;
     uint16_t wlan_index; /* Interface WTBL entry; used for BMC TX and STA idx. */
     uint16_t beacon_interval;
     uint16_t non_ht_basic_phy;
@@ -100,6 +101,8 @@ int mt7921e_mcu_install_ccmp_key(uint8_t bss_index, uint16_t wlan_index,
                                  const uint8_t key[16], uint32_t timeout_ms);
 
 /* Send BSS_INFO_UPDATE / STA_REC_UPDATE and wait for firmware acknowledgement. */
+#define MT7921E_MCU_RLM_SIZE 20U
+int mt7921e_mcu_build_rlm(void *,size_t,const mt7921e_mcu_bss_config_t *);
 #define MT7921E_MCU_EDCA_SIZE 44U
 int mt7921e_mcu_build_edca(void *,size_t,uint8_t,uint8_t,const mt7921e_edca_ac_t[4]);
 int mt7921e_mcu_set_edca(uint8_t bss,uint8_t wmm,const mt7921e_edca_ac_t ac[4],uint32_t timeout_ms);
