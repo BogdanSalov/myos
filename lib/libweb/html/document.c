@@ -83,9 +83,9 @@ static int resource(parser_t *p,const char *url,web_resource_kind_t kind,web_res
 }
 /* Reserve critical slots independently of images. Discover all resource
  * kinds in one pass, then start a single prioritized parallel batch. */
-#define PREFETCH_STYLES 4
-#define PREFETCH_SCRIPTS 16
-#define PREFETCH_IMAGES 20
+#define PREFETCH_STYLES 12
+#define PREFETCH_SCRIPTS 32
+#define PREFETCH_IMAGES 48
 typedef struct {
     web_resource_request_t styles[PREFETCH_STYLES],scripts[PREFETCH_SCRIPTS],images[PREFETCH_IMAGES];
     size_t ns,nj,ni;
@@ -181,7 +181,7 @@ static void sheets(parser_t *p,lxb_dom_node_t *n,unsigned depth) {
         } else if(tag==LXB_TAG_LINK && screen) {
             const char *rel=attr(n,"rel",&len);
             if(rel && len==10 && !strncasecmp(rel,"stylesheet",10) &&
-               p->requests<4) {
+               p->requests<PREFETCH_STYLES) {
                 char *url=stylesheet_url(p,n);
                 web_response_t r;
                 if(!resource(p,url,WEB_RESOURCE_STYLE,&r)) {

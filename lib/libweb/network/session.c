@@ -9,8 +9,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <stdio.h>
 
-#define CACHE_MAX 48
+#define CACHE_MAX 96
 #define CACHE_BYTES_MAX (48u*1024u*1024u)
 #define WORKERS 4
 typedef struct {
@@ -22,7 +23,7 @@ typedef struct {
 struct web_session {
     CURLSH *cookies;
     /* Each lane is owned by at most one worker. Never share a live easy handle. */
-    CURL *clients[WORKERS];
+    CURL *clients[WORKERS],*anonymous[WORKERS];
     pthread_mutex_t locks[CURL_LOCK_DATA_LAST];
     char *origin,*base;
     int passive;
@@ -49,6 +50,8 @@ static void reset_origin(web_session_t *s,const char *url) {
     for(unsigned i=0;i<WORKERS;i++) {
         if(s->clients[i]) curl_easy_cleanup(s->clients[i]);
         s->clients[i]=NULL;
+        if(s->anonymous[i])curl_easy_cleanup(s->anonymous[i]);
+        s->anonymous[i]=NULL;
     }
     if(s->cookies) curl_share_cleanup(s->cookies);
     s->cookies=NULL; free(s->origin); s->origin=url?strdup(url):NULL;
@@ -84,9 +87,9 @@ void web_session_destroy(web_session_t *s) {
 }
 static CURL *client_for(web_session_t *s,unsigned lane,CURLSH *cookies) {
     /* Credential-free cross-origin requests must not reuse cookie-bearing handles. */
-    if(!cookies) return NULL;
-    if(!s->clients[lane]) s->clients[lane]=curl_easy_init();
-    return s->clients[lane];
+    CURL **slot=cookies?&s->clients[lane]:&s->anonymous[lane];
+    if(!*slot)*slot=curl_easy_init();
+    return *slot;
 }
 int web_session_fetch(web_session_t *s,const char *url,const int *cancel,web_response_t *out) {
     if(!s) return web_fetch(url,cancel,out);
@@ -126,8 +129,8 @@ int web_resource_allowed(const char *base,const char *url,web_resource_kind_t ki
 static int mime_ok(const char *mime,web_resource_kind_t kind) {
     if(!mime) return 0;
     if(kind==WEB_RESOURCE_IMAGE) return !strncasecmp(mime,"image/",6);
-    const char *types[]={"text/css","text/javascript","application/javascript","application/ecmascript","text/ecmascript"};
-    size_t first=kind==WEB_RESOURCE_STYLE?0:1, end=kind==WEB_RESOURCE_STYLE?1:5;
+    const char *types[]={"text/css","text/javascript","application/javascript","application/ecmascript","text/ecmascript","application/x-javascript","text/jscript","text/livescript","text/x-javascript","text/x-ecmascript","application/x-ecmascript","text/javascript1.0","text/javascript1.1","text/javascript1.2","text/javascript1.3","text/javascript1.4","text/javascript1.5"};
+    size_t first=kind==WEB_RESOURCE_STYLE?0:1, end=kind==WEB_RESOURCE_STYLE?1:sizeof(types)/sizeof(types[0]);
     for(size_t i=first;i<end;i++) {
         size_t n=strlen(types[i]);
         if(!strncasecmp(mime,types[i],n) && (!mime[n] || mime[n]==';' || mime[n]==' ')) return 1;
@@ -147,7 +150,9 @@ static void transfer(web_session_t *s,cache_entry_t *e,const int *cancel,unsigne
             }
         }
     }
+    long status=e->response.status;char reason[96];snprintf(reason,sizeof(reason),"%s",e->response.mime?e->response.mime:"no MIME");
     web_response_free(&e->response);
+    snprintf(e->response.error,sizeof(e->response.error),"HTTP %ld or resource policy/budget (%s)",status,reason);
 }
 static cache_entry_t *find(web_session_t *s,const char *url,web_resource_kind_t kind) {
     size_t count=__atomic_load_n(&s->count,__ATOMIC_ACQUIRE);
@@ -195,7 +200,11 @@ static int get_resource(web_session_t *s,const char *base,const char *url,web_re
     cache_entry_t *e=find(s,url,kind);
     if(!e && cache_only) return -1;
     if(!e) { e=add(s,url,kind); if(!e) return -1; transfer(s,e,cancel,0); }
-    if(!__atomic_load_n(&e->ok,__ATOMIC_ACQUIRE)) return -1;
+    if(!__atomic_load_n(&e->ok,__ATOMIC_ACQUIRE)){
+        /* Failure text is only read by the exclusive, joined loader. */
+        if(!cache_only)snprintf(out->error,sizeof(out->error),"%s",e->response.error);
+        return -1;
+    }
     const web_response_t *r=&e->response;
     out->body=malloc(r->size+1); out->url=strdup(r->url); out->mime=strdup(r->mime);
     if(!out->body || !out->url || !out->mime) { web_response_free(out); return -1; }

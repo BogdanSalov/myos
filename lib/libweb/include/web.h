@@ -15,13 +15,13 @@ extern "C" {
 #define WEB_BLOCK_MAX 8192u
 #define WEB_LINE_MAX 16384u
 #define WEB_TRANSPARENT UINT32_MAX
-#define WEB_RESOURCE_MAX 32u
+#define WEB_RESOURCE_MAX 64u
 #define WEB_FORM_MAX 128u
 #define WEB_FORM_VALUE_MAX 4095u
 #define WEB_IMAGE_PIXELS (2u*1024u*1024u)
 
 typedef struct {
-    char *body, *url, *mime;
+    char *body, *url, *mime,*redirect;
     size_t size;
     long status;
     int has_csp; /* 0 absent, 1 captured, 2 invalid/overflow */

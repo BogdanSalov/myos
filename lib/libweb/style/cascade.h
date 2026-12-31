@@ -15,7 +15,7 @@ typedef struct {
     web_box_style_t box;
 } web_style_t;
 
-#define WEB_SHEET_MAX 8
+#define WEB_SHEET_MAX 16
 #define WEB_RULE_MAX 2048
 #define WEB_CSS_BYTES_MAX (512u * 1024u)
 #define WEB_CSS_CHECK_MAX 2000000u

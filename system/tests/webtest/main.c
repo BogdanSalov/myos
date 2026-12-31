@@ -299,6 +299,20 @@ static int extended_html_css(void){
     web_layout_t layout={0};CHECK(!web_layout(&p,800,measure,NULL,&layout));
     web_layout_free(&layout);web_page_free(&p);return 0;
 }
+static int dom_legacy(void){
+    char html[]="<p id='out'>Old</p><div id='source'><b name='n'>Hello</b></div><script>"
+        "if(!document.implementation.hasFeature('HTML','2.0')||!(document.implementation instanceof DOMImplementation))throw Error('implementation');"
+        "const d=document.getElementById('source');const c=d.cloneNode(true);"
+        "if(c===d||c.firstChild===d.firstChild||c.textContent!=='Hello')throw Error('clone');"
+        "if(document.getElementsByName('n').length!==1)throw Error('name');"
+        "d.appendChild(document.createComment('comment'));if(d.lastChild.nodeType!==8)throw Error('comment');"
+        "if(d.childElementCount!==1||!d.toggleAttribute('hidden')||d.toggleAttribute('hidden'))throw Error('element API');"
+        "document.getElementById('out').textContent='Legacy OK';</script>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(!p.script_errors&&text_block(&p,"Legacy OK")!=SIZE_MAX);
+    web_page_free(&p);return 0;
+}
 static int web_interfaces(void){
     char html[]="<p id='out'>Old</p><img id='pic' alt='Photo' width='30'><form name='f'><input name='q'></form>"
         "<script>const img=document.getElementById('pic');"
@@ -587,6 +601,7 @@ int main(void) {
     CHECK(!dynamic_script());
     CHECK(!event_loop());
     CHECK(!web_interfaces());
+    CHECK(!dom_legacy());
     CHECK(!extended_html_css());
     CHECK(!boxes());
     CHECK(!sizing_alignment());

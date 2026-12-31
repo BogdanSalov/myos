@@ -7,6 +7,7 @@
 #include <lexbor/html/interfaces/element.h>
 #include <lexbor/html/serialize.h>
 #include <lexbor/dom/interfaces/attr.h>
+#include <lexbor/dom/interfaces/character_data.h>
 #include <lexbor/css/css.h>
 #include <lexbor/selectors/selectors.h>
 #include <pthread.h>
@@ -219,6 +220,37 @@ static JSValue create_element(JSContext *ctx,JSValueConst self,int argc,JSValueC
 }
 static JSValue create_text(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
     return make_node(ctx,self,argc,argv,1);
+}
+static JSValue create_comment(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
+    if(!node(ctx,self))return JS_EXCEPTION;
+    if(!argc)return JS_ThrowTypeError(ctx,"comment text required");
+    size_t len=0;const char *v=JS_ToCStringLen(ctx,&len,argv[0]);if(!v)return JS_EXCEPTION;
+    if(mutation(ctx,len)){JS_FreeCString(ctx,v);return JS_EXCEPTION;}
+    lxb_dom_node_t *n=lxb_dom_interface_node(lxb_dom_document_create_comment(&state(ctx)->dom->dom_document,(const lxb_char_t *)v,len));
+    JS_FreeCString(ctx,v);return n?web_dom_wrap(ctx,n):JS_ThrowInternalError(ctx,"comment allocation failed");
+}
+static int clone_budget(lxb_dom_node_t *n,unsigned depth,unsigned *count,size_t *bytes,int deep){
+    if(depth>64||++*count>512)return -1;
+    if(n->type==LXB_DOM_NODE_TYPE_TEXT||n->type==LXB_DOM_NODE_TYPE_COMMENT){
+        size_t len=((lxb_dom_character_data_t *)n)->data.length;
+        if(len>32768-*bytes)return -1;*bytes+=len;
+    }else if(n->type==LXB_DOM_NODE_TYPE_ELEMENT){
+        for(lxb_dom_attr_t *a=lxb_dom_element_first_attribute(lxb_dom_interface_element(n));a;a=a->next){
+            size_t len=0;lxb_dom_attr_value(a,&len);
+            if(len>32768-*bytes||++*count>512)return -1;*bytes+=len;
+        }
+    }
+    if(deep)for(lxb_dom_node_t *c=n->first_child;c;c=c->next)if(clone_budget(c,depth+1,count,bytes,1))return -1;
+    return 0;
+}
+static JSValue clone_node(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
+    lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
+    if(structural(n))return JS_ThrowTypeError(ctx,"document structure cannot be cloned");
+    int deep=argc?JS_ToBool(ctx,argv[0]):0;if(deep<0)return JS_EXCEPTION;
+    unsigned count=0;size_t bytes=0;
+    if(clone_budget(n,0,&count,&bytes,deep)||mutation(ctx,bytes))return JS_ThrowRangeError(ctx,"clone budget");
+    lxb_dom_node_t *copy=lxb_dom_node_clone(n,deep);
+    return copy?web_dom_wrap(ctx,copy):JS_ThrowInternalError(ctx,"clone failed");
 }
 static JSValue change_child(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv,int remove) {
     lxb_dom_node_t *n=node(ctx,self); if(!n) return JS_EXCEPTION;
@@ -528,6 +560,7 @@ static const JSCFunctionListEntry methods[]={
     JS_CFUNC_DEF("getAttributeNames",0,attribute_names),
     JS_CFUNC_DEF("getElementById",1,by_id), JS_CFUNC_DEF("querySelector",1,query_one),
     JS_CFUNC_DEF("querySelectorAll",1,query_all), JS_CFUNC_DEF("createElement",1,create_element),
+    JS_CFUNC_DEF("cloneNode",1,clone_node), JS_CFUNC_DEF("createComment",1,create_comment),
     JS_CFUNC_DEF("createTextNode",1,create_text), JS_CFUNC_DEF("appendChild",1,append_child),
     JS_CFUNC_DEF("removeChild",1,remove_child), JS_CFUNC_DEF("getAttribute",1,get_attr),
     JS_CFUNC_DEF("hasAttribute",1,has_attr), JS_CFUNC_DEF("setAttribute",2,set_attr), JS_CFUNC_DEF("removeAttribute",1,remove_attr)
