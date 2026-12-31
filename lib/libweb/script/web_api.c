@@ -352,7 +352,7 @@ static const char bootstrap[] =
 "function Image(width,height){const el=document.createElement(\"img\");if(width!==undefined)el.width=width;if(height!==undefined)el.height=height;return el;}\n"
 "Image.prototype=imageProto;globalThis.Image=Image;\n"
 "for(const n of [\"name\",\"placeholder\"])for(const i of [3,5,6,7,8])reflected(constructors[i].prototype,n);\n"
-"for(const i of [3,6,7])Object.defineProperty(constructors[i].prototype,\"value\",{get(){return this.__formValue??(this.localName===\"textarea\"?this.textContent:this.getAttribute(\"value\")??(this.localName===\"input\"&&[\"checkbox\",\"radio\"].includes(this.type.toLowerCase())?\"on\":\"\"));},set(v){v=scalarString(v);if(!this.__setFormValue(v)){if(this.localName===\"textarea\")this.textContent=v;else this.setAttribute(\"value\",v);}},configurable:true});\n"
+"for(const i of [3,6,7])Object.defineProperty(constructors[i].prototype,\"value\",{get(){return this.__formValue??(this.localName===\"textarea\"?this.textContent:this.getAttribute(\"value\")??(this.localName===\"input\"&&[\"checkbox\",\"radio\"].includes(this.type.toLowerCase())?\"on\":\"\"));},set(v){v=v===null&&this.localName!==\"select\"?\"\":scalarString(v);if(!this.__setFormValue(v)){if(this.localName===\"textarea\")this.textContent=v;else this.setAttribute(\"value\",v);}},configurable:true});\n"
 "for(const i of [5,8])reflected(constructors[i].prototype,\"value\");\n"
 "Object.defineProperty(constructors[7].prototype,\"selectedIndex\",{get(){return this.__formSelected;},set(v){this.__formSelected=v;},configurable:true});\n"
 "\n"
