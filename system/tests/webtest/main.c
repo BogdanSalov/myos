@@ -389,6 +389,21 @@ static int observers_and_geometry(void) {
     CHECK(!p.script_errors&&text_block(&p,"Scroll OK")!=SIZE_MAX);
     web_layout_free(&layout);web_page_free(&p);return 0;
 }
+/* A hostile initial script or lifecycle callback must not prevent the
+ * document from becoming available to the browser loader. */
+static int script_initial_loading_watchdog(void) {
+    char html[]="<p>Initial page survives</p>"
+        "<script>for(;;){}</script>"
+        "<script>document.addEventListener('DOMContentLoaded',()=>{for(;;){}});"
+        "window.addEventListener('load',()=>{for(;;){}});</script>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};
+    CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(text_block(&p,"Initial page survives")!=SIZE_MAX);
+    CHECK(p.script_errors>0);
+    web_page_free(&p);
+    return 0;
+}
 static int script_watchdog(void) {
     char html[]="<p>Page survives</p><script>setInterval(()=>{while(true){}},16);</script>";
     web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
@@ -977,6 +992,7 @@ int main(void) {
     CHECK(!event_capture());
     CHECK(!dynamic_script());
     CHECK(!event_loop());
+    CHECK(!script_initial_loading_watchdog());
     CHECK(!script_watchdog());
     CHECK(!script_render_invalidation());
     CHECK(!script_idle_and_styles());
