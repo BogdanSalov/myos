@@ -17,7 +17,7 @@ typedef struct {
     int line_height,hidden,pointer_none,transform,list_style;
     int letter_spacing,word_spacing,vertical_align,line_clamp;
     int text_indent,decoration_thickness;uint32_t decoration_color;int decoration_color_set;
-    char bg_url[1024],animation_name[64];
+    char bg_url[1024],animation_name[64],svg_fill[96],svg_stroke[96];
     const char *href;
     void *event_node;
     web_box_style_t box;

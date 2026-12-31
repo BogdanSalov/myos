@@ -456,7 +456,7 @@ static void inline_svg(parser_t *p,lxb_dom_node_t *n,web_style_t style) {
     svg_buffer_t buffer={.data=malloc(131072)};
     if(!buffer.data){p->page->resources_failed++;return;}
     if(lxb_html_serialize_tree_cb(n,svg_bytes,&buffer)!=LXB_STATUS_OK ||
-       web_svg_decode(buffer.data,buffer.used,WEB_IMAGE_PIXELS-p->pixels,&b->pixels))
+       web_svg_decode_styled(buffer.data,buffer.used,WEB_IMAGE_PIXELS-p->pixels,&b->pixels,style.color,style.svg_fill,style.svg_stroke))
         p->page->resources_failed++;
     else p->pixels+=(size_t)b->pixels.width*b->pixels.height;
     free(buffer.data);

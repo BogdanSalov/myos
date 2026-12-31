@@ -751,6 +751,12 @@ static int css_shorthand_text(void){
     CHECK(!web_parse(&r,&p));size_t i=text_block(&p,"Styled");CHECK(i!=SIZE_MAX&&p.blocks[i].font_px==20&&p.blocks[i].font_italic&&p.blocks[i].font_weight==700&&p.blocks[i].letter_spacing==2&&p.blocks[i].word_spacing==3);
     web_page_free(&p);return 0;
 }
+static int svg_references(void){
+    char html[]="<svg width='12' height='12' style='color:red;fill:currentColor'><defs><g id='tile'><rect width='4' height='4'/></g></defs><use href='#tile' x='2' y='2'/></svg>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};web_page_t p={0};CHECK(!web_parse(&r,&p));
+    int found=0;for(size_t i=0;i<p.count;i++)if(p.blocks[i].pixels.rgba){const gd_rgba_t *v=&p.blocks[i].pixels;CHECK(v->width==12&&v->height==12);const unsigned char *pixel=v->rgba+(3*v->width+3)*4;CHECK(pixel[0]>240&&pixel[1]<10&&pixel[2]<10&&pixel[3]>240);found=1;}
+    CHECK(found);web_page_free(&p);return 0;
+}
 int main(void) {
     CHECK(web_init()==0);
     char *url=web_url("https://example.com/a/b","../next");
@@ -832,6 +838,7 @@ int main(void) {
     CHECK(!scoped_css());
     CHECK(!root_layout());
     CHECK(!css_shorthand_text());
+    CHECK(!svg_references());
     CHECK(!image_and_text_properties());
     web_shutdown();
     puts("webtest: OK");
