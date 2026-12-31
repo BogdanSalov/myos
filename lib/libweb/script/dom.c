@@ -684,8 +684,52 @@ static JSValue geometry(JSContext *ctx,JSValueConst self,int argc,JSValueConst *
     for(unsigned i=0;i<11;i++)if(JS_SetPropertyUint32(ctx,out,i,JS_NewFloat64(ctx,values[i]))<0){JS_FreeValue(ctx,out);return JS_EXCEPTION;}
     return out;
 }
+static JSValue compat_mode(JSContext *ctx,JSValueConst self){
+    if(!node(ctx,self))return JS_EXCEPTION;
+    return JS_NewString(ctx,state(ctx)->dom->dom_document.compat_mode==LXB_DOM_DOCUMENT_CMODE_QUIRKS?"BackCompat":"CSS1Compat");
+}
+static JSValue window_metrics(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
+    (void)self;(void)argc;(void)argv;
+    web_script_t *s=state(ctx);web_document_t *d=s->document;
+    web_window_metrics_t m=d?d->window:(web_window_metrics_t){0};
+    int w=s->viewport,h=d&&d->viewport_height>0?d->viewport_height:768;
+    double v[]={w,h,m.outer_width>0?m.outer_width:w,m.outer_height>0?m.outer_height:h,
+        m.screen_x,m.screen_y,m.screen_width,m.screen_height,m.avail_width,m.avail_height,
+        m.color_depth,m.device_pixel_ratio>0?m.device_pixel_ratio:1,
+        0,d?d->page_scroll/(double)(d->page_zoom>0?d->page_zoom:1):0};
+    JSValue out=JS_NewArray(ctx);if(JS_IsException(out))return out;
+    for(unsigned i=0;i<sizeof(v)/sizeof(*v);i++)if(JS_SetPropertyUint32(ctx,out,i,JS_NewFloat64(ctx,v[i]))<0){JS_FreeValue(ctx,out);return JS_EXCEPTION;}
+    return out;
+}
+static JSValue box_metrics(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
+    (void)self;if(!argc)return JS_ThrowTypeError(ctx,"element required");
+    lxb_dom_node_t *n=node(ctx,argv[0]);if(!n)return JS_EXCEPTION;
+    if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT)return JS_ThrowTypeError(ctx,"element required");
+    double v[12]={0};lxb_dom_node_t *parent=NULL;
+    if(web_document_box_metrics(state(ctx),n,v,&parent)){memset(v,0,sizeof(v));parent=NULL;}
+    JSValue out=JS_NewArray(ctx);if(JS_IsException(out))return out;
+    for(unsigned i=0;i<12;i++)if(JS_SetPropertyUint32(ctx,out,i,JS_NewFloat64(ctx,v[i]))<0){JS_FreeValue(ctx,out);return JS_EXCEPTION;}
+    if(JS_SetPropertyUint32(ctx,out,12,web_dom_wrap(ctx,parent))<0){JS_FreeValue(ctx,out);return JS_EXCEPTION;}
+    return out;
+}
+static JSValue request_scroll(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
+    (void)self;web_document_t *d=state(ctx)->document;
+    if(!d||argc<3)return JS_UNDEFINED;
+    lxb_dom_node_t *n=NULL;
+    if(!JS_IsNull(argv[0])){n=node(ctx,argv[0]);if(!n)return JS_EXCEPTION;}
+    int32_t axis=0;double value=0;
+    if(JS_ToInt32(ctx,&axis,argv[1])||JS_ToFloat64(ctx,&value,argv[2]))return JS_EXCEPTION;
+    if(axis!=0&&axis!=1)return JS_UNDEFINED;
+    int v=value>0?(value>1000000?1000000:(int)value):0;
+    unsigned i=0;
+    for(;i<d->scroll_request_count;i++)if(d->scroll_requests[i].node==n&&d->scroll_requests[i].axis==axis)break;
+    if(i==32)return JS_UNDEFINED;
+    if(i==d->scroll_request_count)d->scroll_request_count++;
+    d->scroll_requests[i].node=n;d->scroll_requests[i].axis=axis;d->scroll_requests[i].value=v;
+    return JS_UNDEFINED;
+}
 static const JSCFunctionListEntry methods[]={
-    JS_CGETSET_DEF("body",body,NULL), JS_CGETSET_DEF("head",head,NULL), JS_CGETSET_DEF("documentElement",root,NULL),
+    JS_CGETSET_DEF("compatMode",compat_mode,NULL), JS_CGETSET_DEF("body",body,NULL), JS_CGETSET_DEF("head",head,NULL), JS_CGETSET_DEF("documentElement",root,NULL),
     JS_CGETSET_DEF("namespaceURI",namespace_uri,NULL), JS_CGETSET_DEF("nodeName",node_name,NULL), JS_CGETSET_DEF("tagName",tag_name,NULL), JS_CGETSET_DEF("localName",local_name,NULL),
     JS_CGETSET_DEF("ownerDocument",owner_document,NULL), JS_CGETSET_DEF("lastChild",last_child,NULL),
     JS_CGETSET_DEF("previousSibling",previous_sibling,NULL), JS_CGETSET_DEF("childNodes",child_nodes,NULL),
@@ -732,6 +776,9 @@ int web_dom_install(web_script_t *s) {
        JS_SetPropertyStr(ctx,global,"__webCSSMedia",JS_NewCFunction(ctx,css_media,"media",1))<0 ||
        JS_SetPropertyStr(ctx,global,"__webViewport",JS_NewCFunction(ctx,viewport_width,"viewport",0))<0 ||
        JS_SetPropertyStr(ctx,global,"__webGeometry",JS_NewCFunction(ctx,geometry,"geometry",1))<0 ||
+       JS_SetPropertyStr(ctx,global,"__webWindowMetrics",JS_NewCFunction(ctx,window_metrics,"windowMetrics",0))<0 ||
+       JS_SetPropertyStr(ctx,global,"__webBoxMetrics",JS_NewCFunction(ctx,box_metrics,"boxMetrics",1))<0 ||
+       JS_SetPropertyStr(ctx,global,"__webScroll",JS_NewCFunction(ctx,request_scroll,"scroll",3))<0 ||
        JS_SetPropertyStr(ctx,global,"__webComputedStyle",JS_NewCFunction(ctx,computed_style,"computed",1))<0)goto done;
     /* Do not expose blocking Atomics or shared memory before web isolation. */
     if(JS_SetPropertyStr(ctx,global,"Atomics",JS_UNDEFINED)<0 ||
