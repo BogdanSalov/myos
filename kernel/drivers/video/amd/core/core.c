@@ -3,6 +3,7 @@
  * Default probe is read-only; explicit late hardware tests are separate.
  */
 #include "amd_internal.h"
+#include "psp/psp_regs.h"
 #include <drivers/amd_gpu.h>
 #include <boot_info.h>
 #include <mm/paging.h>
@@ -262,6 +263,18 @@ void amd_gpu_firmware_init(void) {
                             gpu->psp_hw.ring_result = amd_psp_ring_start(gpu);
                             printk(KERN_INFO "amdgpu: PSP GPCOM ring initialization: %s (no command submitted)\n",
                                    amd_hw_status_name(gpu->psp_hw.ring_result));
+                            if(gpu->psp_hw.ring_result != AMD_HW_READY) {
+                                uint32_t cmd=0xffffffffU, rp=0xffffffffU, wp=0xffffffffU;
+                                uint32_t lo=0xffffffffU, hi=0xffffffffU, size=0xffffffffU;
+                                (void)amd_soc15_read(gpu, AMD_PSP_MP0_SEG, AMD_PSP_MSG_CMD, &cmd);
+                                (void)amd_soc15_read(gpu, AMD_PSP_MP0_SEG, AMD_PSP_MSG_RPTR, &rp);
+                                (void)amd_soc15_read(gpu, AMD_PSP_MP0_SEG, AMD_PSP_MSG_WPTR, &wp);
+                                (void)amd_soc15_read(gpu, AMD_PSP_MP0_SEG, AMD_PSP_MSG_BASE_LO, &lo);
+                                (void)amd_soc15_read(gpu, AMD_PSP_MP0_SEG, AMD_PSP_MSG_BASE_HI, &hi);
+                                (void)amd_soc15_read(gpu, AMD_PSP_MP0_SEG, AMD_PSP_MSG_SIZE, &size);
+                                printk(KERN_INFO "amdgpu: PSP ring failure CMD=%08x RPTR=%08x WPTR=%08x base=%08x:%08x size=%08x unsafe=%d\n",
+                                       cmd, rp, wp, hi, lo, size, gpu->hw_unsafe);
+                            }
                             if(gpu->psp_hw.ring_result == AMD_HW_READY && (psp_query || psp_load || tmr_setup)) {
                                 if(psp_query)gpu->psp_command_result=amd_psp_query(gpu);
                                 if(psp_load || tmr_setup) {
