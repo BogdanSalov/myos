@@ -503,7 +503,7 @@ static void walk(parser_t *p,lxb_dom_node_t *n,web_style_t style,unsigned depth)
            tag==LXB_TAG_IFRAME || tag==LXB_TAG_OBJECT || tag==LXB_TAG_HEAD) continue;
         if(lxb_dom_element_has_attribute(lxb_dom_interface_element(n),(const lxb_char_t *)"hidden",6)) continue;
         web_style_t inner=style; inner.parent_display=style.display;inner.display=WEB_DISPLAY_DEFAULT; inner.box=(web_box_style_t){0};inner.background=WEB_TRANSPARENT;inner.background_alpha_set=0;inner.bg_url[0]=0;inner.animation_name[0]=0;inner.vertical_align=0;inner.line_clamp=0;
-        if(p->page->document && p->page->document->script) inner.event_node=n;
+        if(p->page->document) inner.event_node=n;
         html_defaults(tag,&inner);
         if(tag==LXB_TAG_NOSCRIPT&&p->page->document&&p->page->document->script)continue;
         if(tag==LXB_TAG_H1 || tag==LXB_TAG_H2) {inner.scale=2;inner.font_px=24;}
@@ -644,7 +644,9 @@ static void render_html(parser_t *p,lxb_html_document_t *doc,web_style_t normal)
         p->cascade.csp=p->csp;p->cascade.base=p->base;
         if(p->page->document && p->page->document->viewport>0)p->cascade.viewport=p->page->document->viewport;
         if(p->page->document&&p->page->document->viewport_height>0)p->cascade.viewport_height=p->page->document->viewport_height;
+        if(p->page->document){web_document_t *d=p->page->document;p->cascade.hover=d->hover;p->cascade.active=d->active;p->cascade.focus=d->focus;p->cascade.keyboard_focus=d->keyboard_focus;}
         sheets(p,lxb_dom_interface_node(doc)->first_child,0);
+        if(p->page->document)p->page->document->state_rules=p->cascade.state_rules;
     }
     p->page->viewport_height=p->cascade.viewport_height?p->cascade.viewport_height:768;
     lxb_html_body_element_t *body=lxb_html_document_body_element(doc);
@@ -856,6 +858,7 @@ int web_parse_viewport_progressive(const web_response_t *r,web_session_t *s,cons
 }
 static int redraw(web_page_t *page,web_session_t *session,const int *cancel,int cached) {
     web_document_t *d=page->document;
+    if(d->script&&d->rendered_mutations!=d->script->mutations)d->hover=d->active=d->focus=NULL;
     web_page_t replacement={.background=0xffffff,.script_errors=page->script_errors,.document=d};
     web_style_t normal={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1};
     parser_t p={.page=&replacement,.base=d->base,.session=session,.cancel=cancel,.style=normal,.cache_only=cached,.csp=&d->csp};
@@ -865,6 +868,16 @@ static int redraw(web_page_t *page,web_session_t *session,const int *cancel,int 
     page->document=NULL; web_page_free(page);
     *page=replacement; if(d->script)d->rendered_mutations=d->script->mutations;
     return 0;
+}
+int web_page_interaction(web_page_t *page,web_session_t *session,size_t hover,size_t active,size_t focus,int keyboard){
+    if(!page||!page->document||!page->document->state_rules)return 0;
+    web_document_t *d=page->document;
+    lxb_dom_node_t *h=hover<page->count?page->blocks[hover].event_node:NULL;
+    lxb_dom_node_t *a=active<page->count?page->blocks[active].event_node:NULL;
+    lxb_dom_node_t *f=focus<page->count?page->blocks[focus].event_node:NULL;
+    if(d->hover==h&&d->active==a&&d->focus==f&&d->keyboard_focus==keyboard)return 0;
+    d->hover=h;d->active=a;d->focus=f;d->keyboard_focus=keyboard;
+    return redraw(page,session,NULL,1)?-1:1;
 }
 int web_page_refresh_cached(web_page_t *page,web_session_t *session) {
     if(!page || !page->document)return 0;

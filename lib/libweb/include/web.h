@@ -177,6 +177,8 @@ int web_page_has_script(const web_page_t *);
 const char *web_page_script_diagnostic(const web_page_t *);
 /* Dispatch a click, returning 1 when the default action was prevented. */
 int web_page_click(web_page_t *,size_t block);
+/* SIZE_MAX denotes no element. Restyles only on a changed interaction state. */
+int web_page_interaction(web_page_t *,web_session_t *,size_t hover,size_t active,size_t focus,int keyboard);
 int web_session_cached(web_session_t *,const char *base,const char *url,web_resource_kind_t,web_response_t *);
 void web_page_free(web_page_t *);
 /* Form info strings are borrowed until next mutation or document destruction.

@@ -185,3 +185,13 @@ void browser_forms_position(browser_view_t *v) {
         gui_widget_set_hidden(s->widget,r.y+r.h<=0 || r.y>=h || w<=0 || h<=0||clip[2]!=r.w||clip[3]!=r.h);
     }
 }
+
+size_t browser_forms_focus_block(browser_view_t *v){
+    if(!v->forms||!v->tab||!v->widget.tree)return SIZE_MAX;
+    gui_widget_t *focus=v->widget.tree->focus;
+    for(unsigned i=0;i<WEB_FORM_MAX;i++){
+        slot_t *s=v->forms->slots[i];if(!s||s->widget!=focus)continue;
+        for(size_t k=0;k<v->tab->page.count;k++)if(v->tab->page.blocks[k].control==s->id)return k;
+    }
+    return SIZE_MAX;
+}

@@ -39,6 +39,8 @@ typedef struct {
     lxb_css_rule_style_t *pseudo_rules[256];
     unsigned pseudo_count,pseudo_checks;
     lxb_selectors_t *selectors;
+    lxb_dom_node_t *hover,*active,*focus;
+    int keyboard_focus,state_rules;
     unsigned sheet_count,rule_count,checks,inline_count;
     int viewport,viewport_height,root_font_px;
     const web_csp_t *csp;
