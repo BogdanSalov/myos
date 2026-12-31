@@ -403,6 +403,27 @@ static int script_watchdog(void) {
     CHECK(web_page_script_diagnostic(&p)&&strstr(web_page_script_diagnostic(&p),"paused"));
     web_page_free(&p);return 0;
 }
+static int script_render_invalidation(void) {
+    char html[]="<div id='target' data-x='same'>Original</div><script>"
+        "const t=document.getElementById('target');"
+        "setTimeout(()=>{const d=document.createElement('div');d.textContent='Detached';"
+        "t.setAttribute('data-x','same');t.removeAttribute('missing');"
+        "globalThis.noopFinished=true;},16);"
+        "setTimeout(()=>{if(!globalThis.noopFinished)throw Error('no-op timer');"
+        "t.textContent='Changed';},300);</script>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    struct timespec pause={0,30000000};
+    nanosleep(&pause,NULL);
+    CHECK(web_page_tick(&p,NULL)==0);
+    CHECK(!p.script_errors&&text_block(&p,"Original")!=SIZE_MAX);
+    CHECK(text_block(&p,"Detached")==SIZE_MAX);
+    for(unsigned i=0;i<30&&text_block(&p,"Changed")==SIZE_MAX;i++){
+        nanosleep(&pause,NULL);CHECK(web_page_tick(&p,NULL)>=0);
+    }
+    CHECK(!p.script_errors&&text_block(&p,"Changed")!=SIZE_MAX);
+    web_page_free(&p);return 0;
+}
 static int event_loop(void) {
     char html[]="<p id='target'>Initial</p><script>"
        "const p=document.getElementById('target');"
@@ -907,6 +928,7 @@ int main(void) {
     CHECK(!dynamic_script());
     CHECK(!event_loop());
     CHECK(!script_watchdog());
+    CHECK(!script_render_invalidation());
     CHECK(!web_interfaces());
     CHECK(!modern_web_apis());
     CHECK(!observers_and_geometry());
