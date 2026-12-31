@@ -63,6 +63,8 @@ int64_t mmap_map(aspace_t *as, uint64_t addr, uint64_t len, int prot, int flags,
 int64_t mmap_map_object(aspace_t *as, uint64_t addr, uint64_t len, int prot, int flags, struct memobj *obj,
                         uint64_t off);
 int mmap_unmap(aspace_t *as, uint64_t addr, uint64_t len);
+// In-place remap: validate the old mapping even if growth is unsupported.
+int64_t mmap_remap_in_place(aspace_t *as, uint64_t addr, uint64_t old_len, uint64_t new_len);
 int mmap_protect(aspace_t *as, uint64_t addr, uint64_t len, int prot);
 int mmap_sync(aspace_t *as, uint64_t addr, uint64_t len);
 // The heap ends at end from now on (as->mem.heap_limit: still the old end). The lock
