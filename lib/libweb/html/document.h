@@ -33,4 +33,5 @@ void web_forms_free(web_document_t *);
 web_control_t *web_form_node(web_document_t *,lxb_dom_node_t *);
 int web_form_update_node(web_document_t *,web_control_t *,const char *value,int checked);
 int web_form_update_selection(web_control_t *,int selected);
+int web_form_update_script_value(web_control_t *,const char *,size_t);
 #endif
