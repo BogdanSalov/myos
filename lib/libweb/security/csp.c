@@ -166,6 +166,16 @@ done:
     curl_free(as);curl_free(bs);curl_free(ah);curl_free(bh);curl_free(ap);curl_free(bp);curl_free(ax);curl_free(bx);
     if(a)curl_url_cleanup(a);if(b)curl_url_cleanup(b);return ok;
 }
+static int nonce_valid(span_t t){
+    if(!t.n)return 0;
+    int padding=0;
+    for(size_t i=0;i<t.n;i++){
+        unsigned char c=(unsigned char)t.p[i];
+        if(c=='='){if(++padding>2)return 0;continue;}
+        if(padding || !((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='+'||c=='/'||c=='-'||c=='_'))return 0;
+    }
+    return t.n>(size_t)padding;
+}
 static int allows(span_t list,web_csp_kind_t kind,const char *base,const char *url,
                   const char *nonce,size_t nonce_len,const char *src,size_t n){
     if(!list.p)return 1;
@@ -178,7 +188,7 @@ static int allows(span_t list,web_csp_kind_t kind,const char *base,const char *u
     while((t=token(&rest)).n){
         if(element&&prefix(t,"'nonce-")&&t.n>8&&t.p[t.n-1]=='\''){
             strong=1;
-            if(nonce&&nonce_len==t.n-8&&!memcmp(nonce,t.p+7,nonce_len))inline_match=1;
+            if(nonce&&nonce_len==t.n-8&&nonce_valid((span_t){t.p+7,t.n-8})&&!memcmp(nonce,t.p+7,nonce_len))inline_match=1;
             continue;
         }
         mbedtls_md_type_t alg;

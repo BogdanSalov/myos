@@ -183,6 +183,63 @@ static int module_script(void) {
     CHECK(!p.script_errors && text_block(&p,"Module 42")!=SIZE_MAX);
     web_page_free(&p);return 0;
 }
+static int csp_policy(void) {
+    char html[]="<p id='target'>Old</p>"
+        "<script>document.getElementById('target').textContent='BLOCKED';</script>"
+        "<script nonce='wrong'>document.getElementById('target').textContent='BLOCKED';</script>"
+        "<script nonce='YWJj'>const p=document.getElementById('target');let denied=0;"
+        "for(const f of [()=>eval('1'),()=>(0,eval)('1'),()=>Function('return 1'),"
+        "()=>(async()=>{}).constructor('return 1'),()=> (function*(){}).constructor('yield 1')]){"
+        "try{f();}catch(e){denied++;}}"
+        "if(denied!==5||eval(17)!==17)throw Error('dynamic code CSP');"
+        "p.textContent='Nonce OK';"
+        "fetch('/denied').then(()=>{p.textContent='BLOCKED';},()=>{p.textContent='Connect blocked';});</script>";
+    web_response_t r={.body=html,.url="https://example.com/",.mime="text/html",.size=sizeof(html)-1,.has_csp=1,
+        .csp="default-src 'none'; script-src 'nonce-YWJj' 'unsafe-inline' 'strict-dynamic'; connect-src 'none'"};
+    web_page_t p={0};
+    CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(p.script_errors==2 && text_block(&p,"Connect blocked")!=SIZE_MAX);
+    CHECK(web_page_eval(&p,"1",1,NULL,NULL)!=0);
+    web_page_free(&p);
+    char hash_html[]="<p id='target'>Old</p><script>document.getElementById('target').textContent='Hash OK';</script>";
+    r.body=hash_html;r.size=sizeof(hash_html)-1;
+    strcpy(r.csp,"script-src 'sha256-It1iEi0n8aNEzFfR/i7gF74eJCsBILOdbw7VVEKkvOM='");
+    CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(!p.script_errors&&text_block(&p,"Hash OK")!=SIZE_MAX);
+    web_page_free(&p);
+    strcat(r.csp,", script-src 'none'");
+    CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(p.script_errors==1&&text_block(&p,"Old")!=SIZE_MAX);
+    web_page_free(&p);
+    char meta[]="<meta http-equiv='Content-Security-Policy' content=\"script-src 'none'; style-src 'none'\">"
+        "<p style='color:red' id='target'>Old</p><script>document.getElementById('target').textContent='BLOCKED';</script>";
+    r.body=meta;r.size=sizeof(meta)-1;r.has_csp=0;r.csp[0]=0;
+    CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    size_t b=text_block(&p,"Old");CHECK(b!=SIZE_MAX&&p.blocks[b].color!=0xff0000&&p.script_errors==1);
+    web_page_free(&p);
+    return 0;
+}
+static int event_capture(void) {
+    char html[]="<div id='outer'><p id='target'>Old</p></div><script>"
+        "const p=document.getElementById('target'),o=document.getElementById('outer');let log=[];"
+        "if(!(p instanceof EventTarget))throw Error('EventTarget');"
+        "const c=new AbortController();p.addEventListener('x',()=>{throw Error('aborted');},{signal:c.signal});c.abort();"
+        "window.addEventListener('x',e=>log.push('w'+e.eventPhase),true);"
+        "o.addEventListener('x',e=>log.push('o'+e.eventPhase),true);"
+        "p.addEventListener('x',{handleEvent(e){log.push('t'+e.eventPhase);e.preventDefault();}},{once:true});"
+        "o.addEventListener('x',e=>log.push('b'+e.eventPhase));"
+        "let e=new Event('x',{bubbles:true,cancelable:true});"
+        "if(p.dispatchEvent(e)||!e.defaultPrevented||e.currentTarget!==null||log.join(',')!=='w1,o1,t2,b3')throw Error('event phases');"
+        "const d=document.createElement('div');d.className='detached';"
+        "if(!d.matches('.detached')||d.isConnected||d.getRootNode()!==d)throw Error('detached DOM');"
+        "const f=document.createDocumentFragment();f.appendChild(d);const n=document.createElement('span');"
+        "if(f.replaceChild(n,d)!==d||f.firstChild!==n)throw Error('replaceChild');"
+        "queueMicrotask(()=>p.textContent='Events OK');</script>";
+    web_response_t r={.body=html,.mime="text/html",.size=sizeof(html)-1};
+    web_page_t p={0};CHECK(!web_parse_scripted(&r,NULL,NULL,&p));
+    CHECK(!p.script_errors&&text_block(&p,"Events OK")!=SIZE_MAX);
+    web_page_free(&p);return 0;
+}
 static int event_loop(void) {
     char html[]="<p id='target'>Initial</p><script>"
        "const p=document.getElementById('target');"
@@ -449,6 +506,8 @@ int main(void) {
     CHECK(!dynamic_dom());
     CHECK(!cssom_dom());
     CHECK(!module_script());
+    CHECK(!csp_policy());
+    CHECK(!event_capture());
     CHECK(!event_loop());
     CHECK(!boxes());
     CHECK(!sizing_alignment());

@@ -205,6 +205,28 @@ static JSValue insert_before(JSContext *ctx,JSValueConst self,int argc,JSValueCo
     return lxb_dom_node_insert_before_spec(n,child,before)==LXB_DOM_EXCEPTION_OK?
         JS_DupValue(ctx,argv[0]):JS_ThrowTypeError(ctx,"invalid insertion");
 }
+static JSValue replace_child(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
+    lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
+    if(argc<2)return JS_ThrowTypeError(ctx,"two arguments required");
+    lxb_dom_node_t *child=node(ctx,argv[0]);if(!child)return JS_EXCEPTION;
+    lxb_dom_node_t *old=node(ctx,argv[1]);if(!old)return JS_EXCEPTION;
+    if((n->type!=LXB_DOM_NODE_TYPE_ELEMENT&&n->type!=LXB_DOM_NODE_TYPE_DOCUMENT_FRAGMENT)||structural(child)||structural(old))
+        return JS_ThrowTypeError(ctx,"cannot modify document structure");
+    if(mutation(ctx,0))return JS_EXCEPTION;
+    return lxb_dom_node_replace_child(n,child,old)==LXB_DOM_EXCEPTION_OK?
+        JS_DupValue(ctx,argv[1]):JS_ThrowTypeError(ctx,"invalid replacement");
+}
+static JSValue root_node(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){
+    (void)argc;(void)argv;lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
+    unsigned depth=0;while(n->parent&&depth++<32768)n=n->parent;
+    return web_dom_wrap(ctx,n);
+}
+static JSValue is_connected(JSContext *ctx,JSValueConst self){
+    lxb_dom_node_t *n=node(ctx,self);if(!n)return JS_EXCEPTION;
+    for(unsigned i=0;n&&i<32768;i++,n=n->parent)
+        if(n==lxb_dom_interface_node(state(ctx)->dom))return JS_TRUE;
+    return JS_FALSE;
+}
 static JSValue has_children(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
     (void)argc;(void)argv;lxb_dom_node_t *n=node(ctx,self);
     return n?JS_NewBool(ctx,n->first_child!=NULL):JS_EXCEPTION;
@@ -278,7 +300,10 @@ typedef struct { lxb_dom_node_t *nodes[512]; unsigned count; } found_t;
 static lxb_status_t found(lxb_dom_node_t *n,lxb_css_selector_specificity_t spec,void *ctx) {
     (void)spec;
     found_t *f=ctx;
-    if(f->count<512) f->nodes[f->count++]=n;
+    if(f->count<512){
+        for(unsigned i=0;i<f->count;i++)if(f->nodes[i]==n)return LXB_STATUS_OK;
+        f->nodes[f->count++]=n;
+    }
     return LXB_STATUS_OK;
 }
 static JSValue query(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv,int all) {
@@ -287,7 +312,7 @@ static JSValue query(JSContext *ctx,JSValueConst self,int argc,JSValueConst *arg
     size_t len=0; const char *v=JS_ToCStringLen(ctx,&len,argv[0]); if(!v) return JS_EXCEPTION;
     lxb_css_parser_t *p=NULL; lxb_css_memory_t *m=NULL; lxb_selectors_t *selectors=NULL;
     found_t f={0}; JSValue out=JS_NULL; int ok=0;
-    if(len>256 || !len) goto done;
+    if(len>256 || !len || memchr(v,0,len))goto done;
     p=lxb_css_parser_create(); m=lxb_css_memory_create(); selectors=lxb_selectors_create();
     if(!p || !m || !selectors || lxb_css_memory_init(m,128)!=LXB_STATUS_OK ||
        lxb_css_parser_init(p,NULL)!=LXB_STATUS_OK || lxb_selectors_init(selectors)!=LXB_STATUS_OK) goto done;
@@ -295,7 +320,9 @@ static JSValue query(JSContext *ctx,JSValueConst self,int argc,JSValueConst *arg
     lxb_css_selector_list_t *list=lxb_css_selectors_parse(p,(const lxb_char_t *)v,len);
     if(!web_selector_supported(list)) goto done;
     lxb_selectors_opt_set(selectors,LXB_SELECTORS_OPT_MATCH_FIRST);
-    if(lxb_selectors_find(selectors,root,list,found,&f)!=LXB_STATUS_OK) goto done;
+    if(all==2){
+        if(root->type!=LXB_DOM_NODE_TYPE_ELEMENT || lxb_selectors_match_node(selectors,root,list,found,&f)!=LXB_STATUS_OK)goto done;
+    }else if(lxb_selectors_find(selectors,root,list,found,&f)!=LXB_STATUS_OK)goto done;
     ok=1;
 done:
     if(selectors) lxb_selectors_destroy(selectors,true);
@@ -303,6 +330,7 @@ done:
     if(m) lxb_css_memory_destroy(m,true);
     JS_FreeCString(ctx,v);
     if(!ok) return JS_ThrowTypeError(ctx,"invalid or unsupported selector");
+    if(all==2)return JS_NewBool(ctx,f.count!=0);
     if(!all) return web_dom_wrap(ctx,f.count?f.nodes[0]:NULL);
     out=JS_NewArray(ctx);
     if(JS_IsException(out)) return out;
@@ -354,6 +382,7 @@ static JSValue child_nodes(JSContext *ctx,JSValueConst self) {
 }
 static JSValue query_one(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) { return query(ctx,self,argc,argv,0); }
 static JSValue query_all(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) { return query(ctx,self,argc,argv,1); }
+static JSValue matches_selector(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv){return query(ctx,self,argc,argv,2);}
 
 static JSValue css_supports(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv) {
     (void)self;
@@ -435,6 +464,8 @@ static const JSCFunctionListEntry methods[]={
     JS_CGETSET_DEF("nextSibling",next_sibling,NULL), JS_CGETSET_DEF("textContent",get_text,set_text),
     JS_CGETSET_DEF("innerHTML",get_html,set_html),
     JS_CFUNC_DEF("createDocumentFragment",0,create_fragment), JS_CFUNC_DEF("insertBefore",2,insert_before),
+    JS_CGETSET_DEF("isConnected",is_connected,NULL), JS_CFUNC_DEF("getRootNode",0,root_node),
+    JS_CFUNC_DEF("replaceChild",2,replace_child), JS_CFUNC_DEF("matches",1,matches_selector),
     JS_CFUNC_DEF("contains",1,contains_node), JS_CFUNC_DEF("hasChildNodes",0,has_children),
     JS_CFUNC_DEF("getAttributeNames",0,attribute_names),
     JS_CFUNC_DEF("getElementById",1,by_id), JS_CFUNC_DEF("querySelector",1,query_one),

@@ -551,7 +551,7 @@ static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,we
         discovery_t found={.csp=!web_csp_runtime_allowed(&d->csp),.scripted=scripted,.viewport=viewport>0?viewport:1024};
         discover(&p,lxb_dom_interface_node(doc)->first_child,0,&found);
         int csp=found.csp;unsigned visited=found.visited;
-        if(session){web_session_begin_document(session,r->url,!d->csp.state && visited<16384);web_session_set_csp(session,&d->csp);}
+        if(session){web_session_begin_document(session,r->url,visited<16384 && d->csp.state!=2 && !web_csp_has_directive(&d->csp,"sandbox"));web_session_set_csp(session,&d->csp);}
         prefetch_discovered(&p,&found);
         if(scripted && (csp || visited>=16384))d->script_blocked=csp?1:2;
         if(scripted && !csp && visited<16384 && !(cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE))) {
