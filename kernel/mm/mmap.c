@@ -1006,6 +1006,34 @@ int mmap_unmap(aspace_t *as, uint64_t addr, uint64_t len) {
     return r;
 }
 
+int64_t mmap_remap_in_place(aspace_t *as, uint64_t addr, uint64_t old_len, uint64_t new_len) {
+    uint64_t old_end, new_end;
+    int r = check_range(addr, old_len, &old_end);
+    if(r < 0)
+        return r;
+    r = check_range(addr, new_len, &new_end);
+    if(r < 0)
+        return r;
+    r = begin_change(as);
+    if(r < 0)
+        return r;
+    int64_t result = (int64_t) addr;
+    /* Linux distinguishes invalid old mappings (EFAULT) from failure to
+     * expand a valid mapping (ENOMEM). musl uses this distinction to find
+     * the initial stack boundary; treating holes as ENOMEM loops forever. */
+    if(covered(as, addr, old_end) < 0)
+        result = -EFAULT;
+    else if(new_end > old_end)
+        result = -ENOMEM;
+    else if(new_end < old_end) {
+        r = do_mmap_unmap(as, new_end, old_end - new_end);
+        if(r < 0)
+            result = r;
+    }
+    mutex_unlock(&as->lock);
+    return result;
+}
+
 int mmap_protect(aspace_t *as, uint64_t addr, uint64_t len, int prot) {
     int r = begin_change(as);
     if(r < 0)
