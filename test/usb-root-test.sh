@@ -15,7 +15,7 @@ BOOT_ARGS="autotest systest=fstest;proctest:spawn,exec;memtest:mmap;libtest:dyna
 UUID=$(blkid -p -O "$((ROOT_START * 512))" -o value -s UUID "$IMG")
 bash tools/make-disk.sh build/test-usb-root-nvme.img >/dev/null
 cp "$VARS" build/test-usb-root-vars.fd
-timeout ${TEST_TIMEOUT:-180} ${QEMU:-qemu-system-x86_64} -machine q35 -device intel-iommu,aw-bits=48,caching-mode=on -m 256 -smp 2 -display none -no-reboot \
+timeout ${TEST_TIMEOUT:-180} ${QEMU:-qemu-system-x86_64} -m 256 -smp 2 -display none -no-reboot \
     -drive if=pflash,format=raw,readonly=on,file=$CODE -drive if=pflash,format=raw,file=build/test-usb-root-vars.fd \
     -drive file=build/test-usb-root-nvme.img,format=raw,if=none,id=disk -device nvme,drive=disk,serial=TEST \
     -device qemu-xhci,id=xhci -drive if=none,id=root,file=$IMG,format=raw \

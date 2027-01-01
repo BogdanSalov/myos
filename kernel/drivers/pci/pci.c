@@ -159,14 +159,13 @@ int pci_enable_memory(pci_dev_t *d) {
 
 /* Do not call until descriptor rings and DMA buffers are ready. */
 int pci_enable_busmaster(pci_dev_t *d) {
-    if(d == NULL || !d->dma_prepared || !iommu_domain_live(d->dma_domain))
+    if(d == NULL || (d->dma_domain && !iommu_domain_healthy(d->dma_domain)))
         return -1;
     uint16_t cmd = pci_config_read16(d->segment, d->bus, d->dev, d->func, 0x04);
     if(cmd == 0xFFFF)
         return -1;
     pci_config_write16(d->segment, d->bus, d->dev, d->func, 0x04, cmd | (1U << 2));
-    uint16_t actual=pci_config_read16(d->segment,d->bus,d->dev,d->func,0x04);
-    return actual!=0xffff && (actual&(1U<<2)) ? 0 : -1;
+    return (pci_config_read16(d->segment, d->bus, d->dev, d->func, 0x04) & (1U << 2)) ? 0 : -1;
 }
 
 int pci_disable_busmaster(pci_dev_t *d) {
@@ -177,8 +176,8 @@ int pci_disable_busmaster(pci_dev_t *d) {
         return -1;
     pci_config_write16(d->segment, d->bus, d->dev, d->func, 0x04,
                        cmd & ~(1U << 2));
-    uint16_t actual=pci_config_read16(d->segment,d->bus,d->dev,d->func,0x04);
-    return actual==0xffff || (actual&(1U<<2)) ? -1 : 0;
+    return (pci_config_read16(d->segment, d->bus, d->dev, d->func, 0x04) &
+            (1U << 2)) ? -1 : 0;
 }
 
 void *pci_map_bar(pci_dev_t *d, int bar, int write_combining) {

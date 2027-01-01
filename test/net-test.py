@@ -240,7 +240,7 @@ def check(name, ok, extra=""):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("image")
-    ap.add_argument("--device", default="e1000e")
+    ap.add_argument("--device", default="e1000")
     ap.add_argument("--smp", type=int, default=1)
     ap.add_argument("--fw", default="uefi")
     ap.add_argument("--timeout", type=int, default=240)
@@ -263,7 +263,7 @@ def main():
     ser_l = socket.socket(); ser_l.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     ser_l.bind(("127.0.0.1", p_ser)); ser_l.listen(1)
     qemu = os.environ.get("QEMU", "qemu-system-x86_64")
-    cmd = [qemu, "-machine", "q35", "-device", "intel-iommu,aw-bits=48,caching-mode=on", "-m", "256", "-smp", str(a.smp), "-cpu", os.environ.get("QEMU_CPU", "max"),
+    cmd = [qemu, "-m", "256", "-smp", str(a.smp), "-cpu", os.environ.get("QEMU_CPU", "max"),
            "-display", "none", "-no-reboot"] + fw + [
         "-drive", "file=%s,format=raw,if=none,id=disk" % run_img, "-device", "nvme,drive=disk,serial=TEST",
         "-netdev", "socket,id=n0,udp=127.0.0.1:%d,localaddr=127.0.0.1:%d" % (p_peer, p_qemu),

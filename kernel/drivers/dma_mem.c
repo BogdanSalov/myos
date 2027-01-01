@@ -14,7 +14,7 @@
 #include <shared/string.h>
 #include <shared/errno.h>
 
-static int physical_range(uint64_t phys, size_t size, dma_addr_t mask, dma_addr_t *bus) {
+int dma_map_direct(uint64_t phys, size_t size, dma_addr_t mask, dma_addr_t *bus) {
     if(!size || !bus)
         return -EINVAL;
     if(phys > mask || size - 1 > mask - phys)
@@ -39,7 +39,7 @@ void *dma_alloc_coherent(size_t size, dma_addr_t dma_mask, dma_addr_t *dma_addr)
         return NULL;
 
     dma_addr_t bus;
-    if(physical_range((uint64_t)phys, aligned, dma_mask, &bus)) {
+    if(dma_map_direct((uint64_t)phys, aligned, dma_mask, &bus)) {
         for(size_t i = 0; i < pages; i++)
             pmm_free((void *) ((uint64_t)phys + i * PAGE_SIZE));
         return NULL;
@@ -71,7 +71,7 @@ void dma_free_coherent(void *cpu_addr, size_t size) {
 
 void *dma_alloc_coherent_domain(iommu_domain_t *d, size_t size,
                                 dma_addr_t mask, dma_addr_t *bus) {
-    if(!iommu_domain_live(d)) return NULL;
+    if(!d) return dma_alloc_coherent(size, mask, bus);
     if(!size || size > 4096ULL * PAGE_SIZE || !bus) return NULL;
     size_t n = (size + PAGE_SIZE - 1) / PAGE_SIZE;
     uint64_t pa;
@@ -94,7 +94,7 @@ void *dma_alloc_coherent_domain(iommu_domain_t *d, size_t size,
 }
 
 int dma_free_coherent_domain(iommu_domain_t *d, void *cpu, size_t size, dma_addr_t bus) {
-    if(!iommu_domain_live(d) || !cpu || !size || size > ~(size_t)0 - (PAGE_SIZE - 1)) return -EINVAL;
+    if(!cpu || !size || size > ~(size_t)0 - (PAGE_SIZE - 1)) return -EINVAL;
     uint64_t va = (uint64_t)cpu;
     if(va < HHDM_BASE || va - HHDM_BASE >= HHDM_SIZE ||
        ((va | bus) & (PAGE_SIZE - 1))) return -EINVAL;
@@ -113,7 +113,7 @@ int dma_free_coherent_domain(iommu_domain_t *d, void *cpu, size_t size, dma_addr
         }
         int err = iommu_domain_unmap(d, bus, pages);
         if(err) return err;
-    }
+    } else if(bus != pa) return -EINVAL;
     dma_free_coherent(cpu, size);
     return 0;
 }

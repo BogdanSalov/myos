@@ -230,7 +230,7 @@ uint64_t sys_device_set_dma(uint64_t h, uint64_t on) {
     hwdev_t *dev;
     int r = lock_dev(h, &dev);
     if(r < 0) return (uint64_t)(int64_t)r;
-    if(on && !iommu_domain_live(dev->domain))
+    if(on && dev->domain && !iommu_domain_healthy(dev->domain))
         return unlock_dev(dev, -EIO);
     r = dev->bus->set_dma(dev->node, on != 0);
     dev->dma_stopped = !on && r == 0;
@@ -389,6 +389,36 @@ static const kobject_ops_t dma_pin_ops = {
     .describe = dma_pin_describe,
 };
 
+/**
+ * The pieces of [a->offset, + a->len) of the pinned object o, into the program's
+ * a->segs: a->num_segs. 0 or -errno
+ */
+static int find_segments(memobj_t *o, h_dma_pin_args_t *a) {
+    h_dma_seg_t *out = (h_dma_seg_t *) a->segs;
+    h_dma_seg_t seg = { 0, 0 };
+    a->num_segs = 0;
+    for(uint64_t off = a->offset; off < a->offset + a->len; off += PAGE_SIZE) {
+        uint64_t phys = memobj_pinned_page(o, off / PAGE_SIZE);
+        if(phys == 0)
+            return -ENOMEM;
+        dma_addr_t bus;
+        int err = dma_map_direct(phys, PAGE_SIZE, a->max_addr, &bus);
+        if(err)
+            return err;
+        if(seg.len && bus == seg.addr + seg.len) {
+            seg.len += PAGE_SIZE;
+            continue;
+        }
+        if(seg.len && a->num_segs++ < a->max_segs && copy_to_user(&out[a->num_segs - 1], &seg, sizeof(seg)) < 0)
+            return -EFAULT;
+        seg.addr = bus;
+        seg.len = PAGE_SIZE;
+    }
+    if(a->num_segs++ < a->max_segs && copy_to_user(&out[a->num_segs - 1], &seg, sizeof(seg)) < 0)
+        return -EFAULT;
+    return a->num_segs > a->max_segs ? -EMSGSIZE : 0;
+}
+
 static int map_translated(hwdev_t *dev, memobj_t *o, h_dma_pin_args_t *a, uint64_t *iova) {
     a->num_segs = 1;
     if(!a->max_segs) return -EMSGSIZE;
@@ -418,7 +448,7 @@ uint64_t sys_dma_pin(uint64_t h, uint64_t uargs) {
     int r = lock_dev(h, &dev);
     if(r < 0)
         return (uint64_t) (int64_t) r;
-    if(!iommu_domain_live(dev->domain) || !dev->dma_stopped)
+    if(dev->domain && (!dev->dma_stopped || !iommu_domain_healthy(dev->domain)))
         return unlock_dev(dev, -EBUSY);
     uint64_t iova = 0;
     uint32_t need = ((a.options & H_DMA_READ) ? H_RIGHT_READ : 0) | ((a.options & H_DMA_WRITE) ? H_RIGHT_WRITE : 0);
@@ -433,7 +463,7 @@ uint64_t sys_dma_pin(uint64_t h, uint64_t uargs) {
         kobj_put(vmo);
     }
     if(r == 0)
-        r = map_translated(dev,pages,&a,&iova);
+        r = dev->domain ? map_translated(dev, pages, &a, &iova) : find_segments(pages, &a);
     if((r == 0 || r == -EMSGSIZE) && copy_to_user((void *) uargs, &a, sizeof(a)) < 0)
         r = -EFAULT;
     if(r == 0 && (p = kmalloc(sizeof(*p))) == NULL)

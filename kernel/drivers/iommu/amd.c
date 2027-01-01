@@ -1,4 +1,4 @@
-/* AMD IOMMU v1 bootstrap. Requesters start blocked.
+/* AMD IOMMU legacy bootstrap. Only opt-in, all requesters bypass translation.
  * AMD publication 48882, sections 2.2.2 and 2.4, MMIO register definitions.
  */
 #include <drivers/iommu.h>
@@ -10,7 +10,6 @@
 #include <proc/spinlock.h>
 #include <shared/errno.h>
 #include "amd_control.h"
-#include "context_format.h"
 
 #define DEV_BASE 0x0000
 #define CMD_BASE 0x0008
@@ -149,7 +148,7 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
     }
     if(!enable)
         return;
-    printk(KERN_INFO "iommu: AMD-Vi inactive ctrl=0x%lx status=0x%lx; acquiring v1 remapper\n",control,status);
+    printk(KERN_INFO "iommu: AMD-Vi inactive ctrl=0x%lx status=0x%lx; acquiring legacy remapper\n",control,status);
     if(u->type == 0x10 || u->host_disabled || u->ecap==~0ULL || !(u->ecap & IA) ||
        (u->ecap & (1ULL << 63))) {
         printk(KERN_INFO "iommu: AMD-Vi unsupported type=0x%x HATDIS=%u EFR=0x%lx\n",
@@ -175,17 +174,13 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
     a->evt = dma_alloc_coherent(RING_LEN, 0xffffffffULL, &a->evt_pa);
     a->sem = dma_alloc_coherent(PAGE_SIZE, 0xffffffffULL, &a->sem_pa);
     if(!a->table || !a->cmd || !a->evt || !a->sem) {
-        printk(KERN_ERR "iommu: AMD-Vi cannot allocate control memory DTE=%d CMD=%d EVT=%d SEM=%d\n",
-            !!a->table,!!a->cmd,!!a->evt,!!a->sem);
         free_unpublished(a);
         write_reg(a,CONTROL,control);
         u->state = IOMMU_FAILED;
         return;
     }
-    /* V=TV=1, Mode=0, IR=IW=0: deny DMA; IV=0 preserves the
-     * existing interrupt path, not interrupt isolation. All RIDs covered. */
-    uint64_t *dte=a->table;
-    for(unsigned rid=0;rid<65536;rid++)dte[rid*4]=amd_v1_context_word0(0);
+    /* All-zero DTE: V=IV=0, no translation or interrupt remapping.
+     * Cover all 65536 requester IDs, including aliases not yet resolved. */
     dma_wmb();
     write_reg(a, DEV_BASE, a->table_pa | (DTE_LEN / PAGE_SIZE - 1));
     write_reg(a, CMD_BASE, a->cmd_pa | RING_ENCODING);
@@ -197,14 +192,8 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
     write_reg(a, STATUS, 7); /* clear stale W1C completion/event flags */
     uint64_t configured=control|COHERENT|CMD_EN|EVT_EN|EN;
     write_reg(a,CONTROL,configured);
-    const char *stage=NULL;
-    if(read_reg(a,CONTROL)!=configured)stage="CONTROL readback";
-    else if(wait_status(a,RUN_MASK,RUN_MASK))stage="command/event run";
-    else if(read_reg(a,STATUS)&AMD_IOMMU_OTHER_RUN)stage="unexpected log active";
-    else if(invalidate_all(a))stage="initial invalidate-all";
-    if(stage) {
-        printk(KERN_ERR "iommu: AMD-Vi failed at %s head=0x%lx tail=0x%lx seq=%lu completed=%lu\n",
-            stage,read_reg(a,CMD_HEAD),read_reg(a,CMD_TAIL),a->seq,*(volatile uint64_t *)a->sem);
+    if(read_reg(a,CONTROL)!=configured || wait_status(a,RUN_MASK,RUN_MASK) ||
+       (read_reg(a,STATUS)&AMD_IOMMU_OTHER_RUN) || invalidate_all(a)) {
         printk(KERN_WARNING "iommu: AMD-Vi startup failed ctrl=0x%lx status=0x%lx\n",read_reg(a,CONTROL),read_reg(a,STATUS));
         write_reg(a, CONTROL, control);
         if(wait_status(a, RUN_MASK, 0) || (read_reg(a, CONTROL) & EN))
@@ -214,8 +203,8 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
         return;
     }
     a->active = 1;
-    u->state = IOMMU_TRANSLATING;
-    printk(KERN_INFO "iommu: AMD-Vi v1 remapper ready (default-deny) ctrl=0x%lx status=0x%lx\n",read_reg(a,CONTROL),read_reg(a,STATUS));
+    u->state = IOMMU_PASSTHROUGH;
+    printk(KERN_INFO "iommu: AMD-Vi legacy remapper ready ctrl=0x%lx status=0x%lx\n",read_reg(a,CONTROL),read_reg(a,STATUS));
 }
 
 /* Thread context only. Bounded batch, raw event fields for all event types.
@@ -278,17 +267,15 @@ int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did,
         return -EIO;
     if(change) {
         volatile uint64_t *e = (volatile uint64_t *)a->table + (unsigned)rid * 4;
-        /* Valid translation entry with neither read nor write access.
-         * Do not transiently publish V=0 (unrestricted bypass) while
-         * changing a requester from one context to another. */
-        e[0] = amd_v1_context_word0(0);
+        e[0] = 0;
         dma_wmb();
         if(invalidate_all(a))
             return -EIO;
         e[1] = root ? did : 0;
         e[2] = e[3] = 0;
         dma_wmb();
-        e[0]=amd_v1_context_word0(root);
+        if(root)
+            e[0] = root | (4ULL << 9) | (3ULL << 61) | 3;
     }
     dma_wmb();
     return change ? invalidate_all(a) : invalidate_domain(a, did);

@@ -7,15 +7,13 @@
 
 enum iommu_kind { IOMMU_INTEL = 1, IOMMU_AMD };
 enum iommu_state {
-    IOMMU_DISCOVERED, IOMMU_FIRMWARE_ACTIVE, IOMMU_TRANSLATING,
+    IOMMU_DISCOVERED, IOMMU_FIRMWARE_ACTIVE, IOMMU_PASSTHROUGH,
     IOMMU_UNSUPPORTED, IOMMU_FAILED
 };
 
-enum iommu_format { IOMMU_FMT_VTD_SL=1, IOMMU_FMT_AMD_V1, IOMMU_FMT_AMD_V2 };
 /* Boot-time inventory, immutable after iommu_init(). No isolation guarantee. */
 typedef struct iommu_unit {
     enum iommu_kind kind;
-    enum iommu_format format;
     enum iommu_state state;
     uint64_t base;
     uint16_t segment, requester; /* requester is the AMD IOMMU function, not a client */
@@ -24,15 +22,6 @@ typedef struct iommu_unit {
     uint64_t cap, ecap;          /* Intel CAP/ECAP, AMD EFR if available */
 } iommu_unit_t;
 
-#define IOMMU_START_PROBE 1u
-#define IOMMU_START_MIXED 2u
-#define IOMMU_START_DMA_PROTECTION 4u
-#define IOMMU_START_SHARED_SEGMENT 8u
-#define IOMMU_START_IVMD 16u
-#define IOMMU_START_QUIESCE 32u
-unsigned iommu_startup_blockers(void);
-unsigned iommu_ivinfo_low(void);
-unsigned iommu_incompatible_ivmd_count(void);
 void iommu_init(void);
 void iommu_poll_events(void);
 int iommu_vtd_qi_status(unsigned index);
@@ -97,7 +86,7 @@ int iommu_pci_reserved(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
 #define IOMMU_GROUP_MEMORY_CONFLICT 64u
 #define IOMMU_GROUP_MEMORY_UNVERIFIED 128u
 typedef struct iommu_group_info {
-    unsigned id, members, flags, member_flags;
+    unsigned id, members, flags;
     iommu_route_t route;
 } iommu_group_info_t;
 void iommu_groups_init(void);
@@ -110,7 +99,6 @@ int iommu_pci_group(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
 #define IOMMU_WRITE 2u /* device writes memory */
 typedef struct iommu_domain iommu_domain_t;
 iommu_domain_t *iommu_domain_create(enum iommu_kind kind);
-iommu_domain_t *iommu_domain_create_for_unit(unsigned unit);
 void iommu_domain_destroy(iommu_domain_t *d);
 int iommu_domain_map(iommu_domain_t *d, const uint64_t *frames, size_t pages,
                      uint64_t mask, unsigned prot, uint64_t *iova);
@@ -128,7 +116,6 @@ int iommu_translation_unit_available(unsigned index);
 int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *route);
 int iommu_domain_unbind(iommu_domain_t *d);
 int iommu_domain_healthy(const iommu_domain_t *d);
-int iommu_domain_live(const iommu_domain_t *d);
 void iommu_domain_quarantine(iommu_domain_t *d);
 
 /* Runtime diagnostics use existing MX_INFO_DRIVER_STATE properties. */

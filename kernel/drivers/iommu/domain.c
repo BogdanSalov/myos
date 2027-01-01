@@ -10,10 +10,12 @@
 #include <shared/errno.h>
 #include <proc/mutex.h>
 #include <kmsg.h>
-#include "pte_format.h"
-#include "backend.h"
 
-static inline uint64_t iova_limit_bits(unsigned bits){return 1ULL<<bits;}
+#define IOVA_LIMIT (1ULL << 48)
+#define PA_MASK 0x000ffffffffff000ULL
+#define VTD_LARGE (1ULL << 7)
+#define AMD_R (1ULL << 61)
+#define AMD_W (1ULL << 62)
 
 typedef struct mapping {
     uint64_t iova, size;
@@ -23,9 +25,6 @@ typedef struct mapping {
 
 struct iommu_domain {
     enum iommu_kind kind;
-    enum iommu_format format;
-    const iommu_pte_ops_t *pte;
-    const struct iommu_backend_ops *backend;
     uint64_t root;
     mapping_t *maps;
     int bound, poisoned;
@@ -41,6 +40,11 @@ static mutex_t remap_lock = MUTEX_INIT;
 /* Allocate IDs from the actual hardware capacity, capped by the 16-bit
  * legacy context format. Keep only live owners in memory. */
 static iommu_domain_t *owners[IOMMU_MAX_UNITS];
+static unsigned did_limit(const iommu_unit_t *u) {
+    if(u->kind==IOMMU_AMD) return 65536;
+    unsigned nd=u->cap&7;
+    return nd>=6?65536u:1u<<(4+2*nd);
+}
 static int remapper_failed[IOMMU_MAX_UNITS];
 /* Lock-free event-side fault history, indexed by hardware requester.
  * Never walk mutable domain lists from an event IRQ/spinlock context.
@@ -50,8 +54,13 @@ static int requester_failed(unsigned unit,uint16_t rid) {
     return !!(__atomic_load_n(&requester_faults[unit][rid>>6],__ATOMIC_ACQUIRE)&(1ULL<<(rid&63)));
 }
 static iommu_stats_t counters[IOMMU_MAX_UNITS];
+int iommu_vtd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did, int change);
+int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did, int change);
+int iommu_amd_status(unsigned index);
+
 static int update(iommu_domain_t *d, uint64_t root, int change) {
-    int err=d->backend->context(d->route.unit,d->route.requester,root,d->did,change);
+    int err = d->kind == IOMMU_AMD ? iommu_amd_context(d->route.unit, d->route.requester, root, d->did, change) :
+                                 iommu_vtd_context(d->route.unit, d->route.requester, root, d->did, change);
     __atomic_add_fetch(&counters[d->route.unit].invalidations, 1, __ATOMIC_RELAXED);
     if(err) __atomic_add_fetch(&counters[d->route.unit].failures, 1, __ATOMIC_RELAXED);
     return err;
@@ -67,10 +76,9 @@ int iommu_domain_healthy(const iommu_domain_t *d) {
     return d && !d->poisoned && (!d->bound ||
         (!__atomic_load_n(&remapper_failed[d->route.unit],__ATOMIC_ACQUIRE) &&
          !requester_failed(d->route.unit,d->route.requester) &&
-         d->backend->status(d->route.unit)>=0));
+         (d->kind==IOMMU_INTEL ? iommu_vtd_qi_status(d->route.unit)>=0 :
+                                 iommu_amd_status(d->route.unit)>=0)));
 }
-
-int iommu_domain_live(const iommu_domain_t *d){return d && d->bound && iommu_domain_healthy(d);}
 
 static int install_reserved(iommu_domain_t *d,const iommu_route_t *r);
 
@@ -78,17 +86,10 @@ static int sync_domain(iommu_domain_t *d) {
     if(!iommu_domain_healthy(d)) return -EIO;
     if(!d->bound) return 0;
     mutex_lock(&remap_lock);
-    int err;
-    if(!iommu_domain_healthy(d)){
-        /* A requester-local fault does not imply a broken remapper. */
-        err=-EIO;
+    int err = __atomic_load_n(&remapper_failed[d->route.unit], __ATOMIC_ACQUIRE) ? -EIO : update(d, d->root, 0);
+    if(err) {
+        __atomic_store_n(&remapper_failed[d->route.unit], 1, __ATOMIC_RELEASE);
         iommu_domain_quarantine(d);
-    }else{
-        err=update(d,d->root,0);
-        if(err){
-            __atomic_store_n(&remapper_failed[d->route.unit],1,__ATOMIC_RELEASE);
-            iommu_domain_quarantine(d);
-        }
     }
     mutex_unlock(&remap_lock);
     return err;
@@ -98,21 +99,21 @@ int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *r) {
     if(!d || !r || d->bound || d->poisoned || d->maps || !iommu_translation_unit_available(r->unit))
         return -EINVAL;
     const iommu_unit_t *u = iommu_unit_get(r->unit);
-    if(!u || u->kind != d->kind || u->format!=d->format || r->requester != r->alias || r->acpi_named)
+    if(!u || u->kind != d->kind || r->requester != r->alias || r->acpi_named)
         return -EINVAL;
     /* Intel CAP.SLLPS bits 34/35 advertise 2 MiB / 1 GiB second-level
      * leaves. AMD legacy host translation supports the default page size
      * of each level (NextLevel=0); restrict it to 2 MiB and 1 GiB. */
-    d->large_levels=d->backend->large_levels(u);
+    d->large_levels = u->kind==IOMMU_INTEL ? (unsigned)((u->cap>>34)&3)<<2 : (1u<<2)|(1u<<3);
     int prepared = install_reserved(d,r);
     if(prepared) return prepared;
     mutex_lock(&remap_lock);
     if(__atomic_load_n(&remapper_failed[r->unit], __ATOMIC_ACQUIRE) ||
        requester_failed(r->unit,r->requester) ||
-       d->backend->status(r->unit)<0) {
+       (u->kind==IOMMU_AMD && iommu_amd_status(r->unit)<0)) {
         mutex_unlock(&remap_lock); return -EIO;
     }
-    unsigned did=2, limit=d->backend->did_limit(u);
+    unsigned did=2, limit=did_limit(u);
     for(iommu_domain_t *o=owners[r->unit];o;o=o->owner_next) {
         if(o->route.requester==r->requester) {
             mutex_unlock(&remap_lock); return -EBUSY;
@@ -129,12 +130,12 @@ int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *r) {
     d->bound = 1;
     d->owner_next=*slot;
     *slot=d;
-    int err=update(d,d->root,1);
-    if(err)
-        __atomic_store_n(&remapper_failed[d->route.unit],1,__ATOMIC_RELEASE);
-    else if(!iommu_domain_healthy(d))
-        err=-EIO;
-    if(err)iommu_domain_quarantine(d); /* root may have been published */
+    int err = update(d, d->root, 1);
+    if(!err && !iommu_domain_healthy(d))err=-EIO;
+    if(err) {
+        __atomic_store_n(&remapper_failed[d->route.unit], 1, __ATOMIC_RELEASE);
+        iommu_domain_quarantine(d); /* may have published root */
+    }
     mutex_unlock(&remap_lock);
     return err;
 }
@@ -165,7 +166,7 @@ static uint64_t table_alloc(void) {
 }
 
 static uint64_t present(const iommu_domain_t *d, uint64_t e) {
-    return e & d->pte->present_mask;
+    return e & (d->kind == IOMMU_AMD ? 1ULL : 3ULL);
 }
 
 static uint64_t level_size(unsigned level) {
@@ -173,14 +174,15 @@ static uint64_t level_size(unsigned level) {
 }
 
 static int terminal(const iommu_domain_t *d,uint64_t entry,unsigned level) {
-    return d->pte->terminal(entry,level);
+    return level==1 || (entry && (d->kind==IOMMU_INTEL ?
+        !!(entry&VTD_LARGE) : !(entry&(7ULL<<9))));
 }
 
 /* Return an entry at exactly the requested level. Never walk through
  * a superpage as though its mapped data were a page table. */
 static uint64_t *entry_at(iommu_domain_t *d,uint64_t addr,unsigned target,int create) {
     uint64_t *t=PHYS_TO_VIRT(d->root);
-    for(unsigned level=d->pte->levels;level>=target;level--) {
+    for(unsigned level=4;level>=target;level--) {
         unsigned shift=12+9*(level-1);
         uint64_t *e=&t[(addr>>shift)&511];
         if(level==target) return e;
@@ -189,9 +191,10 @@ static uint64_t *entry_at(iommu_domain_t *d,uint64_t addr,unsigned target,int cr
             if(!create || *e) return NULL;
             uint64_t pa=table_alloc();
             if(!pa) return NULL;
-            *e=d->pte->table(pa,level);
+            *e=pa | (d->kind==IOMMU_AMD ?
+                AMD_R|AMD_W|((uint64_t)(level-1)<<9)|1ULL : 3ULL);
         }
-        t=PHYS_TO_VIRT(*e&d->pte->pa_mask);
+        t=PHYS_TO_VIRT(*e&PA_MASK);
     }
     return NULL;
 }
@@ -200,12 +203,12 @@ static uint64_t *entry_at(iommu_domain_t *d,uint64_t addr,unsigned target,int cr
  * Their physical address and superpage bit remain until completion. */
 static uint64_t *find_leaf(iommu_domain_t *d,uint64_t addr,unsigned *found) {
     uint64_t *t=PHYS_TO_VIRT(d->root);
-    for(unsigned level=d->pte->levels;level;level--) {
+    for(unsigned level=4;level;level--) {
         uint64_t *e=&t[(addr>>(12+9*(level-1)))&511];
         if(!*e) return NULL;
         if(terminal(d,*e,level)) { *found=level; return e; }
         if(!present(d,*e)) return NULL;
-        t=PHYS_TO_VIRT(*e&d->pte->pa_mask);
+        t=PHYS_TO_VIRT(*e&PA_MASK);
     }
     return NULL;
 }
@@ -225,8 +228,8 @@ static int prune(iommu_domain_t *d, uint64_t pa, unsigned level) {
     for(unsigned i = 0; i < 512; i++) {
         if(!present(d, t[i]))
             continue;
-        if(!terminal(d,t[i],level) && prune(d, t[i] & d->pte->pa_mask, level - 1)) {
-            pmm_free((void *)(t[i] & d->pte->pa_mask));
+        if(!terminal(d,t[i],level) && prune(d, t[i] & PA_MASK, level - 1)) {
+            pmm_free((void *)(t[i] & PA_MASK));
             t[i] = 0;
         } else
             empty = 0;
@@ -234,14 +237,13 @@ static int prune(iommu_domain_t *d, uint64_t pa, unsigned level) {
     return empty;
 }
 
-static iommu_domain_t *create_format(enum iommu_kind kind,enum iommu_format format) {
-    const iommu_pte_ops_t *pte=iommu_pte_format(format);
-    const struct iommu_backend_ops *backend=iommu_backend_for(format);
-    if(!pte || !backend)return NULL;
+iommu_domain_t *iommu_domain_create(enum iommu_kind kind) {
+    if(kind != IOMMU_AMD && kind != IOMMU_INTEL)
+        return NULL;
     iommu_domain_t *d = kmalloc(sizeof(*d));
     if(!d)
         return NULL;
-    *d = (iommu_domain_t){.kind=kind,.format=format,.pte=pte,.backend=backend,.root=table_alloc()};
+    *d = (iommu_domain_t){.kind = kind, .root = table_alloc()};
     if(!d->root) {
         kfree(d);
         return NULL;
@@ -249,14 +251,6 @@ static iommu_domain_t *create_format(enum iommu_kind kind,enum iommu_format form
     return d;
 }
 
-iommu_domain_t *iommu_domain_create(enum iommu_kind kind){
-    if(kind!=IOMMU_AMD && kind!=IOMMU_INTEL)return NULL;
-    return create_format(kind,kind==IOMMU_AMD?IOMMU_FMT_AMD_V1:IOMMU_FMT_VTD_SL);
-}
-iommu_domain_t *iommu_domain_create_for_unit(unsigned unit){
-    const iommu_unit_t *u=iommu_unit_get(unit);
-    return u && iommu_translation_unit_available(unit)?create_format(u->kind,u->format):NULL;
-}
 /* Retain the physical address in non-present entries until hardware
  * acknowledges invalidation. On error neither frames nor IOVA are reused.
  * Live intermediate tables are retained until the context is detached. */
@@ -277,21 +271,21 @@ static int clear_pages(iommu_domain_t *d,uint64_t start,uint64_t size,int perman
     for(uint64_t off=0;off<size;) {
         unsigned level;
         uint64_t *e=find_leaf(d,start+off,&level);
-        *e &= d->pte->retired_mask;
+        *e &= PA_MASK | (d->kind==IOMMU_INTEL?VTD_LARGE:0);
         off+=level_size(level);
     }
     if(sync_domain(d)) return -EIO;
     for(uint64_t off=0;off<size;) {
         unsigned level;
         uint64_t *e=find_leaf(d,start+off,&level);
-        uint64_t pa=*e&d->pte->pa_mask, span=level_size(level);
+        uint64_t pa=*e&PA_MASK, span=level_size(level);
         *e=0;
         large_count(d,level,0);
         if(!permanent)
             pmm_free_range((void *)pa,(uint32_t)(span/PAGE_SIZE));
         off+=span;
     }
-    if(!d->bound) prune(d,d->root,d->pte->levels);
+    if(!d->bound) prune(d,d->root,4);
     return 0;
 }
 
@@ -307,7 +301,7 @@ void iommu_domain_destroy(iommu_domain_t *d) {
         }
         kfree(m);
     }
-    prune(d,d->root,d->pte->levels);
+    prune(d, d->root, 4);
     pmm_free((void *)d->root);
     kfree(d);
 }
@@ -335,7 +329,7 @@ static int install_reserved(iommu_domain_t *d,const iommu_route_t *r) {
            !(a->flags&IOMMU_RESERVED_UNITY) ||
            !(a->flags&(IOMMU_RESERVED_READ|IOMMU_RESERVED_WRITE))) return -EINVAL;
         uint64_t size=a->last-a->base+1;
-        if(!range_ok(a->base,size,iova_limit_bits(d->pte->iova_bits)) ||
+        if(!range_ok(a->base,size,IOVA_LIMIT) ||
            (a->base<0xfef00000ULL && a->last>=0xfee00000ULL) ||
            a->evidence!=BOOT_DMA_RESERVED ||
            !boot_memory_covers(a->base,size,0,0,BOOT_MEMORY_ALLOCATOR|BOOT_MEMORY_LOADER_RESERVED))
@@ -357,11 +351,13 @@ static int install_reserved(iommu_domain_t *d,const iommu_route_t *r) {
         if(!m) return -ENOMEM;
         unsigned prot=((a->flags&IOMMU_RESERVED_READ)?IOMMU_READ:0) |
                       ((a->flags&IOMMU_RESERVED_WRITE)?IOMMU_WRITE:0);
+        uint64_t flags=d->kind==IOMMU_AMD ?
+            1ULL|((prot&IOMMU_READ)?AMD_R:0)|((prot&IOMMU_WRITE)?AMD_W:0) : prot;
         uint64_t done=0;
         for(;done<size;done+=PAGE_SIZE) {
             uint64_t *e=entry_at(d,a->base+done,1,1);
             if(!e || *e) break;
-            *e=d->pte->leaf(a->base+done,1,prot);
+            *e=(a->base+done)|flags;
         }
         if(done!=size) {
             clear_pages(d,a->base,done,1);
@@ -380,12 +376,12 @@ static int install_reserved(iommu_domain_t *d,const iommu_route_t *r) {
  * The supplied frames must already be allocated and held by the caller. */
 int iommu_domain_map_aligned(iommu_domain_t *d, const uint64_t *frames, size_t pages,
                      uint64_t mask, unsigned prot, uint64_t alignment, uint64_t *iova) {
-    if(!iommu_domain_healthy(d) || !frames || !iova || !pages || pages > iova_limit_bits(d->pte->iova_bits) / PAGE_SIZE ||
-       alignment<PAGE_SIZE || alignment>iova_limit_bits(d->pte->iova_bits) || (alignment&(alignment-1)) ||
+    if(!iommu_domain_healthy(d) || !frames || !iova || !pages || pages > IOVA_LIMIT / PAGE_SIZE ||
+       alignment<PAGE_SIZE || alignment>IOVA_LIMIT || (alignment&(alignment-1)) ||
        !prot || (prot & ~(IOMMU_READ | IOMMU_WRITE)))
         return -EINVAL;
     uint64_t len = (uint64_t)pages * PAGE_SIZE;
-    uint64_t limit = mask >= iova_limit_bits(d->pte->iova_bits) - 1 ? iova_limit_bits(d->pte->iova_bits) :
+    uint64_t limit = mask >= IOVA_LIMIT - 1 ? IOVA_LIMIT :
                      (mask + 1) & ~((uint64_t)PAGE_SIZE - 1);
     uint64_t start = PAGE_SIZE;
     mapping_t **pos = &d->maps;
@@ -406,11 +402,15 @@ int iommu_domain_map_aligned(iommu_domain_t *d, const uint64_t *frames, size_t p
     mapping_t *m = kmalloc(sizeof(*m));
     if(!m)
         return -ENOMEM;
+    uint64_t flags = d->kind == IOMMU_AMD ?
+        1ULL | ((prot & IOMMU_READ) ? AMD_R : 0) |
+               ((prot & IOMMU_WRITE) ? AMD_W : 0) :
+        ((prot & IOMMU_READ) ? 1ULL : 0) | ((prot & IOMMU_WRITE) ? 2ULL : 0);
     size_t done = 0;
     int err = -ENOMEM;
     while(done<pages) {
         uint64_t pa=frames[done], va=start+(uint64_t)done*PAGE_SIZE;
-        if(!pa || (pa&~d->pte->pa_mask) || pa>=HHDM_SIZE) { err=-EINVAL; break; }
+        if(!pa || (pa&~PA_MASK) || pa>=HHDM_SIZE) { err=-EINVAL; break; }
         unsigned level=1;
         uint64_t *e=NULL;
         /* Prefer the largest supported, contiguous, naturally aligned run.
@@ -437,7 +437,7 @@ int iommu_domain_map_aligned(iommu_domain_t *d, const uint64_t *frames, size_t p
             while(pinned) pmm_free((void *)frames[done+--pinned]);
             break;
         }
-        *e=d->pte->leaf(pa,level,prot);
+        *e=pa|flags|(level>1 && d->kind==IOMMU_INTEL?VTD_LARGE:0);
         large_count(d,level,1);
         done+=n;
     }
@@ -486,7 +486,7 @@ int iommu_domain_map(iommu_domain_t *d,const uint64_t *frames,size_t pages,
 /* Only exact allocation intervals may be released. A live domain must
  * complete invalidation before releasing PMM references or IOVA. */
 int iommu_domain_unmap(iommu_domain_t *d, uint64_t iova, size_t pages) {
-    if(!d || !pages || pages > iova_limit_bits(d->pte->iova_bits) / PAGE_SIZE)
+    if(!d || !pages || pages > IOVA_LIMIT / PAGE_SIZE)
         return -EINVAL;
     mapping_t **pos = &d->maps;
     while(*pos && (*pos)->iova < iova)
@@ -508,15 +508,17 @@ int iommu_domain_unmap(iommu_domain_t *d, uint64_t iova, size_t pages) {
 /* Software inspection of the resulting hardware-format page tables. */
 int iommu_domain_lookup(iommu_domain_t *d, uint64_t iova, uint64_t *phys,
                         unsigned *prot) {
-    if(!d || !phys || iova >= iova_limit_bits(d->pte->iova_bits))
+    if(!d || !phys || iova >= IOVA_LIMIT)
         return -EINVAL;
     unsigned level;
     uint64_t *e = find_leaf(d,iova,&level);
     if(!e || !present(d, *e))
         return -ENOENT;
-    *phys = (*e & d->pte->pa_mask) | (iova & (level_size(level) - 1));
+    *phys = (*e & PA_MASK) | (iova & (level_size(level) - 1));
     if(prot)
-        *prot=d->pte->permissions(*e);
+        *prot = d->kind == IOMMU_AMD ?
+            ((*e & AMD_R) ? IOMMU_READ : 0) | ((*e & AMD_W) ? IOMMU_WRITE : 0) :
+            (unsigned)(*e & 3);
     return 0;
 }
 

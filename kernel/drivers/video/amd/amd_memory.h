@@ -14,27 +14,14 @@ typedef struct {
     int (*healthy)(void *);
 } amd_dma_allocator_t;
 static inline int amd_dma_healthy(const amd_dma_allocator_t *a) {
-#ifdef AMD_GPU_HOST_TEST
     return !a->healthy || a->healthy(a->owner);
-#else
-    return a->healthy && a->healthy(a->owner);
-#endif
 }
 static inline void *amd_dma_alloc(const amd_dma_allocator_t *a,size_t n,uint64_t mask,uint64_t *bus) {
-    if(a->alloc)return a->alloc(a->owner,n,mask,bus);
-#ifdef AMD_GPU_HOST_TEST
-    return dma_alloc_coherent(n,mask,bus);
-#else
-    return NULL;
-#endif
+    return a->alloc?a->alloc(a->owner,n,mask,bus):dma_alloc_coherent(n,mask,bus);
 }
 static inline int amd_dma_free(const amd_dma_allocator_t *a,void *cpu,size_t n,uint64_t bus) {
     if(a->free)return a->free(a->owner,cpu,n,bus);
-#ifdef AMD_GPU_HOST_TEST
     dma_free_coherent(cpu,n);return 0;
-#else
-    return -1;
-#endif
 }
 #define AMD_GPU_PAGE 4096ULL
 #define AMD_GFX9_DMA_MASK ((1ULL << 44) - 1)

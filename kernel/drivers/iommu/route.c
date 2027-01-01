@@ -260,9 +260,8 @@ int iommu_pci_reserved(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
             } else {
                 if(type < 0x20 || type > 0x22) continue;
                 if(len < 32) return -EINVAL;
-                /* Honor the IVMD PCI segment (zero on older IVRS tables).
-                 * Keep alias coverage within the same segment. */
-                if(u16(p+8)!=segment)continue;
+                /* IVMD has no PCI segment field. Treat it conservatively
+                 * as applying across segments, including requester aliases. */
                 uint16_t id = rid(d), first = u16(p+4), end = u16(p+6);
                 iommu_route_t r;
                 int known = !iommu_pci_route(segment,bus,dev,fn,&r);
@@ -274,7 +273,7 @@ int iommu_pci_reserved(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
                 uint64_t size = u64(p+24);
                 if(!size || size-1 > ~0ULL-base) return -EINVAL;
                 last = base + size - 1;
-                flags = p[1]; /* preserve unknown bits so bind fails closed */
+                flags = p[1] & 15; /* IVMD unity, IR, IW, exclusion */
             }
             unsigned evidence=last==~0ULL?BOOT_DMA_INVALID:boot_memory_dma_evidence(base,last-base+1);
             if(found < capacity)

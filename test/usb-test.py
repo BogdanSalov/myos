@@ -81,7 +81,7 @@ def main():
     ser_l.bind(("127.0.0.1", port))
     ser_l.listen(1)
     qemu = os.environ.get("QEMU", "qemu-system-x86_64")
-    cmd = [qemu, "-machine", "q35", "-device", "intel-iommu,aw-bits=48,caching-mode=on", "-m", "256", "-smp", str(a.smp), "-display", "none", "-no-reboot",
+    cmd = [qemu, "-m", "256", "-smp", str(a.smp), "-display", "none", "-no-reboot",
            "-drive", "if=pflash,format=raw,readonly=on,file=" + code, "-drive", "if=pflash,format=raw,file=" + vars_run,
            "-drive", "file=%s,format=raw,if=none,id=disk" % img, "-device", "nvme,drive=disk,serial=TEST",
            "-device", "qemu-xhci,id=xhci",

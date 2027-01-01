@@ -91,9 +91,7 @@ static int bus_open(void *node) {
 }
 
 static void bus_release(void *node) {
-    pci_dev_t *d=node;
-    d->dma_domain=NULL;d->dma_prepared=0;
-    __atomic_store_n(&d->driver,NULL,__ATOMIC_RELEASE);
+    __atomic_store_n(&((pci_dev_t *) node)->driver, NULL, __ATOMIC_RELEASE);
 }
 
 static int bus_set_dma(void *node, int on) {
@@ -105,16 +103,12 @@ static int bus_set_dma(void *node, int on) {
 /* Restricted initial scope: PCIe endpoint, no multifunction siblings,
  * no requester alias, no ATS/PRI/PASID/SR-IOV/ARI capabilities.
  * This is intended for trusted userspace drivers, not device assignment. */
-static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int kernel_client) {
+static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int trusted_gpu) {
     *out = NULL;
-    if(!iommu_translation_requested()) return -ENOSYS;
+    if(!iommu_translation_requested()) return 0;
     if(!iommu_translation_available() || !d->ecam || d->header_type ||
-       !pci_find_cap(d,0x10) || (!kernel_client && (d->multifunction || d->func))){
-        if(kernel_client)printk(KERN_WARNING "iommu: attach prerequisites %04x:%02x:%02x.%x available=%d ecam=%d header=%u pcie=%u\n",
-            d->segment,d->bus,d->dev,d->func,iommu_translation_available(),d->ecam,
-            (unsigned)d->header_type,(unsigned)pci_find_cap(d,0x10));
+       !pci_find_cap(d, 0x10) || (!trusted_gpu && (d->multifunction || d->func)))
         return -ENOSYS;
-    }
     unsigned off = 0x100;
     for(unsigned n = 0; off && n < 960; n++) {
         if(off < 0x100 || off > 0xffc || (off & 3)) return -EINVAL;
@@ -122,7 +116,7 @@ static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int kernel_c
         if(!h || h == 0xffffffffu) { off = 0; break; }
         unsigned id = h & 0xffff;
         if(id == 0x0f || id == 0x13 || id == 0x1b || id == 0x10 || id == 0x0e) {
-            if(!kernel_client || id==0x0e || id==0x10)return -ENOSYS;
+            if(!trusted_gpu || id==0x0e || id==0x10)return -ENOSYS;
             /* ATS, PRI and PASID capability presence is harmless for this
              * kernel client only if the corresponding enable bits are clear.
              * Do not disable a firmware-owned enabled capability. */
@@ -143,17 +137,16 @@ static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int kernel_c
     /* Kernel-owned GPU DMA is per requester, not a claim of isolation from
      * PCI peers. Userspace/device assignment still requires singleton ACS
      * groups. Alias, firmware policy and memory conflict flags remain fatal. */
-    if(kernel_client)allowed|=IOMMU_GROUP_NO_ACS;
+    if(trusted_gpu)allowed|=IOMMU_GROUP_NO_ACS;
     if(err)return err;
-    unsigned flags=kernel_client?group.member_flags:group.flags;
-    if((!kernel_client && group.members!=1) || (flags & ~allowed)){
-        if(kernel_client)printk(KERN_INFO "iommu: kernel DMA group=%u members=%u blocked flags=0x%x allowed=0x%x\n",
-            group.id,group.members,flags,allowed);
+    if((!trusted_gpu && group.members!=1) || (group.flags & ~allowed)){
+        if(trusted_gpu)printk(KERN_INFO "iommu: GPU group=%u members=%u blocked flags=0x%x allowed=0x%x\n",
+            group.id,group.members,group.flags,allowed);
         return -ENOSYS;
     }
     iommu_route_t r = group.route;
     if(!iommu_translation_unit_available(r.unit) || r.requester != r.alias || r.firmware_flags || r.acpi_named){
-        if(kernel_client)printk(KERN_INFO "iommu: kernel DMA route blocked unit=%u rid=%04x alias=%04x policy=0x%x named=%d\n",
+        if(trusted_gpu)printk(KERN_INFO "iommu: GPU route blocked unit=%u rid=%04x alias=%04x policy=0x%x named=%d\n",
             r.unit,r.requester,r.alias,(unsigned)r.firmware_flags,r.acpi_named);
         return -ENOSYS;
     }
@@ -164,27 +157,15 @@ static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int kernel_c
     for(int i = 0; i < pci_count(); i++) {
         pci_dev_t *p = pci_get(i);
         if(p == d || p->segment != d->segment || p->header_type) continue;
-        if(!kernel_client && p->bus == d->bus && p->dev == d->dev) return -ENOSYS;
+        if(!trusted_gpu && p->bus == d->bus && p->dev == d->dev) return -ENOSYS;
         iommu_route_t other;
         int route_err=iommu_pci_route(p->segment,p->bus,p->dev,p->func,&other);
         if(route_err){
             /* A non-routed host bridge cannot be an IVHD alias in a
              * successfully parsed inventory. Retain the conservative
              * policy for all endpoints and all ambiguous parse errors. */
-            if(kernel_client && route_err==-ENOENT){
-                if((p->class_code==CLASS_BRIDGE && p->subclass==0) ||
-                   (p->class_code==8 && p->subclass==6))continue;
-                /* Distinct unscoped PCIe peers with BME confirmed off
-                 * remain blocked; malformed/ambiguous routes are fatal. */
-                uint16_t cmd=pci_config_read16(p->segment,p->bus,p->dev,p->func,4);
-                if(u->kind==IOMMU_AMD && pci_find_cap(p,0x10) &&
-                   cmd!=0xffff && !(cmd&4) && !p->dma_domain){
-                    printk(KERN_INFO "iommu: unscoped peer %04x:%02x:%02x.%x remains DMA-disabled\n",
-                        p->segment,p->bus,p->dev,p->func);
-                    continue;
-                }
-            }
-            if(kernel_client)printk(KERN_INFO "iommu: kernel DMA attach blocked by peer %04x:%02x:%02x.%x route=%d\n",
+            if(trusted_gpu && p->class_code==CLASS_BRIDGE && route_err==-ENOENT)continue;
+            if(trusted_gpu)printk(KERN_INFO "iommu: GPU attach blocked by peer %04x:%02x:%02x.%x route=%d\n",
                 p->segment,p->bus,p->dev,p->func,route_err);
             return -ENOSYS;
         }
@@ -192,13 +173,13 @@ static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int kernel_c
             return -ENOSYS;
     }
     if(pci_stop_dma_checked(d)){
-        if(kernel_client)printk(KERN_WARNING "iommu: kernel PCI DMA quiesce failed\n");
+        if(trusted_gpu)printk(KERN_WARNING "iommu: GPU PCI DMA quiesce failed\n");
         return -EIO;
     }
-    iommu_domain_t *domain = iommu_domain_create_for_unit(r.unit);
+    iommu_domain_t *domain = iommu_domain_create(u->kind);
     if(!domain) return -ENOMEM;
     err = iommu_domain_bind(domain, &r);
-    if(err && kernel_client)printk(KERN_WARNING "iommu: kernel DMA domain bind failed err=%d\n",err);
+    if(err && trusted_gpu)printk(KERN_WARNING "iommu: GPU domain bind failed err=%d\n",err);
     if(err && iommu_domain_healthy(domain)) iommu_domain_destroy(domain);
     else *out = domain; /* on uncertain attach the caller must not release PCI ownership */
     return err;
@@ -217,39 +198,34 @@ int pci_iommu_attach_kernel_gpu(pci_dev_t *d,iommu_domain_t **out) {
 
 int pci_dma_prepare(pci_dev_t *d) {
     if(!d) return -EINVAL;
-    if(d->dma_prepared) return iommu_domain_live(d->dma_domain)?0:-EIO;
+    if(d->dma_prepared) return d->dma_domain && !iommu_domain_healthy(d->dma_domain) ? -EIO : 0;
     if(pci_stop_dma_checked(d)) {
         d->driver="dma-quarantine";
         return -EIO;
     }
-    int err=pci_iommu_attach_mode(d,&d->dma_domain,1);
-    if(err || !iommu_domain_live(d->dma_domain)) {
-        printk(KERN_ERR "pci: %04x:%02x:%02x.%x DMA attach failed err=%d blockers=0x%x\n",
-            d->segment,d->bus,d->dev,d->func,err?err:-EIO,iommu_startup_blockers());
+    int err=pci_iommu_attach(d,&d->dma_domain);
+    if(err && (d->dma_domain || err!=-ENOSYS)) {
         d->driver="dma-quarantine";
-        return err?err:-EIO;
+        return err;
     }
     d->dma_prepared=1;
     printk(KERN_INFO "pci: %04x:%02x:%02x.%x DMA backend=%s\n",
-           d->segment,d->bus,d->dev,d->func,"IOMMU");
+           d->segment,d->bus,d->dev,d->func,d->dma_domain?"IOMMU":"direct");
     return 0;
 }
 void *pci_dma_alloc(pci_dev_t *d,size_t size,uint64_t mask,uint64_t *bus) {
-    if(!d || !d->dma_prepared || !iommu_domain_live(d->dma_domain)) return NULL;
+    if(!d || !d->dma_prepared) return NULL;
     return dma_alloc_coherent_domain(d->dma_domain,size,mask,bus);
 }
 int pci_dma_free(pci_dev_t *d,void *cpu,size_t size,uint64_t bus) {
-    if(!d || !d->dma_prepared || !iommu_domain_live(d->dma_domain)) return -EINVAL;
+    if(!d || !d->dma_prepared) return -EINVAL;
     return dma_free_coherent_domain(d->dma_domain,cpu,size,bus);
 }
 
 static int bus_domain_open(void *node, iommu_domain_t **out) {
-    pci_dev_t *d=node;
-    int err=pci_iommu_attach(d,out);
-    d->dma_domain=*out;
-    if(err || !iommu_domain_live(*out))return err?err:-EIO;
-    d->dma_prepared=1;
-    return 0;
+    int err=pci_iommu_attach(node,out);
+    /* Preserve the old privileged direct-driver path on unsupported systems. */
+    return err==-ENOSYS && !*out ? 0 : err;
 }
 
 static int bus_reset(void *node) {
@@ -287,10 +263,6 @@ static int bus_config_write(void *node, uint32_t off, uint32_t width, uint32_t v
     pci_dev_t *d = node;
     if(!config_range(d, off, width))
         return -EINVAL;
-    /* Extended capability writes can enable ATS, PASID, PRI, ARI or
-     * SR-IOV behind the domain's back. Kernel-managed until those paths
-     * have explicit policy and synchronization. Reads remain available. */
-    if(off>=0x100)return -EPERM;
     if(off < 0x40 || touches(off, width, pci_find_cap(d, 0x05), 24) || touches(off, width, pci_find_cap(d, 0x11), 12))
         return -EPERM;
     if(width == 1)

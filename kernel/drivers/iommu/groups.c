@@ -174,7 +174,7 @@ int iommu_pci_group(uint16_t segment,uint8_t bus,uint8_t dev,uint8_t fn,
             continue;
         unsigned g=root(i);
         *out=(iommu_group_info_t){.id=g,.members=group_members[g],
-            .flags=group_flags[g],.member_flags=entries[i].flags,.route=entries[i].route};
+            .flags=group_flags[g],.route=entries[i].route};
         return 0;
     }
     return -ENOENT;

@@ -52,7 +52,7 @@ def boot(a, disk):
     system = DIR + "/system.img"
     device = {"nvme": ["-device", "nvme,drive=data,serial=DATA"],
               "ahci": ["-device", "ahci,id=ahci", "-device", "ide-hd,drive=data,bus=ahci.0"]}[a.disk]
-    q = subprocess.Popen(["qemu-system-x86_64", "-machine", "q35", "-device", "intel-iommu,aw-bits=48,caching-mode=on", "-cpu", "max", "-m", "1024", "-smp", str(a.cpus), "-display", "none",
+    q = subprocess.Popen(["qemu-system-x86_64", "-cpu", "max", "-m", "1024", "-smp", str(a.cpus), "-display", "none",
         "-no-reboot", "-drive", "if=pflash,format=raw,readonly=on,file=" + firmware("CODE"),
         "-drive", "if=pflash,format=raw,file=" + vars_,
         "-drive", "file=%s,format=raw,if=none,id=disk" % system, "-device", "nvme,drive=disk,serial=SYSTEM",

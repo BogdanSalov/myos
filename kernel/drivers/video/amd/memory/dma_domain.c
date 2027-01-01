@@ -22,7 +22,7 @@ static int healthy(void *owner){
         printk(KERN_ERR "amdgpu: translated DMA domain faulted; stopping submissions\n");
         amd_quarantine(g);return 0;
     }
-    return g->dev->dma_prepared && iommu_domain_live(g->dev->dma_domain);
+    return g->dev->dma_prepared;
 }
 static void *alloc(void *owner,size_t size,uint64_t mask,uint64_t *bus){
     amd_gpu_t *g=owner;
@@ -49,24 +49,66 @@ const char *amd_dma_domain_name(enum amd_dma_domain d){
         default:return "not checked";
     }
 }
+static enum amd_dma_domain observe(amd_gpu_t *g){
+    if(!g || !g->dev)return AMD_DMA_UNKNOWN;
+    g->iommu_units=0;g->dma_domain=AMD_DMA_UNKNOWN;
+    acpi_table_t *t=acpi_find("IVRS");
+    if(!t){
+        if(acpi_find("DMAR"))return g->dma_domain;
+        for(int i=0;i<pci_count();i++){
+            const pci_dev_t *d=pci_get(i);
+            if(d && d->segment==g->dev->segment && d->class_code==8 && d->subclass==6)
+                return g->dma_domain;
+        }
+        return g->dma_domain=AMD_DMA_IDENTITY;
+    }
+    if(!t->checksum_ok || !t->data || t->length<48 ||
+       amd_le32(t->data+4)!=t->length)return g->dma_domain;
+    uint64_t seen[32];unsigned count=0;
+    for(uint32_t off=48;off<t->length;){
+        if(!amd_range(t->length,off,4))return g->dma_domain;
+        const uint8_t *p=t->data+off;
+        unsigned len=amd_le16(p+2);
+        if(len<4 || !amd_range(t->length,off,len))return g->dma_domain;
+        off+=len;
+        if(p[0]!=0x10 && p[0]!=0x11 && p[0]!=0x40)continue;
+        if(len<(p[0]==0x10?24U:40U))return g->dma_domain;
+        if(amd_le16(p+16)!=g->dev->segment)continue;
+        uint64_t base=(uint64_t)amd_le32(p+8)|((uint64_t)amd_le32(p+12)<<32);
+        if(!base || (base&4095U) || base>AMD_GFX9_MC_MASK-4095U)return g->dma_domain;
+        unsigned j=0;while(j<count && seen[j]!=base)j++;
+        if(j<count)continue;
+        if(count==32)return g->dma_domain;
+        seen[count++]=base;g->iommu_units=count;
+        void *mmio=vmm_map_mmio(base,4096,0);
+        if(!mmio)return g->dma_domain;
+        uint64_t ctrl=mmio_read64(mmio,0x18);
+        if(ctrl==~(uint64_t)0)return g->dma_domain;
+        if(ctrl&1U)return g->dma_domain=AMD_DMA_UNKNOWN;
+    }
+    return count?(g->dma_domain=AMD_DMA_IDENTITY):g->dma_domain;
+}
+
 /* Bind only after observing all currently supported DMA engines idle.
  * The PCI/IOMMU layer also checks requester aliases, reserved memory,
  * isolation groups and bus-master quiescence. */
 enum amd_dma_domain amd_dma_domain_probe(amd_gpu_t *g){
     if(!g || !g->dev || g->hw_unsafe)return AMD_DMA_UNKNOWN;
     if(g->dev->dma_prepared && g->dev->dma_domain){
-        if(!iommu_domain_live(g->dev->dma_domain)){
+        if(!iommu_domain_healthy(g->dev->dma_domain)){
             printk(KERN_WARNING "amdgpu: IOMMU blocker: existing domain unhealthy\n");
             return g->dma_domain=AMD_DMA_UNKNOWN;
         }
         g->dma_domain=AMD_DMA_TRANSLATED;install(g);return g->dma_domain;
     }
-    g->iommu_units=iommu_unit_count();
-    {
+    enum amd_dma_domain observed=observe(g);
+    /* Auto mode on a platform without a remapper still supports direct
+     * DMA. A described or live but unavailable remapper is not equivalent. */
+    int absent=!iommu_unit_count() && !acpi_find("IVRS") && !acpi_find("DMAR") &&
+        observed==AMD_DMA_IDENTITY;
+    if(iommu_translation_requested() && !absent){
         if(!iommu_translation_available()){
-            printk(KERN_WARNING "amdgpu: IOMMU blocker: no kernel-owned translation unit (units=%u)\n",iommu_unit_count());
-            printk(KERN_WARNING "amdgpu: IOMMU startup blockers=0x%x IVinfo=0x%x incompatible-IVMD=%u\n",
-                   iommu_startup_blockers(),iommu_ivinfo_low(),iommu_incompatible_ivmd_count());
+            printk(KERN_WARNING "amdgpu: IOMMU blocker: no kernel-owned translation unit (units=%u observed=%u)\n",iommu_unit_count(),(unsigned)observed);
             for(unsigned i=0;i<iommu_unit_count();i++){
                 const iommu_unit_t *u=iommu_unit_get(i);
                 if(u)printk(KERN_INFO "amdgpu: IOMMU unit=%u seg=%u state=%u type=0x%x HATDIS=%u ctrl=0x%lx EFR=0x%lx\n",
@@ -103,19 +145,28 @@ enum amd_dma_domain amd_dma_domain_probe(amd_gpu_t *g){
                 return g->dma_domain=AMD_DMA_UNKNOWN;
             }
         }
-        /* Bind the GPU only after its engines have been observed idle. */
+        /* Unlike the general PCI prepare helper, do not accept ENOSYS as
+         * permission to fall back when translation was requested. */
         iommu_group_info_t group;
         if(!iommu_pci_group(g->dev->segment,g->dev->bus,g->dev->dev,g->dev->func,&group))
             printk(KERN_INFO "amdgpu: IOMMU group=%u members=%u flags=0x%x requester=%04x alias=%04x\n",
                    group.id,group.members,group.flags,group.route.requester,group.route.alias);
         int err=pci_iommu_attach_kernel_gpu(g->dev,&g->dev->dma_domain);
-        if(err || !iommu_domain_live(g->dev->dma_domain)){
+        if(err || !g->dev->dma_domain || !iommu_domain_healthy(g->dev->dma_domain)){
             printk(KERN_WARNING "amdgpu: IOMMU attach failed (%d); DMA disabled\n",err);
             if(g->dev->dma_domain){iommu_domain_quarantine(g->dev->dma_domain);amd_quarantine(g);}
             return g->dma_domain=AMD_DMA_UNKNOWN;
         }
         g->dev->dma_prepared=1;
         g->dma_domain=AMD_DMA_TRANSLATED;
+    }else{
+        if(observed!=AMD_DMA_IDENTITY){
+            printk(KERN_WARNING "amdgpu: IOMMU blocker: direct DMA not proven safe (translation requested=%d)\n",iommu_translation_requested());
+            return g->dma_domain=AMD_DMA_UNKNOWN;
+        }
+        /* Read-only compatibility: no change to firmware BME policy. */
+        g->dev->dma_prepared=1;
+        g->dma_domain=AMD_DMA_IDENTITY;
     }
     install(g);return g->dma_domain;
 }

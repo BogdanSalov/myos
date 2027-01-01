@@ -85,7 +85,7 @@ $(QEMU_VARS): $(OVMF_VARS)
 	@test -n "$(OVMF_CODE)" && test -n "$(OVMF_VARS)" || { echo "Install OVMF or set OVMF_CODE and OVMF_VARS"; exit 1; }
 	cp "$(OVMF_VARS)" $@
 
-QEMU_ARGS = -machine q35 -device intel-iommu,aw-bits=48,caching-mode=on -accel $(QEMU_ACCEL) -cpu $(QEMU_CPU) \
+QEMU_ARGS = -machine q35 -accel $(QEMU_ACCEL) -cpu $(QEMU_CPU) \
 	-smp cores=$(SMP_CORES),threads=$(SMP_THREADS) -m $(MEM) -vga std -display $(QEMU_DISPLAY) \
 	-drive if=pflash,format=raw,readonly=on,file="$(OVMF_CODE)" \
 	-drive if=pflash,format=raw,file=$(QEMU_VARS) \

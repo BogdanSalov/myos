@@ -9,7 +9,6 @@
 #include <kmsg.h>
 #include <shared/errno.h>
 #include <proc/spinlock.h>
-#include "context_format.h"
 
 #define VTD_CAP       0x08
 #define VTD_ECAP      0x10
@@ -238,9 +237,9 @@ int iommu_vtd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did,
         asm volatile("mfence" ::: "memory");
         if(flush(v, 0, 1))
             return -EIO;
-        e[1]=vtd_sl_context_word1(root,did);
+        e[1] = root ? ((uint64_t)did << 8) | 2 : (1ULL << 8) | v->aw;
         asm volatile("sfence" ::: "memory");
-        e[0]=vtd_sl_context_word0(root);
+        e[0] = root ? root | 1 : (2ULL << 2) | 1;
     }
     return flush(v, did, change);
 }
@@ -264,11 +263,11 @@ void iommu_vtd_probe(iommu_unit_t *u, unsigned index, int enable, int translated
 
     unsigned sagaw = (u->cap >> 8) & 31, aw = 0;
     unsigned iotlb = ((u->ecap >> 8) & 0x3ff) * 16;
-    /* Require coherent table walks and register IOTLB
+    /* Require coherent table walks, legacy pass-through and register IOTLB
      * inside the mapped page for bootstrap. Scalable mode is not supported. */
     if((translated && (!(sagaw & 4) || ((u->cap >> 16) & 63) < 47 ||
                        (u->cap & (3ULL << 54)) != (3ULL << 54))) ||
-       !sagaw || !(u->ecap & 1) ||
+       !sagaw || !(u->ecap & 1) || !(u->ecap & (1ULL << 6)) ||
        iotlb < 0x80 || iotlb > PAGE_SIZE - 16) {
         u->state = IOMMU_UNSUPPORTED;
         return;
@@ -282,7 +281,7 @@ void iommu_vtd_probe(iommu_unit_t *u, unsigned index, int enable, int translated
     }
     /* Below 4 GiB also satisfies the physical address width of legacy units. */
     void *root_phys = pmm_malloc_contiguous_below(1, 0xffffffffULL);
-    unsigned nctx = 256;
+    unsigned nctx = translated ? 256 : 1;
     void *ctx_phys = pmm_malloc_contiguous_below(nctx, 0xffffffffULL);
     if(!root_phys || !ctx_phys) {
         if(root_phys) pmm_free(root_phys);
@@ -293,9 +292,12 @@ void iommu_vtd_probe(iommu_unit_t *u, unsigned index, int enable, int translated
     uint64_t *root = PHYS_TO_VIRT(root_phys), *ctx = PHYS_TO_VIRT(ctx_phys);
     memset(root, 0, PAGE_SIZE);
     memset(ctx, 0, (size_t)nctx * PAGE_SIZE);
-    /* Non-present contexts deny DMA until a domain is attached. */
+    for(unsigned i = 0; i < nctx * 256; i++) {
+        ctx[i * 2 + 1] = (1ULL << 8) | aw;
+        ctx[i * 2] = (2ULL << 2) | 1;
+    }
     for(unsigned i = 0; i < 256; i++)
-        root[i * 2] = ((uint64_t)ctx_phys + i * PAGE_SIZE) | 1;
+        root[i * 2] = ((uint64_t)ctx_phys + (translated ? i * PAGE_SIZE : 0)) | 1;
     asm volatile("mfence" ::: "memory");
 
     /* Preserve compatibility interrupt setting. All other persistent
@@ -333,17 +335,17 @@ void iommu_vtd_probe(iommu_unit_t *u, unsigned index, int enable, int translated
     if(translated && (u->ecap & (1ULL << 1))) {
         int err = qi_start(&vtd[index]);
         if(err && vtd[index].qi_failed) {
-            /* Keep blocked contexts intact, reject translated attachment.
+            /* Keep pass-through contexts intact, reject translated attachment.
              * Do not switch back to register commands on uncertain QIE. */
             vtd[index].translated = 0;
             u->state = IOMMU_FAILED;
-            printk(KERN_ERR "iommu: VT-d queue setup failed; blocked contexts retained\n");
+            printk(KERN_ERR "iommu: VT-d queue setup failed; pass-through retained\n");
             return;
         }
         if(!err) printk(KERN_INFO "iommu: VT-d queued invalidation enabled unit=%u\n",index);
         else printk(KERN_WARNING "iommu: VT-d using register invalidation unit=%u\n",index);
     }
-    u->state = IOMMU_TRANSLATING;
+    u->state = IOMMU_PASSTHROUGH;
     return;
 
 failed:

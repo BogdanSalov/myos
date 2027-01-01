@@ -7,15 +7,11 @@
 #include <proc/waitq.h>
 #include <drivers/pci.h>
 #include <arch/x86_64/apic.h>
-#include <arch/x86_64/clock.h>
 #include <shared/string.h>
-#include "ivmd_policy.h"
 
 static iommu_unit_t units[IOMMU_MAX_UNITS];
 static unsigned count;
-static unsigned reserved_blocks, incompatible_ivmd;
-static unsigned startup_blockers;
-static unsigned ivinfo_low;
+static unsigned reserved_blocks;
 static int translate_requested;
 
 
@@ -57,8 +53,7 @@ static int add(enum iommu_kind kind, uint64_t base, uint16_t seg,
     if(count == IOMMU_MAX_UNITS)
         return -1;
     units[count++] = (iommu_unit_t){
-        .kind = kind, .format=kind==IOMMU_AMD?IOMMU_FMT_AMD_V1:IOMMU_FMT_VTD_SL,
-        .base = base, .segment = seg, .requester = rid,
+        .kind = kind, .base = base, .segment = seg, .requester = rid,
         .type = type, .flags = flags, .host_disabled = host_disabled
     };
     return 0;
@@ -94,12 +89,6 @@ static int parse(const acpi_table_t *t, enum iommu_kind kind) {
             if(len < 32)
                 return -1;
             reserved_blocks++;
-            uint64_t base=le64(p+16), size=le64(p+24);
-            unsigned compatible=ivmd_identity_compatible(type,p[1],le16(p+4),le16(p+6),base,size);
-            if(!compatible)incompatible_ivmd++;
-            printk(KERN_INFO "iommu: IVMD type=0x%x flags=0x%x first=%04x aux=%04x seg=%u base=0x%lx size=0x%lx identity-compatible=%u\n",
-                   type,(unsigned)p[1],(unsigned)le16(p+4),(unsigned)le16(p+6),
-                   (unsigned)le16(p+8),base,size,compatible);
         }
         off += len;
     }
@@ -121,45 +110,11 @@ static int amd_segments_distinct(void) {
     return 1;
 }
 
-/* Stop existing endpoint DMA before replacing any translation table.
- * Bridges retain forwarding; host bridges and the remapper itself are
- * platform control functions, not ordinary DMA clients. */
-static int quiesce_boot_endpoints(void){
-    int failed=0;
-    for(int i=0;i<pci_count();i++){
-        pci_dev_t *d=pci_get(i);
-        if(d->header_type || (d->class_code==6 && d->subclass==0) ||
-           (d->class_code==8 && d->subclass==6))continue;
-        if(pci_disable_busmaster(d))goto blocked;
-        uint16_t cap=pci_find_cap(d,0x10);
-        if(cap){
-            unsigned n=0;
-            for(;n<100;n++){
-                uint16_t s=pci_config_read16(d->segment,d->bus,d->dev,d->func,cap+10);
-                if(s!=0xffff && !(s&(1U<<5)))break;
-                mdelay(1);
-            }
-            if(n==100)goto blocked;
-        }
-        continue;
-blocked:
-        failed=1;d->driver="dma-quarantine";
-        printk(KERN_ERR "iommu: PCI endpoint quiesce failed %04x:%02x:%02x.%x\n",
-            d->segment,d->bus,d->dev,d->func);
-    }
-    return failed;
-}
 void iommu_init(void) {
-    printk(KERN_INFO "iommu: checking boot PCI DMA quiescence\n");
-    if(quiesce_boot_endpoints())startup_blockers|=IOMMU_START_QUIESCE;
-    printk(KERN_INFO "iommu: boot PCI quiescence complete blockers=0x%x\n",startup_blockers);
     char mode[16] = {0};
     cmdline_get("iommu", mode, sizeof(mode));
-    if(!strcmp(mode,"off")){
-        startup_blockers|=IOMMU_START_PROBE;
-        printk(KERN_WARNING "iommu: diagnostic off; endpoint DMA remains disabled\n");
-        return;
-    }
+    if(!strcmp(mode, "off"))
+        return; /* no ownership of firmware configuration */
     /* Normal boot owns supported remappers and enables every supported
      * mechanism. Only the recovery switches suppress hardware changes.
      * Historical mode strings are compatibility aliases, not feature gates. */
@@ -178,22 +133,13 @@ void iommu_init(void) {
         printk(KERN_DEBUG "iommu: no remapping hardware described\n");
         return;
     }
-    /* Default-deny translation also honors the firmware protection request. */
-    ivinfo_low=ivrs?(unsigned)ivrs->data[36]:0U;
-    if(!enable)startup_blockers|=IOMMU_START_PROBE;
-    if(dmar&&ivrs)startup_blockers|=IOMMU_START_MIXED;
-    if(ivrs){
-        if(!amd_segments_distinct())startup_blockers|=IOMMU_START_SHARED_SEGMENT;
-        if(incompatible_ivmd)startup_blockers|=IOMMU_START_IVMD;
-    }
-    if((ivinfo_low&2) || (dmar&&(dmar->data[37]&4)))
-        printk(KERN_INFO "iommu: firmware requests DMA protection; default-deny policy selected\n");
-    if(startup_blockers){
-        printk(KERN_WARNING "iommu: startup blockers=0x%x IVMD=%u incompatible=%u IVinfo=0x%x; probing only\n",
-               startup_blockers,reserved_blocks,incompatible_ivmd,ivinfo_low);
-        enable=0;
-    }else if(ivrs&&reserved_blocks){
-        printk(KERN_INFO "iommu: %u supported IVMD ranges; enforce per-requester reservations on domain bind\n",reserved_blocks);
+    /* Do not replace platform-requested DMA protection with pass-through. */
+    if(enable && ((dmar && ivrs) || (dmar && (dmar->data[37] & 4)) ||
+                  (ivrs && (!amd_segments_distinct() || reserved_blocks || (ivrs->data[36] & 2))))) {
+        printk(KERN_WARNING "iommu: pass-through not supported: mixed=%d DMAR-policy=%d AMD-shared-segment=%d IVMD=%u IVinfo=0x%x; probing only\n",
+               !!(dmar&&ivrs),!!(dmar&&(dmar->data[37]&4)),!!(ivrs&&!amd_segments_distinct()),
+               reserved_blocks,ivrs?(unsigned)ivrs->data[36]:0U);
+        enable = 0;
     }
     for(unsigned i = 0; i < count; i++) {
         iommu_unit_t *u = &units[i];
@@ -211,7 +157,7 @@ void iommu_init(void) {
        !apic_is_x2apic() && iommu_irq_sources_valid()) {
         /* Only xAPIC compatibility mode: IOAPIC/HPET are still direct. */
         for(unsigned i=0;i<count;i++) {
-            if(units[i].state!=IOMMU_TRANSLATING) continue;
+            if(units[i].state!=IOMMU_PASSTHROUGH) continue;
             int err=iommu_vtd_ir_start(i);
             if(err) printk(KERN_WARNING "iommu: VT-d IR unit=%u result=%d\n",i,err);
             else printk(KERN_INFO "iommu: VT-d IR enabled unit=%u\n",i);
@@ -230,7 +176,7 @@ void iommu_init(void) {
     }
     printk(KERN_INFO "iommu: %u/%u enumerated PCI functions routed by firmware scopes\n",
            routed, (unsigned)pci_count());
-    printk(KERN_NOTICE "iommu: %u units, %u reserved-memory descriptors; DMA requires a live domain\n",
+    printk(KERN_NOTICE "iommu: %u units, %u reserved-memory descriptors; DMA isolation unavailable\n",
            count, reserved_blocks);
 }
 
@@ -245,26 +191,23 @@ static void iommu_event_main(void) {
 
 void iommu_start(void) {
     for(unsigned i = 0; i < count; i++)
-        if(units[i].state == IOMMU_TRANSLATING) {
+        if(units[i].state == IOMMU_PASSTHROUGH) {
             start_kernel_proc("iommu", &iommu_event_main);
             return;
         }
 }
 
 /* AMD supports independently described PCI segments, not shared segment
- * tables. Only identity-compatible IVMD may coexist with default bypass. */
-unsigned iommu_startup_blockers(void){return startup_blockers;}
-unsigned iommu_ivinfo_low(void){return ivinfo_low;}
-unsigned iommu_incompatible_ivmd_count(void){return incompatible_ivmd;}
+ * tables. IVMD and nontrivial IVHD policy remain conservative restrictions. */
 int iommu_translation_requested(void) { return translate_requested; }
 int iommu_reserved_requested(void) { return translate_requested; }
 int iommu_translation_unit_available(unsigned index) {
     const iommu_unit_t *u = iommu_unit_get(index);
-    if(!translate_requested || !u || u->state != IOMMU_TRANSLATING)
+    if(!translate_requested || !u || u->state != IOMMU_PASSTHROUGH)
         return 0;
     if(u->kind == IOMMU_INTEL)
         return 1;
-    return amd_segments_distinct() && !incompatible_ivmd && !u->host_disabled &&
+    return amd_segments_distinct() && !reserved_blocks && !u->host_disabled &&
            ((u->ecap >> 10) & 3) != 3;
 }
 int iommu_translation_available(void) {

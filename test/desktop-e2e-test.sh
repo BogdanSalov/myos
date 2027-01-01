@@ -13,7 +13,7 @@ fi
 cp "$VARS" build/test-desktop-vars.fd
 RUN=build/test-desktop-run.img
 cp "$IMG" "$RUN"
-timeout ${TEST_TIMEOUT:-90} "$QEMU" -machine q35 -device intel-iommu,aw-bits=48,caching-mode=on -m 512 -smp 2 -display none -vga std -no-reboot \
+timeout ${TEST_TIMEOUT:-90} "$QEMU" -m 512 -smp 2 -display none -vga std -no-reboot \
     -drive if=pflash,format=raw,readonly=on,file="$CODE" \
     -drive if=pflash,format=raw,file=build/test-desktop-vars.fd \
     -drive file="$RUN",format=raw,if=none,id=disk -device nvme,drive=disk,serial=TEST -serial "file:$LOG"

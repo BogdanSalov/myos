@@ -14,7 +14,7 @@ fi
 cp "$VARS" "build/test-gui-${MODE}-vars.fd"
 RUN="build/test-gui-${MODE}-run.img"
 cp "$IMG" "$RUN"
-timeout ${TEST_TIMEOUT:-45} "$QEMU" -machine q35 -device intel-iommu,aw-bits=48,caching-mode=on -m 512 -smp 2 -display none -vga std -no-reboot \
+timeout ${TEST_TIMEOUT:-45} "$QEMU" -m 512 -smp 2 -display none -vga std -no-reboot \
     -drive if=pflash,format=raw,readonly=on,file="$CODE" \
     -drive if=pflash,format=raw,file="build/test-gui-${MODE}-vars.fd" \
     -drive file="$RUN",format=raw,if=none,id=disk -device nvme,drive=disk,serial=TEST -serial "file:$LOG"
