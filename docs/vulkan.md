@@ -39,3 +39,20 @@ physical addresses, MMIO or program the IOMMU itself. Do not enumerate a
 hardware device before the required capability and isolation checks pass.
 Future Intel/NVIDIA/other adapters use the same object contract. WSI should
 use MyOS compositor surfaces, not direct firmware framebuffer writes.
+
+## AMDGPU transfer backend
+
+Boot with `amdgpu_vulkan=1` to request SDMA bring-up and a fixed GART
+transfer pool. A /dev/gpuN node is published only after translated DMA,
+the SDMA boot test and a separate 64 KiB pool transfer/readback pass.
+The library enumerates ready nodes as AMD integrated/discrete devices,
+with a single transfer queue, 16 allocations of up to 64 KiB and a
+1 MiB heap. vkCmdCopyBuffer and vkCmdFillBuffer run through SDMA;
+fill uses a kernel-owned pattern staging area. Host maps use a shadow
+synchronized at map/unmap and synchronous queue operations. This is an
+experimental private ABI, not full Vulkan 1.0 conformance, graphics,
+compute, image or WSI support. No physical or GPU virtual addresses or
+raw command streams are accepted from userspace. One writer per GPU.
+On timeout the pool stays pinned and the device becomes unavailable.
+The IOMMU/PSP/SDMA prerequisite failures must still be resolved on real
+hardware before a node can appear. No DMA policy change is made here.

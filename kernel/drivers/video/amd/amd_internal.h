@@ -15,6 +15,7 @@
 #include "gfx/mec.h"
 #include <boot_info.h>
 #include "tmr/ownership.h"
+#include <shared/gpu_transfer.h>
 
 #define AMD_VENDOR 0x1002
 #define AMD_DEVICE_LUCIENNE 0x164cU
@@ -119,6 +120,10 @@ typedef struct {
     amd_smu_t smu;
     amd_sdma_hw_t sdma_hw;
     amd_sdma_test_t sdma_test;
+    amd_bo_t transfer_pool;
+    uint32_t transfer_sizes[MX_GPU_BO_COUNT];
+    int transfer_ready;
+    void *transfer_owner;
     amd_gfx_hw_t gfx_hw;
     amd_gfx_test_t gfx_test;
     amd_graphics_boot_t graphics;
@@ -254,6 +259,9 @@ enum amd_hw_status amd_sdma_execute(amd_gpu_t *gpu,int verify_boot_pattern);
 enum amd_hw_status amd_sdma_copy_bo(amd_gpu_t *gpu,const amd_bo_t *src,uint64_t src_offset,
                     const amd_bo_t *dst,uint64_t dst_offset,uint64_t bytes);
 int amd_sdma_prepare(amd_gpu_t *gpu);
+int amd_transfer_prepare(amd_gpu_t *gpu);
+void amd_transfer_release(amd_gpu_t *gpu);
+int amd_transfer_publish(amd_gpu_t *gpu,unsigned ordinal);
 void amd_sdma_release(amd_gpu_t *gpu);
 
 /* Little-endian wire values: no alignment assumptions. Call only after bounds checks. */

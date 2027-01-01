@@ -1,5 +1,5 @@
 #include "backend.h"
-static const mvk_backend *const backends[] = { &mvk_cpu_backend };
+static const mvk_backend *const backends[] = { &mvk_amd_backend, &mvk_cpu_backend };
 size_t mvk_backend_count(void) { return sizeof(backends)/sizeof(backends[0]); }
 const mvk_backend *mvk_backend_at(size_t i) {
     if (i >= mvk_backend_count()) return NULL;

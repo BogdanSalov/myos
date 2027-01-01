@@ -35,6 +35,7 @@ typedef struct mvk_backend {
     VkResult (*fill)(void *, void *, uint64_t, uint64_t, uint32_t);
 } mvk_backend;
 extern const mvk_backend mvk_cpu_backend;
+extern const mvk_backend mvk_amd_backend;
 size_t mvk_backend_count(void);
 const mvk_backend *mvk_backend_at(size_t);
 #endif

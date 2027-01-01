@@ -202,6 +202,7 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
         prop_hex(p, "sdma_rptr", gpu->sdma_hw.rptr);
         prop_hex(p, "sdma_wptr", gpu->sdma_hw.wptr);
     }
+    prop_flag(p,"vulkan_transfer_ready",gpu->transfer_ready && !gpu->hw_unsafe);
     prop_flag(p, "sdma_test_prepared", gpu->sdma_test.prepared);
     prop_number(p, "sdma_test_command_bytes", gpu->sdma_test.ring.write*4);
     prop_flag(p, "sdma_register_plan_valid", gpu->sdma_test.config.valid);
