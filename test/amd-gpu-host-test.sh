@@ -28,7 +28,7 @@ for source in "$amd"/*/*.c; do
         -I"$amd" "$source"
 done
 echo "AMD GPU syntax checks passed"
-${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+${CC:-clang} -std=gnu99 -O1 -g -DAMD_GPU_HOST_TEST -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
     test/amd-gpu-host-test.c "$amd/bios/atom.c" "$amd/bios/vfct.c" "$amd/firmware/fw_format.c" \
@@ -37,7 +37,7 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
 echo "AMD GPU parser tests passed"
 
 # Section GC discards hardware-only GMC discovery; DMA is replaced by the test.
-${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+${CC:-clang} -std=gnu99 -O1 -g -DAMD_GPU_HOST_TEST -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
@@ -47,7 +47,7 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
 echo "AMD GPU resource tests passed"
 
 # MMIO is mocked: verify request/ACK, semaphore release and refusal paths.
-${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+${CC:-clang} -std=gnu99 -O1 -g -DAMD_GPU_HOST_TEST -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
     test/amd-gpu-hw-test.c "$amd/vmhub/tlb.c" "$amd/vmhub/gfxhub_v1.c" "$amd/vmhub/mmhub_v1.c" \
@@ -55,7 +55,7 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
 "$tmp/amd-hw" || { echo "AMD GPU MMIO test failed at line $?"; exit 1; }
 echo "AMD GPU mock MMIO tests passed"
 
-${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+${CC:-clang} -std=gnu99 -O1 -g -DAMD_GPU_HOST_TEST -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
     test/amd-gpu-root-test.c "$amd/memory/gart_plan.c" "$amd/vmhub/aperture.c" \
@@ -63,7 +63,7 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
 "$tmp/amd-root" || { echo "AMD GPU root/PSP test failed at line $?"; exit 1; }
 echo "AMD GPU root/PSP tests passed"
 
-${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+${CC:-clang} -std=gnu99 -O1 -g -DAMD_GPU_HOST_TEST -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
     test/amd-gpu-context-test.c "$amd/vmhub/context_test.c" "$amd/vmhub/gfxhub_v1.c" \
@@ -71,7 +71,7 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
 "$tmp/amd-context" || { echo "AMD GPU context test failed at line $?"; exit 1; }
 echo "AMD GPU context/lifecycle tests passed"
 
-${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+${CC:-clang} -std=gnu99 -O1 -g -DAMD_GPU_HOST_TEST -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
     test/amd-gpu-ih-test.c "$amd/irq/ih_active.c" "$amd/irq/ih_config.c" \
@@ -79,7 +79,7 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
 "$tmp/amd-ih" || { echo "AMD GPU IH test failed at line $?"; exit 1; }
 echo "AMD GPU IH activation and fault tests passed"
 
-${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+${CC:-clang} -std=gnu99 -O1 -g -DAMD_GPU_HOST_TEST -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
     test/amd-gpu-sdma-test.c "$amd/sdma/ring.c" "$amd/sdma/packets.c" \
@@ -89,7 +89,7 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
 "$tmp/amd-sdma" || { echo "AMD GPU SDMA test failed at line $?"; exit 1; }
 echo "AMD GPU SDMA ring, job and firmware tests passed"
 
-${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+${CC:-clang} -std=gnu99 -O1 -g -DAMD_GPU_HOST_TEST -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
     test/amd-gpu-activation-test.c "$amd/vmhub/gart_active.c" "$amd/vmhub/gfxhub_v1.c" \
@@ -98,7 +98,7 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
 "$tmp/amd-activation" || { echo "AMD GPU activation test failed at line $?"; exit 1; }
 echo "AMD GPU GART/PSP activation tests passed"
 
-${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+${CC:-clang} -std=gnu99 -O1 -g -DAMD_GPU_HOST_TEST -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
     test/amd-gpu-psp-submit-test.c "$amd/psp/submit.c" "$amd/tmr/tmr.c" "$amd/memory/vram.c" \
@@ -106,7 +106,7 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
 "$tmp/amd-psp-submit" || { echo "AMD GPU PSP submit test failed at line $?"; exit 1; }
 echo "AMD GPU PSP command, fence and TMR tests passed"
 
-${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+${CC:-clang} -std=gnu99 -O1 -g -DAMD_GPU_HOST_TEST -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
     test/amd-gpu-vram-test.c "$amd/memory/vram.c" "$amd/memory/range.c" \
@@ -114,7 +114,7 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
 "$tmp/amd-vram" || { echo "AMD GPU VRAM test failed at line $?"; exit 1; }
 echo "AMD GPU VRAM reservation tests passed"
 
-${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+${CC:-clang} -std=gnu99 -O1 -g -DAMD_GPU_HOST_TEST -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
@@ -123,14 +123,14 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
 "$tmp/amd-sdma-run" || { echo "AMD GPU SDMA execution test failed at line $?"; exit 1; }
 echo "AMD GPU mock SDMA execution tests passed"
 
-${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+${CC:-clang} -std=gnu99 -O1 -g -DAMD_GPU_HOST_TEST -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
     test/amd-gpu-smu-test.c "$amd/hdp/hdp_v4.c" "$amd/smu/smu_v12.c" -o "$tmp/amd-smu"
 "$tmp/amd-smu" || { echo "AMD GPU HDP/SMU test failed at line $?"; exit 1; }
 echo "AMD GPU HDP/SMU tests passed"
 
-${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+${CC:-clang} -std=gnu99 -O1 -g -DAMD_GPU_HOST_TEST -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
@@ -141,7 +141,7 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
 "$tmp/amd-gfx" || { echo "AMD GPU GFX/GPUVM test failed at line $?"; exit 1; }
 echo "AMD GPU GFX/GPUVM tests passed"
 
-${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+${CC:-clang} -std=gnu99 -O1 -g -DAMD_GPU_HOST_TEST -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
     test/amd-gpu-tmr-owner-test.c "$amd/tmr/ownership.c" "$amd/memory/vram.c" \
@@ -151,7 +151,7 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
 echo "AMD GPU TMR ownership and boot grant tests passed"
 
 
-${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+${CC:-clang} -std=gnu99 -O1 -g -DAMD_GPU_HOST_TEST -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \

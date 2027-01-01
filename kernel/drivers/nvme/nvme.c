@@ -195,7 +195,7 @@ static void wr64(nvme_ctrl_t *c, uint32_t off, uint64_t v) {
 }
 
 static void *dma_page(nvme_ctrl_t *c,dma_addr_t *bus) {
-    return dma_alloc_coherent_domain(c?c->domain:NULL,PAGE_SIZE,~(dma_addr_t)0,bus);
+    return c?dma_alloc_coherent_domain(c->domain,PAGE_SIZE,~(dma_addr_t)0,bus):NULL;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -490,52 +490,16 @@ static int take_slot(queue_t *q, request_t *r, uint64_t *f) {
     return -1;
 }
 
-// The physical address of memory the disk can use in place
-static int dma_address(const void *p, uint64_t len, uint64_t *phys) {
-    uint64_t a = (uint64_t) p;
-    if(a & 3)
-        return 0;
-    if((a >= HHDM_BASE && a - HHDM_BASE < HHDM_SIZE && len <= HHDM_SIZE - (a - HHDM_BASE)) ||
-       (a < KERNEL_SPACE_END && len <= KERNEL_SPACE_END - a))
-        return dma_map_direct(virt_to_phys((void *)p), len, ~(dma_addr_t)0, phys) == 0;
-    return 0;
-}
-
-// The pages of [phys, phys + len): two in the command, more in the list of the slot
-static void set_pages(sqe_t *cmd, slot_t *s, uint64_t phys, uint32_t len) {
-    uint32_t first = PAGE_SIZE - phys % PAGE_SIZE;
-    cmd->prp1 = phys;
-    if(len <= first)
-        return;
-    phys += first;
-    len -= first;
-    if(len <= PAGE_SIZE) {
-        cmd->prp2 = phys;
-        return;
-    }
-    uint64_t *list = (uint64_t *) s->page;
-    for(uint32_t i = 0; i * PAGE_SIZE < len; i++)
-        list[i] = phys + (uint64_t) i * PAGE_SIZE;
-    cmd->prp2 = s->page_phys;
-}
-
 /**
  * The command of a slot for the first of count sectors: how many it covers. Writes begin
  * and end at a block; the blocks around a read go to the page of the slot
  */
 static uint32_t fill(nvme_ns_t *ns, slot_t *s, sqe_t *cmd, uint64_t lba, uint32_t count, uint8_t *buf) {
     uint32_t per_block = ns->block_size / 512, skip = lba % per_block;
-    uint32_t n = count - count % per_block, blocks;
-    uint64_t phys;
-    if(n > ns->ctrl->max_transfer / 512)
-        n = ns->ctrl->max_transfer / 512;
+    uint32_t blocks,n;
     s->copy_to = NULL;
-    /* Translated controllers use permanently mapped per-slot bounce pages.
-     * No physical addresses or temporary mappings under the queue spinlock. */
-    if(!ns->ctrl->domain && skip == 0 && n > 0 && dma_address(buf, (uint64_t) n * 512, &phys)) {
-        blocks = n / per_block;
-        set_pages(cmd, s, phys, n * 512);
-    } else {
+    /* All controllers use permanently mapped per-slot bounce pages. */
+    {
         n = PAGE_SIZE / 512 - skip;
         if(n > count)
             n = count;

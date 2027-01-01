@@ -331,12 +331,7 @@ static int transfer(device_t *dev, uint64_t lba, uint32_t count, uint8_t *in, co
     if(count == 0 || count > MULTI_SECTORS || lba + count > dev->sectors)
         return -1;
     uint8_t command = out ? ATA_WRITE_DMA_EXT : ATA_READ_DMA_EXT;
-    uint64_t at = out ? (uint64_t) out : (uint64_t) in;
-    dma_addr_t bus;
-    // Direct-map contiguous buffer; bus address is provided by the DMA backend.
-    if(!d->pci->dma_domain && at >= HHDM_BASE && !(at & 1) &&
-       !dma_map_direct(at - HHDM_BASE, (size_t)count * 512, d->dma_end - 1, &bus))
-        return ahci_command(d, command, lba, count, bus, count * 512, out != NULL) ? 1 : -1;
+    /* All transfers use the already mapped DMA buffer. */
     for(uint32_t done = 0, n; done < count; done += n) {
         n = count - done < BUF_SECTORS ? count - done : BUF_SECTORS;
         if(out)
