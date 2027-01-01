@@ -181,7 +181,7 @@ enum amd_hw_status amd_graphics_boot(amd_gpu_t *g){
     if(s!=AMD_HW_READY)return s;
     /* Keep the completed context and surface pinned until reboot: graphics
      * context state still contains its addresses; no runtime reset yet. */
-    if(result<0)return AMD_HW_REJECTED;
+    if(result<0)return AMD_HW_VERIFY_FAILED;
     q->verified=1;q->stage=9;return AMD_HW_READY;
 release:
     if(g->hw_unsafe)return s;

@@ -138,11 +138,18 @@ static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int trusted_
      * PCI peers. Userspace/device assignment still requires singleton ACS
      * groups. Alias, firmware policy and memory conflict flags remain fatal. */
     if(trusted_gpu)allowed|=IOMMU_GROUP_NO_ACS;
-    if(err || (!trusted_gpu && group.members!=1) ||
-       (group.flags & ~allowed)) return -ENOSYS;
-    iommu_route_t r = group.route;
-    if(!iommu_translation_unit_available(r.unit) || r.requester != r.alias || r.firmware_flags || r.acpi_named)
+    if(err)return err;
+    if((!trusted_gpu && group.members!=1) || (group.flags & ~allowed)){
+        if(trusted_gpu)printk(KERN_INFO "iommu: GPU group=%u members=%u blocked flags=0x%x allowed=0x%x\n",
+            group.id,group.members,group.flags,allowed);
         return -ENOSYS;
+    }
+    iommu_route_t r = group.route;
+    if(!iommu_translation_unit_available(r.unit) || r.requester != r.alias || r.firmware_flags || r.acpi_named){
+        if(trusted_gpu)printk(KERN_INFO "iommu: GPU route blocked unit=%u rid=%04x alias=%04x policy=0x%x named=%d\n",
+            r.unit,r.requester,r.alias,(unsigned)r.firmware_flags,r.acpi_named);
+        return -ENOSYS;
+    }
     const iommu_unit_t *u = iommu_unit_get(r.unit);
     if(!u || (u->kind == IOMMU_AMD && u->requester == r.requester))
         return -ENOSYS;
@@ -165,10 +172,14 @@ static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int trusted_
         if(other.unit == r.unit && (other.requester == r.requester || other.alias == r.requester))
             return -ENOSYS;
     }
-    if(pci_stop_dma_checked(d)) return -EIO;
+    if(pci_stop_dma_checked(d)){
+        if(trusted_gpu)printk(KERN_WARNING "iommu: GPU PCI DMA quiesce failed\n");
+        return -EIO;
+    }
     iommu_domain_t *domain = iommu_domain_create(u->kind);
     if(!domain) return -ENOMEM;
     err = iommu_domain_bind(domain, &r);
+    if(err && trusted_gpu)printk(KERN_WARNING "iommu: GPU domain bind failed err=%d\n",err);
     if(err && iommu_domain_healthy(domain)) iommu_domain_destroy(domain);
     else *out = domain; /* on uncertain attach the caller must not release PCI ownership */
     return err;
