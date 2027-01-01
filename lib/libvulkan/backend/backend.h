@@ -7,7 +7,7 @@
  * All sizes are bytes. Backend owns allocations and any device state.
  * Synchronous completion is required by this revision; later revisions
  * can add queue/fence operations without changing public Vulkan handles. */
-#define MVK_BACKEND_ABI 1u
+#define MVK_BACKEND_ABI 2u
 /* The initial contract supports one memory type and queue family per device.
  * A backend may expose multiple physical devices. Probe returns VK_NOT_READY
  * at the end of its enumeration; ordinals are stable for the instance lifetime. */
@@ -33,6 +33,7 @@ typedef struct mvk_backend {
     void (*unmap)(void *, void *);
     VkResult (*copy)(void *, void *, uint64_t, void *, uint64_t, uint64_t);
     VkResult (*fill)(void *, void *, uint64_t, uint64_t, uint32_t);
+    VkResult (*status)(void *);
 } mvk_backend;
 extern const mvk_backend mvk_cpu_backend;
 extern const mvk_backend mvk_amd_backend;

@@ -30,6 +30,9 @@ MVK_PUBLIC void VKAPI_CALL vkGetDeviceQueue(VkDevice d,uint32_t family,uint32_t 
     *out=d && !family && !index ? &d->queue : VK_NULL_HANDLE;
 }
 MVK_PUBLIC VkResult VKAPI_CALL vkDeviceWaitIdle(VkDevice d) {
-    pthread_mutex_lock(&d->mutex); VkResult r=d->lost?VK_ERROR_DEVICE_LOST:VK_SUCCESS; pthread_mutex_unlock(&d->mutex); return r;
+    pthread_mutex_lock(&d->mutex);
+    VkResult r=d->lost?VK_ERROR_DEVICE_LOST:d->backend->status(d->ctx);
+    if(r==VK_ERROR_DEVICE_LOST)d->lost=1;
+    pthread_mutex_unlock(&d->mutex); return r;
 }
 MVK_PUBLIC VkResult VKAPI_CALL vkQueueWaitIdle(VkQueue q) { return vkDeviceWaitIdle(q->device); }

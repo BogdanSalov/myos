@@ -6,6 +6,6 @@ const mvk_backend *mvk_backend_at(size_t i) {
     const mvk_backend *b = backends[i];
     if (b->abi != MVK_BACKEND_ABI || b->struct_size < sizeof(*b) ||
         !b->probe || !b->open || !b->close || !b->alloc || !b->release ||
-        !b->map || !b->unmap || !b->copy || !b->fill) return NULL;
+        !b->map || !b->unmap || !b->copy || !b->fill || !b->status) return NULL;
     return b;
 }

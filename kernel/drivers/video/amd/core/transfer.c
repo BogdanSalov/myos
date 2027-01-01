@@ -103,7 +103,7 @@ static int gpu_ioctl(vfile_t *f,uint64_t op,void *arg){
         case MX_GPU_DOWNLOAD:
             dma_rmb();r=copy_to_user((void *)(uintptr_t)q.user,pool+to,q.size);break;
         case MX_GPU_COPY:{
-            if(!range(g,q.source,q.source_offset,q.size)){r=-EINVAL;break;}
+            if(((q.offset|q.source_offset|q.size)&3) || !range(g,q.source,q.source_offset,q.size)){r=-EINVAL;break;}
             uint64_t from=base(q.source)+q.source_offset;
             if(from<to+q.size && to<from+q.size){r=-EINVAL;break;}
             r=transfer(g,from,to,q.size);break;

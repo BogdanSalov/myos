@@ -1,5 +1,5 @@
 #include "backend.h"
-#include "../../../../kernel/include/shared/gpu_transfer.h"
+#include "../../../kernel/include/shared/gpu_transfer.h"
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
@@ -15,21 +15,14 @@ static int query(int fd,mx_gpu_info_t *q){
         q->max_bo<=MX_GPU_MAX_BO && q->max_allocations && q->max_allocations<=MX_GPU_BO_COUNT &&
         q->heap_size>=(uint64_t)q->max_bo && q->heap_size<=(uint64_t)q->max_bo*q->max_allocations;
 }
-/* Ordinal is the Nth ready node, allowing holes in the hardware inventory. */
+/* Device numbering is immutable until reboot. Never open a different
+ * physical device if an earlier GPU was lost after enumeration. */
 static int find(uint32_t ordinal,int mode,mx_gpu_info_t *info){
-    for(unsigned i=0;i<256;i++){
-        char path[32];snprintf(path,sizeof(path),"/dev/gpu%u",i);
-        int fd=open(path,O_RDONLY|O_CLOEXEC);
-        if(fd<0)continue;
-        mx_gpu_info_t q={0};int ok=query(fd,&q);close(fd);
-        if(!ok)continue;
-        if(ordinal--)continue;
-        fd=open(path,mode|O_CLOEXEC);
-        if(fd<0)return -1;
-        if(!query(fd,info)){close(fd);return -1;}
-        return fd;
-    }
-    return -1;
+    char path[32];snprintf(path,sizeof(path),"/dev/gpu%u",ordinal);
+    int fd=open(path,mode|O_CLOEXEC);
+    if(fd<0)return -1;
+    if(!query(fd,info)){close(fd);return -1;}
+    return fd;
 }
 static VkResult probe(uint32_t ordinal,mvk_caps *c){
     mx_gpu_info_t q={0};int fd=find(ordinal,O_RDONLY,&q);
@@ -49,6 +42,11 @@ static VkResult open_gpu(uint32_t ordinal,void **out){
     d->fd=fd;*out=d;return VK_SUCCESS;
 }
 static void close_gpu(void *ctx){amd_device *d=ctx;close(d->fd);free(d);}
+static VkResult status_gpu(void *ctx){
+    amd_device *d=ctx;mx_gpu_info_t info={0};
+    if(d->failed || !query(d->fd,&info)){d->failed=1;return VK_ERROR_DEVICE_LOST;}
+    return VK_SUCCESS;
+}
 static VkResult call(amd_device *d,unsigned op,mx_gpu_req_t *q){
     if(d->failed)return VK_ERROR_DEVICE_LOST;
     if(ioctl(d->fd,op,q)==0)return VK_SUCCESS;
@@ -107,5 +105,5 @@ static VkResult fill_gpu(void *ctx,void *dst,uint64_t off,uint64_t n,uint32_t va
 }
 const mvk_backend mvk_amd_backend={
     .abi=MVK_BACKEND_ABI,.struct_size=sizeof(mvk_backend),.probe=probe,.open=open_gpu,.close=close_gpu,
-    .alloc=alloc_gpu,.release=release_gpu,.map=map_gpu,.unmap=unmap_gpu,.copy=copy_gpu,.fill=fill_gpu
+    .alloc=alloc_gpu,.release=release_gpu,.map=map_gpu,.unmap=unmap_gpu,.copy=copy_gpu,.fill=fill_gpu,.status=status_gpu
 };

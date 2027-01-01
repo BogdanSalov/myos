@@ -68,8 +68,11 @@ static int valid_buffer(VkCommandBuffer c,VkBuffer b,VkBufferUsageFlags usage,ui
 MVK_PUBLIC void VKAPI_CALL vkCmdCopyBuffer(VkCommandBuffer c,VkBuffer src,VkBuffer dst,uint32_t n,const VkBufferCopy *v) {
     if(c->state!=MVK_RECORDING || c->error!=VK_SUCCESS) return;
     for(uint32_t i=0;i<n;++i) {
-        if(!valid_buffer(c,src,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,v[i].srcOffset,v[i].size) ||
+        if(((v[i].srcOffset|v[i].dstOffset|v[i].size)&3) ||
+           !valid_buffer(c,src,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,v[i].srcOffset,v[i].size) ||
            !valid_buffer(c,dst,VK_BUFFER_USAGE_TRANSFER_DST_BIT,v[i].dstOffset,v[i].size)) { c->error=VK_ERROR_INITIALIZATION_FAILED; return; }
+        uint64_t so=src->offset+v[i].srcOffset,off=dst->offset+v[i].dstOffset;
+        if(src->memory==dst->memory && so<off+v[i].size && off<so+v[i].size){c->error=VK_ERROR_INITIALIZATION_FAILED;return;}
         append(c,(mvk_cmd){.src=src,.dst=dst,.so=v[i].srcOffset,.off=v[i].dstOffset,.size=v[i].size});
         if(c->error!=VK_SUCCESS) return;
     }
@@ -84,7 +87,8 @@ MVK_PUBLIC VkResult VKAPI_CALL vkQueueSubmit(VkQueue q,uint32_t n,const VkSubmit
     VkDevice d=q->device;
     if(fence || (n && !v)) return VK_ERROR_FEATURE_NOT_PRESENT;
     pthread_mutex_lock(&d->mutex);
-    VkResult r=d->lost?VK_ERROR_DEVICE_LOST:VK_SUCCESS;
+    VkResult r=d->lost?VK_ERROR_DEVICE_LOST:d->backend->status(d->ctx);
+    if(r==VK_ERROR_DEVICE_LOST)d->lost=1;
     for(uint32_t i=0;r==VK_SUCCESS && i<n;++i) {
         if(v[i].sType!=VK_STRUCTURE_TYPE_SUBMIT_INFO || v[i].pNext || v[i].waitSemaphoreCount || v[i].signalSemaphoreCount) { r=VK_ERROR_FEATURE_NOT_PRESENT; break; }
         if(v[i].commandBufferCount && !v[i].pCommandBuffers) { r=VK_ERROR_INITIALIZATION_FAILED; break; }

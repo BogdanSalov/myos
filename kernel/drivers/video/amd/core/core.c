@@ -172,6 +172,7 @@ void amd_gpu_firmware_init(void) {
         mode=AMD_HW_SNAPSHOT;
         printk(KERN_INFO "amdgpu: experimental offscreen graphics triangle requested\n");
     }
+    unsigned transfer_ordinal=0;
     for(unsigned i = 0; i < gpu_count; i++) {
         amd_gpu_t *gpu = gpus[i];
         int awake_failed=0;
@@ -349,12 +350,14 @@ void amd_gpu_firmware_init(void) {
                         !awake_failed,amd_hw_status_name(gpu->psp_hw.ring_result),amd_hw_status_name(gpu->tmr_result),
                         amd_hw_status_name(gpu->gfx_load_result),gpu->graphics.ready,gpu->hw_unsafe);
                 }
-                if(transfer && amd_transfer_publish(gpu,i)<0)
-                    printk(KERN_WARNING "amdgpu: Vulkan transfer unavailable (requires translated DMA and verified SDMA)\n");
+                if(transfer){
+                    if(!awake_failed && amd_transfer_publish(gpu,transfer_ordinal)==0)transfer_ordinal++;
+                    else printk(KERN_WARNING "amdgpu: Vulkan transfer unavailable (requires translated DMA and verified SDMA)\n");
+                }
                 /* GART activation and SDMA preparation require IH inactive.
                  * Arm it only after the synchronous engine tests have returned,
                  * with the owned TMR live and no uncertain PSP transaction. */
-                if(maximum && !gpu->hw_unsafe && gpu->gart_active &&
+                if(maximum && !transfer && !gpu->hw_unsafe && gpu->gart_active &&
                    gpu->tmr.active && !gpu->psp_queue.inflight) {
                     int r = amd_ih_start(gpu);
                     printk(KERN_INFO "amdgpu: maximum IH/MSI activation: %d\n", r);

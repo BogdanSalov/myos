@@ -13,6 +13,7 @@ MVK_PUBLIC VkResult VKAPI_CALL vkAllocateMemory(VkDevice d,const VkMemoryAllocat
         r=d->backend->alloc(d->ctx,ci->allocationSize,&m->bo);
         if(r==VK_SUCCESS) { d->allocated+=ci->allocationSize; ++d->allocation_count; }
     }
+    if(r==VK_ERROR_DEVICE_LOST)d->lost=1;
     pthread_mutex_unlock(&d->mutex);
     if(r!=VK_SUCCESS) { free(m); return r; }
     m->device=d; m->size=ci->allocationSize; *out=m; return VK_SUCCESS;
@@ -33,6 +34,7 @@ MVK_PUBLIC VkResult VKAPI_CALL vkMapMemory(VkDevice d,VkDeviceMemory m,VkDeviceS
     pthread_mutex_lock(&d->mutex);
     VkResult r=d->lost?VK_ERROR_DEVICE_LOST:d->backend->map(d->ctx,m->bo,off,size,out);
     if(r==VK_SUCCESS) m->mapped=1;
+    if(r==VK_ERROR_DEVICE_LOST)d->lost=1;
     pthread_mutex_unlock(&d->mutex); return r;
 }
 MVK_PUBLIC void VKAPI_CALL vkUnmapMemory(VkDevice d,VkDeviceMemory m) {

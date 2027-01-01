@@ -37,8 +37,9 @@ static VkResult fill_cpu(void *ctx, void *dst, uint64_t off, uint64_t n, uint32_
     for (uint64_t i=0; i<n; i+=4) memcpy(p+i,&v,4);
     return VK_SUCCESS;
 }
+static VkResult status_cpu(void *ctx){(void)ctx;return VK_SUCCESS;}
 const mvk_backend mvk_cpu_backend = {
     .abi=MVK_BACKEND_ABI, .struct_size=sizeof(mvk_backend),
     .probe=probe, .open=open_cpu, .close=close_cpu, .alloc=alloc_cpu,
-    .release=release_cpu, .map=map_cpu, .unmap=unmap_cpu, .copy=copy_cpu, .fill=fill_cpu
+    .release=release_cpu, .map=map_cpu, .unmap=unmap_cpu, .copy=copy_cpu, .fill=fill_cpu, .status=status_cpu
 };
