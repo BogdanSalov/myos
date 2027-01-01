@@ -5,11 +5,10 @@
 #include <string.h>
 #include <pthread.h>
 #define MVK_PUBLIC __attribute__((visibility("default"))) VKAPI_ATTR
-#define MVK_HEAP_SIZE (256ull*1024*1024)
-#define MVK_MAX_BO (64ull*1024*1024)
+#define MVK_MAX_PHYSICAL 256u
 #define MVK_MAX_COMMANDS 65536u
 #define MVK_USAGE (VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-struct VkPhysicalDevice_T { const mvk_backend *backend; };
+struct VkPhysicalDevice_T { const mvk_backend *backend; uint32_t ordinal; mvk_caps caps; };
 struct VkInstance_T { uint32_t count; struct VkPhysicalDevice_T *physical; };
 struct VkQueue_T { VkDevice device; };
 struct VkDevice_T {
@@ -17,7 +16,9 @@ struct VkDevice_T {
     void *ctx;
     struct VkQueue_T queue;
     pthread_mutex_t mutex;
+    mvk_caps caps;
     uint64_t allocated;
+    uint32_t allocation_count;
     int lost;
 };
 struct VkDeviceMemory_T { VkDevice device; void *bo; uint64_t size; int mapped; };

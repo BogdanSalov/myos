@@ -87,9 +87,18 @@ MVK_PUBLIC VkResult VKAPI_CALL vkQueueSubmit(VkQueue q,uint32_t n,const VkSubmit
     VkResult r=d->lost?VK_ERROR_DEVICE_LOST:VK_SUCCESS;
     for(uint32_t i=0;r==VK_SUCCESS && i<n;++i) {
         if(v[i].sType!=VK_STRUCTURE_TYPE_SUBMIT_INFO || v[i].pNext || v[i].waitSemaphoreCount || v[i].signalSemaphoreCount) { r=VK_ERROR_FEATURE_NOT_PRESENT; break; }
+        if(v[i].commandBufferCount && !v[i].pCommandBuffers) { r=VK_ERROR_INITIALIZATION_FAILED; break; }
         for(uint32_t j=0;j<v[i].commandBufferCount;++j) {
             VkCommandBuffer c=v[i].pCommandBuffers[j];
             if(!c || c->pool->device!=d || c->state!=MVK_EXECUTABLE) { r=VK_ERROR_INITIALIZATION_FAILED; break; }
+            if(!(c->flags&VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT) || (c->flags&VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)) {
+                for(uint32_t prev=0;prev<=i;++prev) {
+                    uint32_t end=prev==i?j:v[prev].commandBufferCount;
+                    for(uint32_t k=0;k<end;++k)
+                        if(v[prev].pCommandBuffers[k]==c) r=VK_ERROR_INITIALIZATION_FAILED;
+                }
+                if(r!=VK_SUCCESS) break;
+            }
         }
     }
     for(uint32_t i=0;r==VK_SUCCESS && i<n;++i) for(uint32_t j=0;r==VK_SUCCESS && j<v[i].commandBufferCount;++j) {

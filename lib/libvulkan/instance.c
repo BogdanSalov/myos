@@ -10,11 +10,21 @@ MVK_PUBLIC VkResult VKAPI_CALL vkCreateInstance(const VkInstanceCreateInfo *ci,c
         ci->pApplicationInfo->apiVersion > VK_API_VERSION_1_0) return VK_ERROR_INCOMPATIBLE_DRIVER;
     VkInstance i=calloc(1,sizeof(*i));
     if (!i) return VK_ERROR_OUT_OF_HOST_MEMORY;
-    i->physical=calloc(mvk_backend_count(),sizeof(*i->physical));
-    if (!i->physical) { free(i); return VK_ERROR_OUT_OF_HOST_MEMORY; }
     for (size_t n=0;n<mvk_backend_count();++n) {
         const mvk_backend *b=mvk_backend_at(n);
-        if (b && b->probe()==VK_SUCCESS) i->physical[i->count++].backend=b;
+        if(!b) continue;
+        for(uint32_t ordinal=0;ordinal<MVK_MAX_PHYSICAL && i->count<MVK_MAX_PHYSICAL;++ordinal) {
+            mvk_caps caps={0};
+            if(b->probe(ordinal,&caps)!=VK_SUCCESS) break;
+            if(!caps.name || !caps.heap_size || !caps.max_bo || caps.max_bo>caps.heap_size ||
+               !caps.max_allocations || caps.queue_flags!=VK_QUEUE_TRANSFER_BIT ||
+               (caps.memory_flags&(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))!=
+               (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) continue;
+            struct VkPhysicalDevice_T *v=realloc(i->physical,(i->count+1)*sizeof(*v));
+            if(!v) { free(i->physical); free(i); return VK_ERROR_OUT_OF_HOST_MEMORY; }
+            i->physical=v;
+            v[i->count++]=(struct VkPhysicalDevice_T){.backend=b,.ordinal=ordinal,.caps=caps};
+        }
     }
     *out=i; return VK_SUCCESS;
 }
@@ -37,10 +47,11 @@ MVK_PUBLIC VkResult VKAPI_CALL vkEnumeratePhysicalDevices(VkInstance i,uint32_t 
 MVK_PUBLIC void VKAPI_CALL vkGetPhysicalDeviceProperties(VkPhysicalDevice p,VkPhysicalDeviceProperties *o) {
     memset(o,0,sizeof(*o));
     /* 0 deliberately indicates no complete Vulkan core version yet. */
-    o->deviceType=p->backend->type;
-    strncpy(o->deviceName,p->backend->name,sizeof(o->deviceName)-1);
+    o->deviceType=p->caps.type;
+    o->vendorID=p->caps.vendor_id; o->deviceID=p->caps.device_id;
+    strncpy(o->deviceName,p->caps.name,sizeof(o->deviceName)-1);
     o->driverVersion=VK_MAKE_VERSION(0,1,0);
-    o->limits.maxMemoryAllocationCount=4096;
+    o->limits.maxMemoryAllocationCount=p->caps.max_allocations;
     o->limits.nonCoherentAtomSize=1;
     o->limits.minMemoryMapAlignment=1;
 }
@@ -48,14 +59,14 @@ MVK_PUBLIC void VKAPI_CALL vkGetPhysicalDeviceFeatures(VkPhysicalDevice p,VkPhys
     (void)p; memset(o,0,sizeof(*o));
 }
 MVK_PUBLIC void VKAPI_CALL vkGetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice p,uint32_t *n,VkQueueFamilyProperties *o) {
-    (void)p;
     if(!o) { *n=1; return; }
-    if(*n) { memset(o,0,sizeof(*o)); o->queueFlags=VK_QUEUE_TRANSFER_BIT; o->queueCount=1; *n=1; }
+    if(*n) { memset(o,0,sizeof(*o)); o->queueFlags=p->caps.queue_flags; o->queueCount=1; *n=1; }
 }
 MVK_PUBLIC void VKAPI_CALL vkGetPhysicalDeviceMemoryProperties(VkPhysicalDevice p,VkPhysicalDeviceMemoryProperties *o) {
-    (void)p; memset(o,0,sizeof(*o)); o->memoryTypeCount=1; o->memoryHeapCount=1;
-    o->memoryTypes[0].propertyFlags=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    o->memoryHeaps[0].size=MVK_HEAP_SIZE;
+    memset(o,0,sizeof(*o)); o->memoryTypeCount=1; o->memoryHeapCount=1;
+    o->memoryTypes[0].propertyFlags=p->caps.memory_flags;
+    o->memoryHeaps[0].size=p->caps.heap_size;
+    o->memoryHeaps[0].flags=p->caps.heap_flags;
 }
 MVK_PUBLIC VkResult VKAPI_CALL vkEnumerateDeviceExtensionProperties(VkPhysicalDevice p,const char *layer,uint32_t *n,VkExtensionProperties *o) {
     (void)p; return vkEnumerateInstanceExtensionProperties(layer,n,o);

@@ -8,13 +8,24 @@
  * Synchronous completion is required by this revision; later revisions
  * can add queue/fence operations without changing public Vulkan handles. */
 #define MVK_BACKEND_ABI 1u
+/* The initial contract supports one memory type and queue family per device.
+ * A backend may expose multiple physical devices. Probe returns VK_NOT_READY
+ * at the end of its enumeration; ordinals are stable for the instance lifetime. */
+typedef struct mvk_caps {
+    const char *name;
+    VkPhysicalDeviceType type;
+    uint32_t vendor_id, device_id;
+    VkQueueFlags queue_flags;
+    VkMemoryPropertyFlags memory_flags;
+    VkMemoryHeapFlags heap_flags;
+    uint64_t heap_size, max_bo;
+    uint32_t max_allocations;
+} mvk_caps;
 typedef struct mvk_backend {
     uint32_t abi;
     size_t struct_size;
-    const char *name;
-    VkPhysicalDeviceType type;
-    VkResult (*probe)(void);
-    VkResult (*open)(void **);
+    VkResult (*probe)(uint32_t ordinal, mvk_caps *);
+    VkResult (*open)(uint32_t ordinal, void **);
     void (*close)(void *);
     VkResult (*alloc)(void *, uint64_t, void **);
     void (*release)(void *, void *);

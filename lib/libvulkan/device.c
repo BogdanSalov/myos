@@ -18,8 +18,8 @@ MVK_PUBLIC VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice p,const VkDeviceC
     VkDevice d=calloc(1,sizeof(*d));
     if(!d) return VK_ERROR_OUT_OF_HOST_MEMORY;
     if(pthread_mutex_init(&d->mutex,NULL)) { free(d); return VK_ERROR_OUT_OF_HOST_MEMORY; }
-    d->backend=p->backend; d->queue.device=d;
-    VkResult r=d->backend->open(&d->ctx);
+    d->backend=p->backend; d->caps=p->caps; d->queue.device=d;
+    VkResult r=d->backend->open(p->ordinal,&d->ctx);
     if(r!=VK_SUCCESS) { pthread_mutex_destroy(&d->mutex); free(d); return r; }
     *out=d; return VK_SUCCESS;
 }
