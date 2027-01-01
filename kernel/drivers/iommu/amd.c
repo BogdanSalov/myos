@@ -9,6 +9,7 @@
 #include <kmsg.h>
 #include <proc/spinlock.h>
 #include <shared/errno.h>
+#include "amd_control.h"
 
 #define DEV_BASE 0x0000
 #define CMD_BASE 0x0008
@@ -24,7 +25,7 @@
 #define EVT_EN   (1ULL << 2)
 #define CMD_EN   (1ULL << 12)
 #define COHERENT (1ULL << 10)
-#define RUN_MASK ((1ULL << 3) | (1ULL << 4))
+#define RUN_MASK AMD_IOMMU_LEGACY_RUN
 #define RING_LEN PAGE_SIZE
 #define DTE_LEN  (65536u * 32u)
 #define RING_ENCODING (8ULL << 56)
@@ -134,18 +135,20 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
     u->cap = control;
     if(u->type != 0x10)
         u->ecap = read_reg(a, EFR);
-    /* Never touch running firmware rings, or any unknown enabled facility. */
-    const uint64_t passive = (1ULL << 1) | (7ULL << 5) |
-        (15ULL << 8);
+    /* A disabled remapper can retain firmware PPR policy (including the
+     * reset-default Block StopMark bit). Do not mistake it for active DMA. */
     uint64_t status=read_reg(a,STATUS);
+    uint64_t passive=amd_iommu_passive_control(u->ecap);
     if(status==~0ULL){u->state=IOMMU_FAILED;return;}
-    if((control & ~passive) || (status & RUN_MASK)) {
-        printk(KERN_INFO "iommu: AMD-Vi ownership blocked ctrl=0x%lx status=0x%lx\n",control,status);
+    if(!amd_iommu_control_idle(control,status,u->ecap)) {
+        printk(KERN_INFO "iommu: AMD-Vi ownership blocked ctrl=0x%lx status=0x%lx unsupported=0x%lx\n",
+               control,status,control&~passive);
         u->state = IOMMU_FIRMWARE_ACTIVE;
         return;
     }
     if(!enable)
         return;
+    printk(KERN_INFO "iommu: AMD-Vi inactive ctrl=0x%lx status=0x%lx; acquiring legacy remapper\n",control,status);
     if(u->type == 0x10 || u->host_disabled || u->ecap==~0ULL || !(u->ecap & IA) ||
        (u->ecap & (1ULL << 63))) {
         printk(KERN_INFO "iommu: AMD-Vi unsupported type=0x%x HATDIS=%u EFR=0x%lx\n",
@@ -187,8 +190,10 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
     write_reg(a, EVT_HEAD, 0);
     write_reg(a, EVT_TAIL, 0);
     write_reg(a, STATUS, 7); /* clear stale W1C completion/event flags */
-    write_reg(a, CONTROL, control | COHERENT | CMD_EN | EVT_EN | EN);
-    if(!(read_reg(a,CONTROL)&COHERENT) || wait_status(a, RUN_MASK, RUN_MASK) || invalidate_all(a)) {
+    uint64_t configured=control|COHERENT|CMD_EN|EVT_EN|EN;
+    write_reg(a,CONTROL,configured);
+    if(read_reg(a,CONTROL)!=configured || wait_status(a,RUN_MASK,RUN_MASK) ||
+       (read_reg(a,STATUS)&AMD_IOMMU_OTHER_RUN) || invalidate_all(a)) {
         printk(KERN_WARNING "iommu: AMD-Vi startup failed ctrl=0x%lx status=0x%lx\n",read_reg(a,CONTROL),read_reg(a,STATUS));
         write_reg(a, CONTROL, control);
         if(wait_status(a, RUN_MASK, 0) || (read_reg(a, CONTROL) & EN))
@@ -199,6 +204,7 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
     }
     a->active = 1;
     u->state = IOMMU_PASSTHROUGH;
+    printk(KERN_INFO "iommu: AMD-Vi legacy remapper ready ctrl=0x%lx status=0x%lx\n",read_reg(a,CONTROL),read_reg(a,STATUS));
 }
 
 /* Thread context only. Bounded batch, raw event fields for all event types.
