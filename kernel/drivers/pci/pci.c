@@ -21,6 +21,7 @@
 #include <drivers/iommu.h>
 #include <drivers/acpi.h>
 #include <arch/x86_64/apic.h>
+#include <arch/x86_64/clock.h>
 #include <proc/mutex.h>
 #include <proc/waitq.h>
 #include <boot_info.h>
@@ -452,7 +453,8 @@ int pci_stop_dma_checked(pci_dev_t *d) {
         uint16_t status = R16(d, cap + PCIE_DEVSTA);
         if(status == 0xffff) return -1;
         if(!(status & (1 << 5))) return 0;
-        sleep_ms(1);
+        /* Called before sched_init: do not depend on an interrupt to leave HLT. */
+        mdelay(1);
     }
     return -1;
 }

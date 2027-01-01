@@ -196,7 +196,7 @@ static void wr64(nvme_ctrl_t *c, uint32_t off, uint64_t v) {
 }
 
 static void *dma_page(nvme_ctrl_t *c,dma_addr_t *bus) {
-    return c?dma_alloc_coherent_domain(c->domain,PAGE_SIZE,~(dma_addr_t)0,bus):NULL;
+    return c?pci_dma_alloc(c->pci,PAGE_SIZE,~(dma_addr_t)0,bus):NULL;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -213,10 +213,8 @@ static int queue_alloc(nvme_ctrl_t *c, queue_t *q, int qid) {
     q->cq_db = q->sq_db + stride;
     if(q->sq && q->cq)
         return 1;
-    if(q->sq) (void)dma_free_coherent_domain(c->domain,q->sq,PAGE_SIZE,q->sq_phys);
-    if(q->cq) (void)dma_free_coherent_domain(c->domain,q->cq,PAGE_SIZE,q->cq_phys);
-    q->sq = NULL;
-    q->cq = NULL;
+    if(q->sq && !pci_dma_free(c->pci,q->sq,PAGE_SIZE,q->sq_phys))q->sq=NULL;
+    if(q->cq && !pci_dma_free(c->pci,q->cq,PAGE_SIZE,q->cq_phys))q->cq=NULL;
     return 0;
 }
 

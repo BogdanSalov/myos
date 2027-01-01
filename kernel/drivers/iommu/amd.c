@@ -200,8 +200,14 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
     write_reg(a, STATUS, 7); /* clear stale W1C completion/event flags */
     uint64_t configured=control|COHERENT|CMD_EN|EVT_EN|EN;
     write_reg(a,CONTROL,configured);
-    if(read_reg(a,CONTROL)!=configured || wait_status(a,RUN_MASK,RUN_MASK) ||
-       (read_reg(a,STATUS)&AMD_IOMMU_OTHER_RUN) || invalidate_all(a)) {
+    const char *stage=NULL;
+    if(read_reg(a,CONTROL)!=configured)stage="CONTROL readback";
+    else if(wait_status(a,RUN_MASK,RUN_MASK))stage="command/event run";
+    else if(read_reg(a,STATUS)&AMD_IOMMU_OTHER_RUN)stage="unexpected log active";
+    else if(invalidate_all(a))stage="initial invalidate-all";
+    if(stage) {
+        printk(KERN_ERR "iommu: AMD-Vi failed at %s head=0x%lx tail=0x%lx seq=%lu completed=%lu\n",
+            stage,read_reg(a,CMD_HEAD),read_reg(a,CMD_TAIL),a->seq,*(volatile uint64_t *)a->sem);
         printk(KERN_WARNING "iommu: AMD-Vi startup failed ctrl=0x%lx status=0x%lx\n",read_reg(a,CONTROL),read_reg(a,STATUS));
         write_reg(a, CONTROL, control);
         if(wait_status(a, RUN_MASK, 0) || (read_reg(a, CONTROL) & EN))
@@ -275,15 +281,16 @@ int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did,
         return -EIO;
     if(change) {
         volatile uint64_t *e = (volatile uint64_t *)a->table + (unsigned)rid * 4;
-        e[0] = 0;
+        /* V=TV=1 and IR=IW=0 blocks DMA during context replacement. */
+        e[0] = 3;
         dma_wmb();
         if(invalidate_all(a))
             return -EIO;
         e[1] = root ? did : 0;
         e[2] = e[3] = 0;
         dma_wmb();
-        if(root)
-            e[0] = root | (4ULL << 9) | (3ULL << 61) | 3;
+        e[0] = root ? root | (4ULL << 9) | (3ULL << 61) | 3 :
+            (iommu_dma_strict() ? 3ULL : 0ULL);
     }
     dma_wmb();
     return change ? invalidate_all(a) : invalidate_domain(a, did);
