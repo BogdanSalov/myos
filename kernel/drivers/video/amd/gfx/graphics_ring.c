@@ -108,11 +108,16 @@ enum amd_hw_status amd_graphics_submit(amd_gpu_t *g,const uint32_t *words,
     *fence=0;q->wptr+=count;dma_wmb();
     if(amd_soc15_write(g,GC,WPTR,q->wptr)<0)return uncertain(g);
     amd_timeout_t wait=amd_timeout_start(2000000000ULL,20000000U);
+    unsigned poll=0;
     while(amd_timeout_next(&wait)){
+        if(!(poll++&1023U) && !amd_dma_healthy(&g->gart.allocator))return uncertain(g);
         uint32_t status;
         if(rd(g,RPTR,&r)<0 || rd(g,4,&status)<0)return uncertain(g);
         uint64_t f=*fence;
-        if(f==seq && r==q->wptr && !(status&BUSY)){dma_rmb();return AMD_HW_READY;}
+        if(f==seq && r==q->wptr && !(status&BUSY)){
+            dma_rmb();if(!amd_dma_healthy(&g->gart.allocator))return uncertain(g);
+            return AMD_HW_READY;
+        }
         if(f && f!=seq)return uncertain(g);
         asm volatile("pause");
     }

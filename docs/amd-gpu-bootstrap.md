@@ -761,3 +761,9 @@ necessary. PSP failure or unavailable IOMMU attachment stops the path.
 Graphics CP refusal reports a blocker number and register/value: 1 prerequisite,
 2 firmware, 3 CP state, 4 occupied ring, 5 MMIO, 6 backing BO. The command
 stream also invalidates shader caches before executing the new shader text.
+
+Translated boot submissions now drain IOMMU fault events at publication and
+completion boundaries, and periodically while waiting for a GPU fence.
+A faulting requester or an event-log overflow prevents additional DMA;
+its pages remain pinned. The graphics preamble validates CLEAR_STATE
+and initializes the index-type state before the first draw.

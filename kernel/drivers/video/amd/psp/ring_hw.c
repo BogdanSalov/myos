@@ -56,7 +56,9 @@ enum amd_hw_status amd_psp_ring_start(amd_gpu_t *g) {
     while(amd_timeout_next(&delay))asm volatile("pause");
     if(amd_now_ns()-delay.start<delay.ns)goto uncertain;
     amd_timeout_t wait=amd_timeout_start(1000000000ULL,1000000U);
+    unsigned poll=0;
     while(amd_timeout_next(&wait)){
+        if(!(poll++&1023U) && !amd_dma_healthy(&g->gart.allocator))goto uncertain;
         if(read(g,AMD_PSP_MSG_CMD,&actual)<0)goto uncertain;
         s->mailbox=actual;
         if(actual&0x80000000U){
@@ -75,6 +77,7 @@ enum amd_hw_status amd_psp_ring_start(amd_gpu_t *g) {
                 if(read(g,AMD_PSP_MSG_RPTR,&rptr)<0)s->invalid_mask|=bit;
                 else if(rptr){asm volatile("pause");continue;}
             }
+            if(!amd_dma_healthy(&g->gart.allocator))goto uncertain;
             s->ring_active=1;s->ring_empty=0;
             s->ring_lo=vals[0];s->ring_hi=vals[1];s->ring_size=vals[2];
             return AMD_HW_READY;

@@ -75,10 +75,13 @@ enum amd_hw_status amd_psp_submit(amd_gpu_t *g,uint32_t command) {
     if(amd_soc15_write(g,AMD_PSP_MP0_SEG,AMD_PSP_MSG_WPTR,next)<0)goto uncertain;
     q->next_wptr=next;
     amd_timeout_t wait=amd_timeout_start(2000000000ULL,20000000U);
+    unsigned poll=0;
     while(amd_timeout_next(&wait)){
+        if(!(poll++&1023U) && !amd_dma_healthy(&g->gart.allocator))goto uncertain;
         uint32_t v=*fence;
         if(v==seq){
             dma_rmb();
+            if(!amd_dma_healthy(&g->gart.allocator))goto uncertain;
             int r=amd_psp_decode_response(cmd,AMD_PSP_CMD_BYTES,&g->psp_response);
             q->last_status=g->psp_response.status;
             if(amd_le32(cmd)!=AMD_PSP_CMD_BYTES || amd_le32(cmd+4)!=1 ||

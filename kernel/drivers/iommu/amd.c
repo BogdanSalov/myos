@@ -78,11 +78,13 @@ static int submit(amd_unit_t *a, const uint32_t words[4]) {
 }
 static int complete(amd_unit_t *a) {
     uint64_t seq = ++a->seq;
-    uint32_t wait[4] = {(uint32_t)a->sem_pa | 5u,
+    uint32_t wait[4] = {(uint32_t)a->sem_pa | 1u, /* completion store; no optional flush flag */
         (uint32_t)(a->sem_pa >> 32) | WAIT_CMD,
         (uint32_t)seq, (uint32_t)(seq >> 32)};
-    if(submit(a, wait))
+    if(submit(a, wait)) {
+        __atomic_store_n(&a->command_failed,1,__ATOMIC_RELEASE);
         return -1;
+    }
     uint64_t start = clock_ns();
     for(unsigned i = 0; i < 1000000; i++) {
         if(__atomic_load_n(&a->command_failed,__ATOMIC_ACQUIRE)) break;
@@ -208,8 +210,14 @@ void iommu_amd_poll(void) {
         if(!a->active)
             continue;
         uint64_t head = read_reg(a, EVT_HEAD), tail = read_reg(a, EVT_TAIL);
-        if(head >= RING_LEN || tail >= RING_LEN || ((head | tail) & 15))
+        if(head >= RING_LEN || tail >= RING_LEN || ((head | tail) & 15)) {
+            if(!a->overflow_reported){
+                a->overflow_reported=1;
+                iommu_fault_overflow(i);
+                printk(KERN_ERR "iommu: invalid AMD event pointers unit=%u head=0x%lx tail=0x%lx\n",i,head,tail);
+            }
             continue;
+        }
         for(unsigned n = 0; head != tail && n < 16; n++) {
             volatile uint32_t *p = (volatile uint32_t *)((uint8_t *)a->evt + head);
             dma_rmb();
@@ -235,6 +243,13 @@ void iommu_amd_poll(void) {
         }
     }
     spin_unlock_irqrestore(&event_lock, f);
+}
+
+/* Expose asynchronous command-buffer failure to domain health checks. */
+int iommu_amd_status(unsigned index) {
+    if(index>=IOMMU_MAX_UNITS || !instances[index].active ||
+       __atomic_load_n(&instances[index].command_failed,__ATOMIC_ACQUIRE))return -EIO;
+    return 0;
 }
 
 /* Legacy DTE host translation; no device TLB, guest translation or interrupt

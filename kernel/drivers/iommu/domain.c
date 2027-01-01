@@ -46,9 +46,17 @@ static unsigned did_limit(const iommu_unit_t *u) {
     return nd>=6?65536u:1u<<(4+2*nd);
 }
 static int remapper_failed[IOMMU_MAX_UNITS];
+/* Lock-free event-side fault history, indexed by hardware requester.
+ * Never walk mutable domain lists from an event IRQ/spinlock context.
+ * Boot-lifetime sticky bits: a failed requester cannot be silently reused. */
+static uint64_t requester_faults[IOMMU_MAX_UNITS][65536/64];
+static int requester_failed(unsigned unit,uint16_t rid) {
+    return !!(__atomic_load_n(&requester_faults[unit][rid>>6],__ATOMIC_ACQUIRE)&(1ULL<<(rid&63)));
+}
 static iommu_stats_t counters[IOMMU_MAX_UNITS];
 int iommu_vtd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did, int change);
 int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did, int change);
+int iommu_amd_status(unsigned index);
 
 static int update(iommu_domain_t *d, uint64_t root, int change) {
     int err = d->kind == IOMMU_AMD ? iommu_amd_context(d->route.unit, d->route.requester, root, d->did, change) :
@@ -67,7 +75,9 @@ void iommu_domain_quarantine(iommu_domain_t *d) {
 int iommu_domain_healthy(const iommu_domain_t *d) {
     return d && !d->poisoned && (!d->bound ||
         (!__atomic_load_n(&remapper_failed[d->route.unit],__ATOMIC_ACQUIRE) &&
-         (d->kind!=IOMMU_INTEL || iommu_vtd_qi_status(d->route.unit)>=0)));
+         !requester_failed(d->route.unit,d->route.requester) &&
+         (d->kind==IOMMU_INTEL ? iommu_vtd_qi_status(d->route.unit)>=0 :
+                                 iommu_amd_status(d->route.unit)>=0)));
 }
 
 static int install_reserved(iommu_domain_t *d,const iommu_route_t *r);
@@ -98,7 +108,9 @@ int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *r) {
     int prepared = install_reserved(d,r);
     if(prepared) return prepared;
     mutex_lock(&remap_lock);
-    if(__atomic_load_n(&remapper_failed[r->unit], __ATOMIC_ACQUIRE)) {
+    if(__atomic_load_n(&remapper_failed[r->unit], __ATOMIC_ACQUIRE) ||
+       requester_failed(r->unit,r->requester) ||
+       (u->kind==IOMMU_AMD && iommu_amd_status(r->unit)<0)) {
         mutex_unlock(&remap_lock); return -EIO;
     }
     unsigned did=2, limit=did_limit(u);
@@ -119,6 +131,7 @@ int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *r) {
     d->owner_next=*slot;
     *slot=d;
     int err = update(d, d->root, 1);
+    if(!err && !iommu_domain_healthy(d))err=-EIO;
     if(err) {
         __atomic_store_n(&remapper_failed[d->route.unit], 1, __ATOMIC_RELEASE);
         iommu_domain_quarantine(d); /* may have published root */
@@ -514,14 +527,17 @@ int iommu_domain_lookup(iommu_domain_t *d, uint64_t iova, uint64_t *phys,
 void iommu_fault_record(unsigned unit, uint16_t rid, unsigned reason, uint64_t address) {
     if(unit >= IOMMU_MAX_UNITS) return;
     iommu_stats_t *s = &counters[unit];
+    __atomic_fetch_or(&requester_faults[unit][rid>>6],1ULL<<(rid&63),__ATOMIC_RELEASE);
     __atomic_store_n(&s->last_requester, rid, __ATOMIC_RELAXED);
     __atomic_store_n(&s->last_reason, reason, __ATOMIC_RELAXED);
     __atomic_store_n(&s->last_address, address, __ATOMIC_RELAXED);
     __atomic_add_fetch(&s->faults, 1, __ATOMIC_RELEASE);
 }
 void iommu_fault_overflow(unsigned unit) {
-    if(unit < IOMMU_MAX_UNITS)
+    if(unit < IOMMU_MAX_UNITS){
+        __atomic_store_n(&remapper_failed[unit],1,__ATOMIC_RELEASE);
         __atomic_add_fetch(&counters[unit].overflows, 1, __ATOMIC_RELAXED);
+    }
 }
 int iommu_stats(unsigned unit, iommu_stats_t *out) {
     if(!out || !iommu_unit_get(unit)) return -EINVAL;

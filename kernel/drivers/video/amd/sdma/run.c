@@ -66,7 +66,9 @@ enum amd_hw_status amd_sdma_execute(amd_gpu_t *g,int verify_boot_pattern) {
     if(wr(g,AMD_SDMA_WPTR,c->wptr_lo)<0 || wr(g,AMD_SDMA_WPTR_HI,c->wptr_hi)<0)
         goto uncertain;
     amd_timeout_t wait=amd_timeout_start(1000000000ULL,10000000U);
+    unsigned poll=0;
     while(amd_timeout_next(&wait)){
+        if(!(poll++&1023U) && !amd_dma_healthy(&g->gart.allocator))goto uncertain;
         uint32_t fence=p[3072];
         int v=verify_boot_pattern?amd_sdma_test_result(t):
             (!fence?0:(fence==t->sequence?1:-1));
@@ -76,6 +78,7 @@ enum amd_hw_status amd_sdma_execute(amd_gpu_t *g,int verify_boot_pattern) {
         if(rd(g,AMD_SDMA_STATUS,&status)<0 || rd(g,AMD_SDMA_RPTR,&lo)<0 ||
            rd(g,AMD_SDMA_RPTR_HI,&hi)<0)goto uncertain;
         if(v==1 && (status&1U) && lo==c->wptr_lo && hi==c->wptr_hi){
+            if(!amd_dma_healthy(&g->gart.allocator))goto uncertain;
             t->completed=1;
             if(set(g,AMD_SDMA_F32,f32)<0 || set(g,AMD_SDMA_RB_CNTL,values[0])<0)
                 goto uncertain;

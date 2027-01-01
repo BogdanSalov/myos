@@ -156,12 +156,17 @@ enum amd_hw_status amd_graphics_boot(amd_gpu_t *g){
         commands.used|(AMD_CLIENT_VMID<<24),0x80000000U,0x80000000U,0x80000000U,0x80000000U};
     /* Submit the RLC clear-state preamble via the graphics ring first. */
     uint32_t *ring=(uint32_t*)q->ring.cpu+q->wptr;
-    if(q->wptr>32 || g->rlc.dwords>960 || !g->rlc.csb.cpu){s=AMD_HW_UNAVAILABLE;goto release;}
+    if(q->wptr>32 || g->rlc.dwords>960 || g->rlc.dwords<2 || !g->rlc.csb.cpu){s=AMD_HW_UNAVAILABLE;goto release;}
     const uint32_t *csb=g->rlc.csb.cpu;
+    /* RLC CSB already contains the final CLEAR_STATE packet. */
+    if(csb[g->rlc.dwords-2]!=0xc0001200U || csb[g->rlc.dwords-1]){s=AMD_HW_UNAVAILABLE;goto release;}
     for(unsigned i=0;i<g->rlc.dwords;i++)ring[i]=csb[i];
     unsigned n=g->rlc.dwords;
     /* CE partition base, then graphics IB. */
     ring[n++]=0xc0021100U;ring[n++]=3;ring[n++]=0x8000;ring[n++]=0x8000;
+    /* Explicit index type (16-bit) using indexed UCONFIG, even for
+     * automatic indices, as part of the GFX9 CP startup sequence. */
+    ring[n++]=0xc0017900U;ring[n++]=0x20000243U;ring[n++]=0;
     ring[n++]=0xc0004200U;ring[n++]=0; /* PFP_SYNC_ME */
     for(unsigned i=0;i<8;i++)ring[n++]=draw[i];
     /* The draw ends with a cache-flushing RELEASE_MEM fence. */

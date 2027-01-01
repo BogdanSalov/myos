@@ -14,8 +14,12 @@ static void quarantine(void *owner){
 static int healthy(void *owner){
     amd_gpu_t *g=owner;
     if(g->hw_unsafe)return 0;
+    /* Boot GPU commands run before the periodic event worker can drain
+     * faults. Poll synchronously at publication/completion boundaries. */
+    if(g->dma_domain==AMD_DMA_TRANSLATED)iommu_poll_events();
     if(g->dma_domain==AMD_DMA_TRANSLATED &&
        (!g->dev->dma_domain || !iommu_domain_healthy(g->dev->dma_domain))){
+        printk(KERN_ERR "amdgpu: translated DMA domain faulted; stopping submissions\n");
         amd_quarantine(g);return 0;
     }
     return g->dev->dma_prepared;
@@ -29,6 +33,7 @@ static void *alloc(void *owner,size_t size,uint64_t mask,uint64_t *bus){
 }
 static int release(void *owner,void *cpu,size_t size,uint64_t bus){
     amd_gpu_t *g=owner;
+    if(!healthy(owner))return -1;
     int r=pci_dma_free(g->dev,cpu,size,bus);
     if(r)amd_quarantine(g);
     return r;
