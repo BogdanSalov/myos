@@ -121,7 +121,8 @@ static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int trusted_
              * kernel client only if the corresponding enable bits are clear.
              * Do not disable a firmware-owned enabled capability. */
             unsigned delta=id==0x13?4:6;
-            if(off>0xffe-delta)return -EINVAL;
+            if (off > 0xffeU - delta)
+                return -EINVAL;
             uint16_t ctl=pci_config_read16(d->segment,d->bus,d->dev,d->func,off+delta);
             if(ctl==0xffff || (ctl & (id==0x0f?0x8000U:1U)))return -ENOSYS;
         }
