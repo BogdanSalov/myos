@@ -1,0 +1,24 @@
+name: Vulkan host checks
+on:
+  push:
+    paths:
+      - 'lib/libvulkan/**'
+      - 'test/vulkan-host-test.*'
+      - 'third_party/sources.cfg'
+      - '.github/workflows/vulkan-host.yml'
+  pull_request:
+    paths:
+      - 'lib/libvulkan/**'
+      - 'test/vulkan-host-test.*'
+      - 'third_party/sources.cfg'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  vulkan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Transfer and ABI smoke test
+        run: sh test/vulkan-host-test.sh

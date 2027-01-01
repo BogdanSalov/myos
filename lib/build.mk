@@ -12,7 +12,7 @@ ifeq ($(CXX_FOUND),)
 $(error Native Clang needs a host Clang >= $(CXX_MIN_CLANG) and libc++)
 endif
 endif
-THIRD_PARTY_NAMES := compiler-rt musl zlib libpng freetype mbedtls minimp3 $(if $(CXX_FOUND),llvm) \
+THIRD_PARTY_NAMES := vulkan-headers compiler-rt musl zlib libpng freetype mbedtls minimp3 $(if $(CXX_FOUND),llvm) \
 	nghttp2 curl git bzip2 xz zstd libarchive brotli libjpeg-turbo libwebp libgd lexbor quickjs $(if $(CXX_FOUND),harfbuzz) $(BROWSER_ON) $(CLANG_ON)
 THIRD_PARTY := $(shell sh tools/fetch.sh sources $(THIRD_PARTY_NAMES))
 ifneq ($(words $(THIRD_PARTY)),$(words $(THIRD_PARTY_NAMES)))
