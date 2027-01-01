@@ -182,6 +182,8 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
     a->evt = dma_alloc_coherent(RING_LEN, 0xffffffffULL, &a->evt_pa);
     a->sem = dma_alloc_coherent(PAGE_SIZE, 0xffffffffULL, &a->sem_pa);
     if(!a->table || !a->cmd || !a->evt || !a->sem) {
+        printk(KERN_ERR "iommu: AMD-Vi control allocation failed DTE=%d CMD=%d EVT=%d SEM=%d\n",
+            !!a->table,!!a->cmd,!!a->evt,!!a->sem);
         free_unpublished(a);
         write_reg(a,CONTROL,control);
         u->state = IOMMU_FAILED;

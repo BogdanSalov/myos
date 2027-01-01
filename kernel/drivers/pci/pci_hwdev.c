@@ -110,13 +110,22 @@ static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int kernel_c
     *out = NULL;
     if(!iommu_translation_requested()) return 0;
     if(!iommu_translation_available() || !d->ecam || d->header_type ||
-       !pci_find_cap(d, 0x10) || (!kernel_client && (d->multifunction || d->func)))
+       !pci_find_cap(d, 0x10) || (!kernel_client && (d->multifunction || d->func))) {
+        printk(KERN_INFO "iommu: %04x:%02x:%02x.%x attach prerequisites: unit=%d ECAM=%d header=%u PCIe=%u\n",
+            d->segment,d->bus,d->dev,d->func,iommu_translation_available(),!!d->ecam,
+            (unsigned)d->header_type,(unsigned)pci_find_cap(d,0x10));
         return -ENOSYS;
+    }
     unsigned off = 0x100;
     for(unsigned n = 0; off && n < 960; n++) {
         if(off < 0x100 || off > 0xffc || (off & 3)) return -EINVAL;
         uint32_t h = pci_config_read32(d->segment, d->bus, d->dev, d->func, off);
-        if(!h || h == 0xffffffffu) { off = 0; break; }
+        if(!h) { off = 0; break; }
+        if(h==0xffffffffu) {
+            /* No extended capabilities on a present function is permitted. */
+            if(off==0x100 && pci_config_read16(d->segment,d->bus,d->dev,d->func,0)!=0xffff) {off=0;break;}
+            return -EINVAL;
+        }
         unsigned id = h & 0xffff;
         if(id == 0x0f || id == 0x13 || id == 0x1b || id == 0x10 || id == 0x0e) {
             if(!kernel_client || id==0x0e || id==0x10)return -ENOSYS;
@@ -127,7 +136,11 @@ static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int kernel_c
             if (off > 0xffeU - delta)
                 return -EINVAL;
             uint16_t ctl=pci_config_read16(d->segment,d->bus,d->dev,d->func,off+delta);
-            if(ctl==0xffff || (ctl & (id==0x0f?0x8000U:1U)))return -ENOSYS;
+            if(ctl==0xffff || (ctl & (id==0x0f?0x8000U:1U))) {
+                printk(KERN_INFO "iommu: %04x:%02x:%02x.%x capability 0x%x active or unreadable control=0x%x\n",
+                    d->segment,d->bus,d->dev,d->func,id,(unsigned)ctl);
+                return -ENOSYS;
+            }
         }
         unsigned next = h >> 20;
         if(next && next <= off) return -EINVAL;
@@ -141,7 +154,10 @@ static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int kernel_c
      * PCI peers. Userspace/device assignment still requires singleton ACS
      * groups. Alias, firmware policy and memory conflict flags remain fatal. */
     if(kernel_client)allowed|=IOMMU_GROUP_NO_ACS;
-    if(err)return err;
+    if(err){
+        printk(KERN_INFO "iommu: %04x:%02x:%02x.%x group lookup failed err=%d\n",d->segment,d->bus,d->dev,d->func,err);
+        return err;
+    }
     unsigned flags=kernel_client?group.member_flags:group.flags;
     if((!kernel_client && group.members!=1) || (flags & ~allowed)){
         if(kernel_client)printk(KERN_INFO "iommu: kernel DMA group=%u members=%u blocked flags=0x%x allowed=0x%x\n",
@@ -171,6 +187,16 @@ static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int kernel_c
             if(kernel_client && route_err==-ENOENT &&
                ((p->class_code==CLASS_BRIDGE && p->subclass==0) ||
                 (p->class_code==8 && p->subclass==6)))continue;
+            /* A valid IVRS with no match for a different requester cannot
+             * declare an alias from that requester to this one. This is
+             * sufficient for trusted kernel DMA, not peer isolation.
+             * Preserve the full conservative policy for user drivers. */
+            if(kernel_client && u->kind==IOMMU_AMD && route_err==-ENOENT &&
+               !iommu_dma_strict()) {
+                printk(KERN_DEBUG "iommu: unscoped peer %04x:%02x:%02x.%x does not block kernel requester %04x\n",
+                    p->segment,p->bus,p->dev,p->func,(unsigned)r.requester);
+                continue;
+            }
             if(kernel_client)printk(KERN_INFO "iommu: kernel DMA attach blocked by peer %04x:%02x:%02x.%x route=%d\n",
                 p->segment,p->bus,p->dev,p->func,route_err);
             return -ENOSYS;
@@ -217,6 +243,9 @@ int pci_dma_prepare(pci_dev_t *d) {
         return err;
     }
     d->dma_prepared=1;
+    if(!d->dma_domain)printk(KERN_WARNING "iommu: %04x:%02x:%02x.%x direct DMA reason=%s err=%d\n",
+        d->segment,d->bus,d->dev,d->func,!iommu_translation_requested()?"disabled by policy":
+        !iommu_translation_available()?"no usable remapper":"requester rejected",err);
     printk(KERN_INFO "pci: %04x:%02x:%02x.%x DMA backend=%s\n",
            d->segment,d->bus,d->dev,d->func,d->dma_domain?"IOMMU":"direct");
     return 0;
