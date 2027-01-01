@@ -124,6 +124,7 @@ void iommu_init(void) {
     if(mode[0] && strcmp(mode,"auto") && strcmp(mode,"probe") && !strict_requested)
         printk(KERN_NOTICE "iommu: legacy mode '%s' treated as auto\n",mode);
     translate_requested=enable;
+    printk(KERN_INFO "iommu: policy=%s\n",strict_requested?"strict":enable?"auto":"probe");
 
     acpi_table_t *dmar = acpi_find("DMAR"), *ivrs = acpi_find("IVRS");
     if((dmar && parse(dmar, IOMMU_INTEL)) || (ivrs && parse(ivrs, IOMMU_AMD))) {
@@ -170,16 +171,29 @@ void iommu_init(void) {
     for(int i = 0; i < pci_count(); i++) {
         pci_dev_t *d = pci_get(i);
         iommu_route_t r;
-        if(!iommu_pci_route(d->segment, d->bus, d->dev, d->func, &r)) {
+        int route_err=iommu_pci_route(d->segment,d->bus,d->dev,d->func,&r);
+        if(!route_err) {
             routed++;
             printk(KERN_DEBUG "iommu: PCI %04x:%04x -> unit %u alias=%04x\n",
                    (unsigned)d->segment, (unsigned)r.requester, r.unit, (unsigned)r.alias);
+        } else {
+            printk(KERN_INFO "iommu: unrouted PCI %04x:%02x:%02x.%x class=%02x:%02x err=%d\n",
+                d->segment,d->bus,d->dev,d->func,d->class_code,d->subclass,route_err);
         }
     }
     printk(KERN_INFO "iommu: %u/%u enumerated PCI functions routed by firmware scopes\n",
            routed, (unsigned)pci_count());
-    printk(KERN_NOTICE "iommu: %u units, %u reserved-memory descriptors; DMA isolation unavailable\n",
-           count, reserved_blocks);
+    unsigned available=0;
+    for(unsigned i=0;i<count;i++) {
+        const iommu_unit_t *u=&units[i];
+        int ready=iommu_translation_unit_available(i);
+        available+=ready;
+        printk(KERN_INFO "iommu: unit=%u state=%u translation=%s HATDIS=%u HATS=%u\n",
+            i,(unsigned)u->state,ready?"ready":"unavailable",(unsigned)u->host_disabled,
+            u->kind==IOMMU_AMD?(unsigned)((u->ecap>>10)&3):0u);
+    }
+    printk(KERN_NOTICE "iommu: %u/%u units ready for device translation; reserved=%u; global isolation unavailable\n",
+           available,count,reserved_blocks);
 }
 
 void iommu_poll_events(void) { iommu_amd_poll(); iommu_vtd_poll(); }
