@@ -109,6 +109,8 @@ enum amd_dma_domain amd_dma_domain_probe(amd_gpu_t *g){
     if(iommu_translation_requested() && !absent){
         if(!iommu_translation_available()){
             printk(KERN_WARNING "amdgpu: IOMMU blocker: no kernel-owned translation unit (units=%u observed=%u)\n",iommu_unit_count(),(unsigned)observed);
+            printk(KERN_WARNING "amdgpu: IOMMU startup blockers=0x%x IVinfo=0x%x incompatible-IVMD=%u\n",
+                   iommu_startup_blockers(),iommu_ivinfo_low(),iommu_incompatible_ivmd_count());
             for(unsigned i=0;i<iommu_unit_count();i++){
                 const iommu_unit_t *u=iommu_unit_get(i);
                 if(u)printk(KERN_INFO "amdgpu: IOMMU unit=%u seg=%u state=%u type=0x%x HATDIS=%u ctrl=0x%lx EFR=0x%lx\n",

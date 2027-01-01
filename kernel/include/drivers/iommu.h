@@ -22,6 +22,14 @@ typedef struct iommu_unit {
     uint64_t cap, ecap;          /* Intel CAP/ECAP, AMD EFR if available */
 } iommu_unit_t;
 
+#define IOMMU_START_PROBE 1u
+#define IOMMU_START_MIXED 2u
+#define IOMMU_START_DMA_PROTECTION 4u
+#define IOMMU_START_SHARED_SEGMENT 8u
+#define IOMMU_START_IVMD 16u
+unsigned iommu_startup_blockers(void);
+unsigned iommu_ivinfo_low(void);
+unsigned iommu_incompatible_ivmd_count(void);
 void iommu_init(void);
 void iommu_poll_events(void);
 int iommu_vtd_qi_status(unsigned index);

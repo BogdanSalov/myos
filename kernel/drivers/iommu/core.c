@@ -8,10 +8,13 @@
 #include <drivers/pci.h>
 #include <arch/x86_64/apic.h>
 #include <shared/string.h>
+#include "ivmd_policy.h"
 
 static iommu_unit_t units[IOMMU_MAX_UNITS];
 static unsigned count;
-static unsigned reserved_blocks;
+static unsigned reserved_blocks, incompatible_ivmd;
+static unsigned startup_blockers;
+static unsigned ivinfo_low;
 static int translate_requested;
 
 
@@ -89,6 +92,12 @@ static int parse(const acpi_table_t *t, enum iommu_kind kind) {
             if(len < 32)
                 return -1;
             reserved_blocks++;
+            uint64_t base=le64(p+16), size=le64(p+24);
+            unsigned compatible=ivmd_identity_compatible(type,p[1],le16(p+4),le16(p+6),base,size);
+            if(!compatible)incompatible_ivmd++;
+            printk(KERN_INFO "iommu: IVMD type=0x%x flags=0x%x first=%04x aux=%04x seg=%u base=0x%lx size=0x%lx identity-compatible=%u\n",
+                   type,(unsigned)p[1],(unsigned)le16(p+4),(unsigned)le16(p+6),
+                   (unsigned)le16(p+8),base,size,compatible);
         }
         off += len;
     }
@@ -134,12 +143,21 @@ void iommu_init(void) {
         return;
     }
     /* Do not replace platform-requested DMA protection with pass-through. */
-    if(enable && ((dmar && ivrs) || (dmar && (dmar->data[37] & 4)) ||
-                  (ivrs && (!amd_segments_distinct() || reserved_blocks || (ivrs->data[36] & 2))))) {
-        printk(KERN_WARNING "iommu: pass-through not supported: mixed=%d DMAR-policy=%d AMD-shared-segment=%d IVMD=%u IVinfo=0x%x; probing only\n",
-               !!(dmar&&ivrs),!!(dmar&&(dmar->data[37]&4)),!!(ivrs&&!amd_segments_distinct()),
-               reserved_blocks,ivrs?(unsigned)ivrs->data[36]:0U);
-        enable = 0;
+    ivinfo_low=ivrs?(unsigned)ivrs->data[36]:0U;
+    if(!enable)startup_blockers|=IOMMU_START_PROBE;
+    if(dmar&&ivrs)startup_blockers|=IOMMU_START_MIXED;
+    if(dmar&&(dmar->data[37]&4))startup_blockers|=IOMMU_START_DMA_PROTECTION;
+    if(ivrs){
+        if(ivinfo_low&2)startup_blockers|=IOMMU_START_DMA_PROTECTION;
+        if(!amd_segments_distinct())startup_blockers|=IOMMU_START_SHARED_SEGMENT;
+        if(incompatible_ivmd)startup_blockers|=IOMMU_START_IVMD;
+    }
+    if(startup_blockers){
+        printk(KERN_WARNING "iommu: startup blockers=0x%x IVMD=%u incompatible=%u IVinfo=0x%x; probing only\n",
+               startup_blockers,reserved_blocks,incompatible_ivmd,ivinfo_low);
+        enable=0;
+    }else if(ivrs&&reserved_blocks){
+        printk(KERN_INFO "iommu: %u identity-compatible IVMD ranges; enforce per-requester reservations on domain bind\n",reserved_blocks);
     }
     for(unsigned i = 0; i < count; i++) {
         iommu_unit_t *u = &units[i];
@@ -198,7 +216,10 @@ void iommu_start(void) {
 }
 
 /* AMD supports independently described PCI segments, not shared segment
- * tables. IVMD and nontrivial IVHD policy remain conservative restrictions. */
+ * tables. Only identity-compatible IVMD may coexist with default bypass. */
+unsigned iommu_startup_blockers(void){return startup_blockers;}
+unsigned iommu_ivinfo_low(void){return ivinfo_low;}
+unsigned iommu_incompatible_ivmd_count(void){return incompatible_ivmd;}
 int iommu_translation_requested(void) { return translate_requested; }
 int iommu_reserved_requested(void) { return translate_requested; }
 int iommu_translation_unit_available(unsigned index) {
@@ -207,7 +228,7 @@ int iommu_translation_unit_available(unsigned index) {
         return 0;
     if(u->kind == IOMMU_INTEL)
         return 1;
-    return amd_segments_distinct() && !reserved_blocks && !u->host_disabled &&
+    return amd_segments_distinct() && !incompatible_ivmd && !u->host_disabled &&
            ((u->ecap >> 10) & 3) != 3;
 }
 int iommu_translation_available(void) {

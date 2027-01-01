@@ -252,3 +252,13 @@ Enhanced PPR Handling policy bits (CONTROL 41/45), preserving them when
 starting the legacy remapper. It still refuses enabled translation, live
 command/event/PPR/GA logs, and unknown control facilities. Regression tests
 include the Lucienne CONTROL/EFR pair 0x220000000400/0x206d73ef22254ade.
+
+AMD startup now allows structurally valid page-aligned read/write unity IVMD
+descriptors (flags 7), since default untranslated requesters retain identity
+access. Translated domains must still validate each applicable reserved
+range against the boot memory map and install it before publishing a DTE.
+Other IVMD policies (including exclusion, no-access and read-only) retain
+the global conservative block. Firmware DMA protection remains mandatory,
+not overridden. Startup blocker bits: 1 probe, 2 mixed DMAR/IVRS,
+4 firmware DMA protection, 8 shared AMD segment, 16 incompatible IVMD.
+The GPU prints these bits even when the initial boot log has scrolled away.
