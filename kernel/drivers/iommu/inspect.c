@@ -18,6 +18,7 @@ void iommu_inspect(info_buf_t *b) {
         snprintf(p.device,sizeof(p.device),"iommu/%u",i);
         prop_text(&p,"kind","%s",u->kind==IOMMU_INTEL?"Intel VT-d":"AMD-Vi");
         prop_number(&p,"state",u->state);
+        prop_number(&p,"page table format",u->format);
         prop_hex(&p,"register base",u->base);
         prop_hex(&p,"segment",u->segment);
         if(u->kind==IOMMU_INTEL) {

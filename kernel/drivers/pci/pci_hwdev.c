@@ -181,7 +181,7 @@ static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int kernel_c
         if(kernel_client)printk(KERN_WARNING "iommu: kernel PCI DMA quiesce failed\n");
         return -EIO;
     }
-    iommu_domain_t *domain = iommu_domain_create(u->kind);
+    iommu_domain_t *domain = iommu_domain_create_for_unit(r.unit);
     if(!domain) return -ENOMEM;
     err = iommu_domain_bind(domain, &r);
     if(err && kernel_client)printk(KERN_WARNING "iommu: kernel DMA domain bind failed err=%d\n",err);

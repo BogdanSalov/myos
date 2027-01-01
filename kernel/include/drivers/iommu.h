@@ -11,9 +11,11 @@ enum iommu_state {
     IOMMU_UNSUPPORTED, IOMMU_FAILED
 };
 
+enum iommu_format { IOMMU_FMT_VTD_SL=1, IOMMU_FMT_AMD_V1, IOMMU_FMT_AMD_V2 };
 /* Boot-time inventory, immutable after iommu_init(). No isolation guarantee. */
 typedef struct iommu_unit {
     enum iommu_kind kind;
+    enum iommu_format format;
     enum iommu_state state;
     uint64_t base;
     uint16_t segment, requester; /* requester is the AMD IOMMU function, not a client */
@@ -108,6 +110,7 @@ int iommu_pci_group(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
 #define IOMMU_WRITE 2u /* device writes memory */
 typedef struct iommu_domain iommu_domain_t;
 iommu_domain_t *iommu_domain_create(enum iommu_kind kind);
+iommu_domain_t *iommu_domain_create_for_unit(unsigned unit);
 void iommu_domain_destroy(iommu_domain_t *d);
 int iommu_domain_map(iommu_domain_t *d, const uint64_t *frames, size_t pages,
                      uint64_t mask, unsigned prot, uint64_t *iova);

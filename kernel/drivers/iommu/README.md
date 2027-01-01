@@ -25,3 +25,15 @@ IVMD ranges still fail closed. Current implementation does not support
 firmware-owned active remapper takeover. Test with an IOMMU-equipped VM
 and a recovery image before installing on hardware. A blocked storage
 requester means root cannot mount. Physical validation is mandatory.
+
+## Extensible implementation
+
+The per-unit format selector is distinct from the vendor. The common domain
+core manages IOVA allocation, pinned frames, retirement and fault accounting.
+`pte_format.h` supplies table geometry, presence/leaf/retired encoding and
+permissions. `backend.h` supplies context publication, invalidation, health,
+DID capacity and supported large-page levels. Domain construction for live
+hardware selects the unit's format. AMD v2 is a reserved format ID with no
+implementation, so selecting it fails closed. Future v2 must implement its
+own context resources, GCR3/PASID, feature negotiation and page-table format;
+once validated v1 can be removed without changing peripheral DMA APIs.

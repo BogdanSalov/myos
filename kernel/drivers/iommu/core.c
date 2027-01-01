@@ -57,7 +57,8 @@ static int add(enum iommu_kind kind, uint64_t base, uint16_t seg,
     if(count == IOMMU_MAX_UNITS)
         return -1;
     units[count++] = (iommu_unit_t){
-        .kind = kind, .base = base, .segment = seg, .requester = rid,
+        .kind = kind, .format=kind==IOMMU_AMD?IOMMU_FMT_AMD_V1:IOMMU_FMT_VTD_SL,
+        .base = base, .segment = seg, .requester = rid,
         .type = type, .flags = flags, .host_disabled = host_disabled
     };
     return 0;

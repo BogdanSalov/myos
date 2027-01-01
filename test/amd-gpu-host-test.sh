@@ -20,6 +20,11 @@ ${CC:-clang} -std=gnu99 -Wall -Wextra -Werror -fsanitize=address,undefined \
     test/iommu-ivmd-policy-test.c -o "$tmp/iommu-ivmd-policy"
 "$tmp/iommu-ivmd-policy"
 echo "IOMMU IVMD policy tests passed"
+${CC:-clang} -std=gnu99 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -fno-sanitize-recover=all -Ikernel/include -Ikernel/include/shared \
+    test/iommu-pte-format-test.c -o "$tmp/iommu-pte-format"
+"$tmp/iommu-pte-format"
+echo "IOMMU page format tests passed"
 # Compile every driver translation unit using the real kernel headers.
 # This catches integration errors outside the subset linked by host tests.
 for source in "$amd"/*/*.c; do
