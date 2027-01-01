@@ -43,3 +43,10 @@ identity context constructor. Userspace extended PCI configuration writes are
 blocked until ATS/PRI/PASID/ARI/SR-IOV can be managed by the kernel. MT7921E
 checks domain health before publishing further queue work. The public raw
 physical-range DMA mapping entrypoint is removed.
+
+The QEMU launcher and existing VM test scripts now request q35 and
+`-device intel-iommu,aw-bits=48,caching-mode=on`. The default emulated
+Ethernet device is e1000e. Conventional PCI devices without PCIe/ECAM
+capabilities remain unsupported by the current strict attachment path;
+legacy EDU/HDA fixtures may still need replacement. These VM settings
+have not yet been validated by an actual boot in this change.

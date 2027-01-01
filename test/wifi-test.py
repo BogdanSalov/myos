@@ -47,12 +47,12 @@ class Guest:
         listener = listen(serial_port)
         self.log = bytearray()
         self.qemu = subprocess.Popen(
-            [os.environ.get("QEMU", "qemu-system-x86_64"), "-m", "256", "-cpu", os.environ.get("QEMU_CPU", "max"),
+            [os.environ.get("QEMU", "qemu-system-x86_64"), "-machine", "q35", "-device", "intel-iommu,aw-bits=48,caching-mode=on", "-m", "256", "-cpu", os.environ.get("QEMU_CPU", "max"),
              "-display", "none", "-no-reboot",
              "-drive", "if=pflash,format=raw,readonly=on,file=" + firmware("CODE"),
              "-drive", "if=pflash,format=raw,file=%s/vars.fd" % tmp,
              "-drive", "file=%s,format=raw,if=none,id=disk" % img, "-device", "nvme,drive=disk,serial=TEST",
-             "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
+             "-netdev", "user,id=n0", "-device", "e1000e,netdev=n0",
              "-serial", "tcp:127.0.0.1:%d" % serial_port])
         listener.settimeout(30)
         self.serial, _ = listener.accept()

@@ -11,9 +11,9 @@ CPUS=${2:-1}
 NAME=${TEST_NAME:-systest}-smp$CPUS
 LOG=build/test-$NAME.log
 QEMU=${QEMU:-qemu-system-x86_64}
-if [ "$CPUS" -gt 255 ]; then
-    QEMU_MACHINE=${QEMU_MACHINE:-q35}
-fi
+QEMU_MACHINE=${QEMU_MACHINE:-q35}
+# Translated DMA requires a machine with a vIOMMU; no legacy PC fallback.
+case "$QEMU_MACHINE" in q35|pc-q35-*) ;; *) echo "IOMMU tests require q35"; exit 1;; esac
 # max: RDRAND/RDSEED seed the kernel CRNG (QEMU_CPU=qemu64 tests the CPU jitter path)
 set -- -cpu "${QEMU_CPU:-max}"
 CODE=$(ls /usr/share/edk2/ovmf/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd 2>/dev/null | head -n 1)
@@ -30,7 +30,7 @@ set -- "$@" -drive "if=pflash,format=raw,readonly=on,file=$CODE" \
 RUN=build/test-run-$NAME.img
 cp "$IMG" $RUN
 set -- "$@" -drive file=$RUN,format=raw,if=none,id=disk -device nvme,drive=disk,serial=TEST
-timeout ${TEST_TIMEOUT:-180} $QEMU -machine "${QEMU_MACHINE:-pc}" -m "${TEST_MEMORY:-256}" \
+timeout ${TEST_TIMEOUT:-180} $QEMU -machine "$QEMU_MACHINE" -device intel-iommu,aw-bits=48,caching-mode=on -m "${TEST_MEMORY:-256}" \
     -smp "${QEMU_SMP:-$CPUS}" -display none -no-reboot "$@" \
     -audiodev none,id=snd -device intel-hda -device hda-output,audiodev=snd \
     -device edu -serial file:$LOG

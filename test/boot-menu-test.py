@@ -71,7 +71,7 @@ class Machine:
             "/usr/share/OVMF/OVMF_%s.fd" % part) if os.path.exists(path)) for part in ("CODE", "VARS"))
         run("cp", variables, DIR + "/boot-menu-vars.fd")
         self.qemu = subprocess.Popen([
-            os.environ.get("QEMU", "qemu-system-x86_64"), "-machine", "q35", "-cpu", "max", "-m", "512", "-display", "none",
+            os.environ.get("QEMU", "qemu-system-x86_64"), "-machine", "q35", "-device", "intel-iommu,aw-bits=48,caching-mode=on", "-cpu", "max", "-m", "512", "-display", "none",
             "-drive", "if=pflash,format=raw,readonly=on,file=" + code,
             "-drive", "if=pflash,format=raw,file=%s/boot-menu-vars.fd" % DIR,
             "-drive", "file=%s,format=raw,if=none,id=disk" % image, "-device", "nvme,drive=disk,serial=TEST",
