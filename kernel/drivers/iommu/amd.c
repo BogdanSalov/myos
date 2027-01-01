@@ -103,13 +103,21 @@ static int complete(amd_unit_t *a) {
 
 static int invalidate_all(amd_unit_t *a) {
     const uint32_t inv[4] = {0, INV_ALL, 0, 0};
-    return submit(a, inv) || complete(a) ? -EIO : 0;
+    if(submit(a,inv) || complete(a)) {
+        __atomic_store_n(&a->command_failed,1,__ATOMIC_RELEASE);
+        return -EIO;
+    }
+    return 0;
 }
 static int invalidate_domain(amd_unit_t *a, unsigned did) {
     /* Whole-domain invalidation including intermediate table-walk cache. */
     const uint32_t inv[4] = {0, INV_DOMAIN | did,
         (uint32_t)INV_DOMAIN_ALL, (uint32_t)(INV_DOMAIN_ALL >> 32)};
-    return submit(a, inv) || complete(a) ? -EIO : 0;
+    if(submit(a,inv) || complete(a)) {
+        __atomic_store_n(&a->command_failed,1,__ATOMIC_RELEASE);
+        return -EIO;
+    }
+    return 0;
 }
 
 static void free_unpublished(amd_unit_t *a) {

@@ -26,6 +26,7 @@
 #include <shared/string.h>
 #include <shared/errno.h>
 #include <mm/mm.h>
+#include <mm/kheap.h>
 #include <mm/paging.h>
 #include <drivers/mmio.h>
 #include <drivers/pci.h>
@@ -195,7 +196,7 @@ static void wr64(nvme_ctrl_t *c, uint32_t off, uint64_t v) {
 }
 
 static void *dma_page(nvme_ctrl_t *c,dma_addr_t *bus) {
-    return dma_alloc_coherent_domain(c?c->domain:NULL,PAGE_SIZE,~(dma_addr_t)0,bus);
+    return c?dma_alloc_coherent_domain(c->domain,PAGE_SIZE,~(dma_addr_t)0,bus):NULL;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -331,9 +332,21 @@ static int admin(nvme_ctrl_t *c, sqe_t *cmd, uint32_t *result) {
     push(q, cmd);
     ring(q);
     uint64_t start = clock_ns();
-    while(!pop(q, &e)) {
-        if(clock_ns() - start > ADMIN_TIMEOUT)
+    unsigned poll=0;
+    while(!pop(q,&e)){
+        if(!(poll++&1023U)){
+            iommu_poll_events();
+            if((c->domain && !iommu_domain_healthy(c->domain)) || (!c->domain && iommu_dma_strict())){
+                printk(KERN_ERR "NVMe: admin opcode=0x%x blocked by IOMMU fault\n",cmd->cdw0&255);
+                return -1;
+            }
+        }
+        if(clock_ns()-start>ADMIN_TIMEOUT){
+            iommu_poll_events();
+            printk(KERN_ERR "NVMe: admin timeout opcode=0x%x CSTS=0x%x SQ=0x%lx CQ=0x%lx\n",
+                cmd->cdw0&255,rd32(c,REG_CSTS),q->sq_phys,q->cq_phys);
             return -1;
+        }
         asm volatile("pause");
     }
     wr32(c, q->cq_db, q->cq_head);
@@ -490,52 +503,16 @@ static int take_slot(queue_t *q, request_t *r, uint64_t *f) {
     return -1;
 }
 
-// The physical address of memory the disk can use in place
-static int dma_address(const void *p, uint64_t len, uint64_t *phys) {
-    uint64_t a = (uint64_t) p;
-    if(a & 3)
-        return 0;
-    if((a >= HHDM_BASE && a - HHDM_BASE < HHDM_SIZE && len <= HHDM_SIZE - (a - HHDM_BASE)) ||
-       (a < KERNEL_SPACE_END && len <= KERNEL_SPACE_END - a))
-        return dma_map_direct(virt_to_phys((void *)p), len, ~(dma_addr_t)0, phys) == 0;
-    return 0;
-}
-
-// The pages of [phys, phys + len): two in the command, more in the list of the slot
-static void set_pages(sqe_t *cmd, slot_t *s, uint64_t phys, uint32_t len) {
-    uint32_t first = PAGE_SIZE - phys % PAGE_SIZE;
-    cmd->prp1 = phys;
-    if(len <= first)
-        return;
-    phys += first;
-    len -= first;
-    if(len <= PAGE_SIZE) {
-        cmd->prp2 = phys;
-        return;
-    }
-    uint64_t *list = (uint64_t *) s->page;
-    for(uint32_t i = 0; i * PAGE_SIZE < len; i++)
-        list[i] = phys + (uint64_t) i * PAGE_SIZE;
-    cmd->prp2 = s->page_phys;
-}
-
 /**
  * The command of a slot for the first of count sectors: how many it covers. Writes begin
  * and end at a block; the blocks around a read go to the page of the slot
  */
 static uint32_t fill(nvme_ns_t *ns, slot_t *s, sqe_t *cmd, uint64_t lba, uint32_t count, uint8_t *buf) {
     uint32_t per_block = ns->block_size / 512, skip = lba % per_block;
-    uint32_t n = count - count % per_block, blocks;
-    uint64_t phys;
-    if(n > ns->ctrl->max_transfer / 512)
-        n = ns->ctrl->max_transfer / 512;
+    uint32_t blocks,n;
     s->copy_to = NULL;
-    /* Translated controllers use permanently mapped per-slot bounce pages.
-     * No physical addresses or temporary mappings under the queue spinlock. */
-    if(!ns->ctrl->domain && skip == 0 && n > 0 && dma_address(buf, (uint64_t) n * 512, &phys)) {
-        blocks = n / per_block;
-        set_pages(cmd, s, phys, n * 512);
-    } else {
+    /* All controllers use permanently mapped per-slot bounce pages. */
+    {
         n = PAGE_SIZE / 512 - skip;
         if(n > count)
             n = count;
@@ -701,14 +678,13 @@ static void add_namespace(nvme_ctrl_t *c, uint32_t nsid) {
     }
     nvme_ns_t *ns = &nss[nns];
     device_t *dev = &devs[nns];
-    uint64_t phys;
     ns->ctrl = c;
     ns->nsid = nsid;
     ns->block_size = 1u << lbads;
     ns->blocks = nsze;
     ns->dev = dev;
     ns->part_lock = (mutex_t) MUTEX_INIT;
-    if(ns->block_size > 512 && (ns->part = dma_page(NULL,&phys)) == NULL)
+    if(ns->block_size > 512 && (ns->part = kmalloc(PAGE_SIZE)) == NULL)
         return;
 
     memset(dev, 0, sizeof(*dev));
@@ -787,8 +763,13 @@ static int start_disk(nvme_ctrl_t *c) {
         printk(KERN_ERR "NVMe: the controller doesn't stop\n");
         return -1;
     }
-    if((c->id = dma_page(c,&c->id_phys)) == NULL || !queue_alloc(c, &c->admin, 0))
+    if((c->id=dma_page(c,&c->id_phys))==NULL || !queue_alloc(c,&c->admin,0)){
+        iommu_poll_events();
+        printk(KERN_ERR "NVMe: cannot allocate translated admin buffers\n");
         return -1;
+    }
+    printk(KERN_INFO "NVMe: mapped admin queues SQ=0x%lx CQ=0x%lx Identify=0x%lx\n",
+        c->admin.sq_phys,c->admin.cq_phys,c->id_phys);
     if(pci_enable_busmaster(c->pci) || !start_controller(c)) {
         printk(KERN_ERR "NVMe: the controller doesn't start (status 0x%x)\n", rd32(c, REG_CSTS));
         return -1;
@@ -855,7 +836,14 @@ static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
         printk(KERN_ERR "NVMe: the doorbells are too far apart\n");
         return -1;
     }
-    if(!stop_controller(c) || pci_dma_prepare(pci)) {
+    if(!stop_controller(c)){
+        printk(KERN_ERR "NVMe: initial controller stop failed CSTS=0x%x\n",rd32(c,REG_CSTS));
+        pci->driver="dma-quarantine";
+        return -1;
+    }
+    int dma_error=pci_dma_prepare(pci);
+    if(dma_error){
+        printk(KERN_ERR "NVMe: mandatory IOMMU attach failed err=%d\n",dma_error);
         pci->driver="dma-quarantine";
         return -1;
     }

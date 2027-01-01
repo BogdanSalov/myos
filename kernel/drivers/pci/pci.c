@@ -159,13 +159,15 @@ int pci_enable_memory(pci_dev_t *d) {
 
 /* Do not call until descriptor rings and DMA buffers are ready. */
 int pci_enable_busmaster(pci_dev_t *d) {
-    if(d == NULL || (d->dma_domain && !iommu_domain_healthy(d->dma_domain)))
+    if(d == NULL || (iommu_dma_strict() && (!d->dma_prepared || !d->dma_domain)) ||
+       (d->dma_domain && !iommu_domain_healthy(d->dma_domain)))
         return -1;
     uint16_t cmd = pci_config_read16(d->segment, d->bus, d->dev, d->func, 0x04);
     if(cmd == 0xFFFF)
         return -1;
     pci_config_write16(d->segment, d->bus, d->dev, d->func, 0x04, cmd | (1U << 2));
-    return (pci_config_read16(d->segment, d->bus, d->dev, d->func, 0x04) & (1U << 2)) ? 0 : -1;
+    uint16_t actual=pci_config_read16(d->segment,d->bus,d->dev,d->func,0x04);
+    return actual!=0xffff && (actual&(1U<<2)) ? 0 : -1;
 }
 
 int pci_disable_busmaster(pci_dev_t *d) {

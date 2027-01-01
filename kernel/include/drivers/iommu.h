@@ -23,6 +23,7 @@ typedef struct iommu_unit {
 } iommu_unit_t;
 
 void iommu_init(void);
+int iommu_dma_strict(void);
 void iommu_poll_events(void);
 int iommu_vtd_qi_status(unsigned index);
 int iommu_vtd_ir_start(unsigned unit);
@@ -86,7 +87,7 @@ int iommu_pci_reserved(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
 #define IOMMU_GROUP_MEMORY_CONFLICT 64u
 #define IOMMU_GROUP_MEMORY_UNVERIFIED 128u
 typedef struct iommu_group_info {
-    unsigned id, members, flags;
+    unsigned id, members, flags, member_flags;
     iommu_route_t route;
 } iommu_group_info_t;
 void iommu_groups_init(void);

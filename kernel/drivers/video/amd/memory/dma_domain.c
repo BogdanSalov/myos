@@ -106,7 +106,7 @@ enum amd_dma_domain amd_dma_domain_probe(amd_gpu_t *g){
      * DMA. A described or live but unavailable remapper is not equivalent. */
     int absent=!iommu_unit_count() && !acpi_find("IVRS") && !acpi_find("DMAR") &&
         observed==AMD_DMA_IDENTITY;
-    if(iommu_translation_requested() && !absent){
+    if(iommu_translation_requested() && (!absent || iommu_dma_strict())){
         if(!iommu_translation_available()){
             printk(KERN_WARNING "amdgpu: IOMMU blocker: no kernel-owned translation unit (units=%u observed=%u)\n",iommu_unit_count(),(unsigned)observed);
             for(unsigned i=0;i<iommu_unit_count();i++){
