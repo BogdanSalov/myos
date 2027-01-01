@@ -12,6 +12,8 @@
 #include <shared/string.h>
 #include <drivers/mmio.h>
 #include <drivers/dma_mem.h>
+#include <drivers/pci.h>
+#include <drivers/iommu.h>
 #include <drivers/net/mt7921e_dma.h>
 #include <drivers/net/mt7921e_tx.h>
 #include <drivers/net/mt7921e_mcu.h>
@@ -159,6 +161,8 @@ static mt7921e_rx_ring_t event_wa_ring;
 static mt7921e_rx_ring_t data_ring;
 static int rings_prepared;
 static int dma_running;
+static pci_dev_t *dma_device;
+static int dma_pinned;
 static spinlock_t remap_lock = SPINLOCK_INIT("mt7921e remap");
 static spinlock_t data_tx_lock = SPINLOCK_INIT("mt7921e data tx");
 
@@ -367,13 +371,27 @@ fail:
     return -1;
 }
 
+/* On failed unmap retain the remaining allocation records and device. */
+static int dma_release_buffer(void *cpu,size_t size,dma_addr_t bus) {
+    if(dma_pinned || pci_dma_free(dma_device,cpu,size,bus)){
+        dma_pinned=1;
+        if(dma_device && dma_device->dma_domain)
+            iommu_domain_quarantine(dma_device->dma_domain);
+        printk(KERN_ERR "mt7921e: DMA unmap failed; retaining rings\n");
+        return -1;
+    }
+    return 0;
+}
+static int tx_ring_free(mt7921e_tx_ring_t *ring);
+static int rx_ring_free(mt7921e_rx_ring_t *ring);
 static int tx_ring_alloc(mt7921e_tx_ring_t *ring, uint16_t count,
                          uint32_t queue) {
     size_t desc_bytes = (size_t) count * sizeof(mt7921e_dma_desc_t);
 
     memset(ring, 0, sizeof(*ring));
+    ring->count=count;
     ring->desc = (mt7921e_dma_desc_t *)
-        dma_alloc_coherent(desc_bytes, MT7921E_DMA_MASK, &ring->desc_dma);
+        pci_dma_alloc(dma_device,desc_bytes, MT7921E_DMA_MASK, &ring->desc_dma);
     if(ring->desc == NULL)
         return -1;
     if((ring->desc_dma >> 32) != 0)
@@ -387,7 +405,7 @@ static int tx_ring_alloc(mt7921e_tx_ring_t *ring, uint16_t count,
 
     for(uint16_t i = 0; i < count; i++) {
         ring->slots[i].buffer = (uint8_t *)
-            dma_alloc_coherent(MT7921E_TX_BUFFER_SIZE, MT7921E_DMA_MASK,
+            pci_dma_alloc(dma_device,MT7921E_TX_BUFFER_SIZE, MT7921E_DMA_MASK,
                                &ring->slots[i].buffer_dma);
         if(ring->slots[i].buffer == NULL ||
            (ring->slots[i].buffer_dma >> 32) != 0)
@@ -401,33 +419,26 @@ static int tx_ring_alloc(mt7921e_tx_ring_t *ring, uint16_t count,
     return 0;
 
 fail:
-    if(ring->slots) {
-        for(uint16_t i = 0; i < count; i++) {
-            if(ring->slots[i].buffer)
-                dma_free_coherent(ring->slots[i].buffer,
-                                  MT7921E_TX_BUFFER_SIZE);
-        }
-        kfree(ring->slots);
-    }
-    if(ring->desc)
-        dma_free_coherent((void *) ring->desc, desc_bytes);
-    memset(ring, 0, sizeof(*ring));
+    (void)tx_ring_free(ring);
     return -1;
 }
 
-static void tx_ring_free(mt7921e_tx_ring_t *ring) {
+static int tx_ring_free(mt7921e_tx_ring_t *ring) {
     if(ring->slots) {
-        for(uint16_t i = 0; i < ring->count; i++) {
-            if(ring->slots[i].buffer)
-                dma_free_coherent(ring->slots[i].buffer,
-                                  MT7921E_TX_BUFFER_SIZE);
+        for(uint16_t i=0;i<ring->count;i++) {
+            if(ring->slots[i].buffer) {
+                if(dma_release_buffer(ring->slots[i].buffer,MT7921E_TX_BUFFER_SIZE,
+                                      ring->slots[i].buffer_dma)<0)return -1;
+                ring->slots[i].buffer=NULL;
+            }
         }
         kfree(ring->slots);
+        ring->slots=NULL;
     }
-    if(ring->desc)
-        dma_free_coherent((void *) ring->desc,
-                          (size_t) ring->count * sizeof(mt7921e_dma_desc_t));
-    memset(ring, 0, sizeof(*ring));
+    if(ring->desc && dma_release_buffer((void*)ring->desc,
+        (size_t)ring->count*sizeof(mt7921e_dma_desc_t),ring->desc_dma)<0)return -1;
+    memset(ring,0,sizeof(*ring));
+    return 0;
 }
 
 static int rx_ring_alloc(mt7921e_rx_ring_t *ring, uint16_t count,
@@ -442,7 +453,7 @@ static int rx_ring_alloc(mt7921e_rx_ring_t *ring, uint16_t count,
     ring->buffer_size = buffer_size;
     ring->reg_base = reg_base;
     ring->desc = (mt7921e_dma_desc_t *)
-        dma_alloc_coherent((size_t) ring->count * sizeof(mt7921e_dma_desc_t),
+        pci_dma_alloc(dma_device,(size_t) ring->count * sizeof(mt7921e_dma_desc_t),
                            MT7921E_DMA_MASK, &ring->desc_dma);
     if(ring->desc == NULL)
         goto fail;
@@ -452,7 +463,7 @@ static int rx_ring_alloc(mt7921e_rx_ring_t *ring, uint16_t count,
     /* RX descriptors start with DMA ownership (DMA_DONE=0). */
     for(uint16_t i = 0; i < ring->count; i++) {
         ring->buffers[i] = (uint8_t *)
-            dma_alloc_coherent(ring->buffer_size, MT7921E_DMA_MASK,
+            pci_dma_alloc(dma_device,ring->buffer_size, MT7921E_DMA_MASK,
                                &ring->buffer_dma[i]);
         if(ring->buffers[i] == NULL || (ring->buffer_dma[i] >> 32) != 0)
             goto fail;
@@ -467,26 +478,29 @@ static int rx_ring_alloc(mt7921e_rx_ring_t *ring, uint16_t count,
     return 0;
 
 fail:
-    for(uint16_t i = 0; i < ring->count; i++) {
-        if(ring->buffers[i])
-            dma_free_coherent(ring->buffers[i], ring->buffer_size);
-    }
-    if(ring->desc)
-        dma_free_coherent((void *) ring->desc,
-                          (size_t) ring->count * sizeof(mt7921e_dma_desc_t));
-    memset(ring, 0, sizeof(*ring));
+    (void)rx_ring_free(ring);
     return -1;
 }
 
-static void rx_ring_free(mt7921e_rx_ring_t *ring) {
-    for(uint16_t i = 0; i < ring->count; i++) {
-        if(ring->buffers[i])
-            dma_free_coherent(ring->buffers[i], ring->buffer_size);
+static int rx_ring_free(mt7921e_rx_ring_t *ring) {
+    for(uint16_t i=0;i<ring->count;i++) {
+        if(ring->buffers[i]){
+            if(dma_release_buffer(ring->buffers[i],ring->buffer_size,
+                                  ring->buffer_dma[i])<0)return -1;
+            ring->buffers[i]=NULL;
+        }
     }
-    if(ring->desc)
-        dma_free_coherent((void *) ring->desc,
-                          (size_t) ring->count * sizeof(mt7921e_dma_desc_t));
-    memset(ring, 0, sizeof(*ring));
+    if(ring->desc && dma_release_buffer((void*)ring->desc,
+        (size_t)ring->count*sizeof(mt7921e_dma_desc_t),ring->desc_dma)<0)return -1;
+    memset(ring,0,sizeof(*ring));
+    return 0;
+}
+
+static int free_rings(void) {
+    if(dma_pinned || rx_ring_free(&data_ring)<0 || rx_ring_free(&event_wa_ring)<0 ||
+       rx_ring_free(&event_ring)<0 || tx_ring_free(&data_tx_ring)<0 ||
+       tx_ring_free(&mcu_ring)<0 || tx_ring_free(&fwdl_ring)<0)return -1;
+    return 0;
 }
 
 static void tx_ring_program(const mt7921e_tx_ring_t *ring) {
@@ -586,11 +600,11 @@ int mt7921e_wait_firmware_ready(uint32_t timeout_ms) {
     return -1;
 }
 
-int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size) {
-    if(mmio == NULL || mmio_size < MT7921E_DMA_REQUIRED_MMIO_SIZE)
+int mt7921e_dma_prepare(pci_dev_t *dev,volatile void *mmio, size_t mmio_size) {
+    if(!dev || dma_pinned || mmio == NULL || mmio_size < MT7921E_DMA_REQUIRED_MMIO_SIZE)
         return -1;
     if(rings_prepared)
-        return 0;
+        return dev==dma_device?0:-1;
 
     dma_mmio = (volatile uint8_t *) mmio;
     uint32_t global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
@@ -600,6 +614,10 @@ int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size) {
         return -1;
     }
 
+    /* The reset/idle proof precedes domain attachment, and no DMA
+     * addresses are published until all mappings are available. */
+    if(pci_dma_prepare(dev)<0)return -1;
+    dma_device=dev;
     if(tx_ring_alloc(&data_tx_ring, MT7921E_TX_DATA_COUNT,
                      MT7921E_TX_DATA_Q) < 0)
         goto fail;
@@ -637,12 +655,8 @@ int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size) {
     return 0;
 
 fail:
-    rx_ring_free(&data_ring);
-    rx_ring_free(&event_wa_ring);
-    rx_ring_free(&event_ring);
-    tx_ring_free(&data_tx_ring);
-    tx_ring_free(&mcu_ring);
-    tx_ring_free(&fwdl_ring);
+    if(free_rings()<0)return -1;
+    dma_device=NULL;
     dma_mmio = NULL;
     printk(KERN_ERR "mt7921e: unable to allocate WFDMA rings below 4 GiB\n");
     return -1;
@@ -1156,7 +1170,8 @@ int mt7921e_dma_reset(void) {
  * RX is enabled before TX so firmware events cannot race an unarmed ring.
  */
 int mt7921e_dma_start(void) {
-    if(!rings_prepared || dma_mmio == NULL)
+    if(!rings_prepared || dma_pinned || dma_mmio == NULL || !dma_device ||
+       (dma_device->dma_domain && !iommu_domain_healthy(dma_device->dma_domain)))
         return -1;
 
     uint32_t global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
@@ -1257,8 +1272,7 @@ int mt7921e_dma_stop(void) {
 
     for(uint32_t timeout = 0; timeout < 1000000U; timeout++) {
         global = mmio_read32(dma_mmio, MT7921E_GLO_CFG);
-        if(!(global & (MT7921E_GLO_TX_DMA_BUSY |
-                       MT7921E_GLO_RX_DMA_BUSY))) {
+        if(!(global & MT7921E_GLO_ACTIVE_MASK)) {
             dma_running = 0;
             return 0;
         }
@@ -1269,30 +1283,20 @@ int mt7921e_dma_stop(void) {
     return -1;
 }
 
-void mt7921e_dma_release(void) {
-    if(!rings_prepared)
-        return;
-
-    /*
-     * Do not release buffers until the device has stopped all DMA requests.
-     * The caller must disable PCI bus mastering after this routine succeeds.
-     */
-    if(mt7921e_dma_stop() < 0)
-        return;
-
-    rx_ring_free(&data_ring);
-    rx_ring_free(&event_wa_ring);
-    rx_ring_free(&event_ring);
-    tx_ring_free(&data_tx_ring);
-    tx_ring_free(&mcu_ring);
-    tx_ring_free(&fwdl_ring);
-    rings_prepared = 0;
-    dma_running = 0;
-    dma_mmio = NULL;
+int mt7921e_dma_release(void) {
+    if(dma_pinned)return -1;
+    if(!rings_prepared)return 0;
+    if(mt7921e_dma_stop()<0 || pci_stop_dma_checked(dma_device)<0)return -1;
+    if(free_rings()<0)return -1;
+    rings_prepared=0;
+    dma_running=0;
+    dma_mmio=NULL;
+    dma_device=NULL;
+    return 0;
 }
 
 int mt7921e_dma_is_prepared(void) {
-    return rings_prepared;
+    return rings_prepared || dma_pinned;
 }
 
 int mt7921e_dma_rx_data_poll(void *frame, size_t capacity,

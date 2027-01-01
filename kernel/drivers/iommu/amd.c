@@ -267,7 +267,10 @@ int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did,
         return -EIO;
     if(change) {
         volatile uint64_t *e = (volatile uint64_t *)a->table + (unsigned)rid * 4;
-        e[0] = 0;
+        /* Valid translation entry with neither read nor write access.
+         * Do not transiently publish V=0 (unrestricted bypass) while
+         * changing a requester from one context to another. */
+        e[0] = 3;
         dma_wmb();
         if(invalidate_all(a))
             return -EIO;
@@ -276,6 +279,8 @@ int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did,
         dma_wmb();
         if(root)
             e[0] = root | (4ULL << 9) | (3ULL << 61) | 3;
+        else
+            e[0] = 0; /* existing compatibility backend only */
     }
     dma_wmb();
     return change ? invalidate_all(a) : invalidate_domain(a, did);

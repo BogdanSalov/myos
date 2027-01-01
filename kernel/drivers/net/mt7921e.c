@@ -56,6 +56,7 @@ static netdev_t mt7921e_netdev;
 static int mt7921e_netdev_registered;
 static const netdev_ops_t mt7921e_netdev_ops;
 static void mt7921e_bringup_failed(const char *stage);
+static int mt7921e_probe_ready;
 
 static int mt7921e_capabilities_valid(const mt7921e_mcu_capabilities_t *caps) {
     if(caps == NULL || caps->spatial_streams == 0U ||
@@ -136,8 +137,8 @@ static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
     mt7921e_pci_device = dev;
     mt7921e_mmio = (volatile uint8_t *) mmio;
 
-    if(pci_enable_busmaster(dev) < 0) {
-        printk(KERN_ERR "mt7921e: unable to enable PCI bus mastering\n");
+    if(pci_stop_dma_checked(dev) < 0) {
+        printk(KERN_ERR "mt7921e: unable to quiesce PCI DMA\n");
         mt7921e_pci_device = NULL;
         mt7921e_mmio = NULL;
         return -1;
@@ -151,7 +152,7 @@ static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
         return -1;
     }
 
-    if(mt7921e_dma_prepare(mmio, (size_t) bar->size) < 0) {
+    if(mt7921e_dma_prepare(dev,mmio, (size_t) bar->size) < 0) {
         printk(KERN_ERR "mt7921e: WFDMA pre-firmware preparation failed\n");
         mt7921e_bringup_failed("WFDMA ring preparation");
         return -1;
@@ -162,11 +163,16 @@ static int mt7921e_probe(pci_dev_t *dev, const pci_id_t *id) {
         return -1;
     }
 
+    if(pci_enable_busmaster(dev)<0){
+        mt7921e_bringup_failed("PCI bus mastering");
+        return -1;
+    }
     if(mt7921e_dma_start() < 0) {
         mt7921e_bringup_failed("WFDMA start");
         return -1;
     }
 
+    mt7921e_probe_ready=1;
     return 0;
 }
 
@@ -177,6 +183,7 @@ static pci_driver_t mt7921e_driver = {
 };
 
 static void mt7921e_bringup_failed(const char *stage) {
+    mt7921e_probe_ready=0;
     printk(KERN_ERR "mt7921e: initialization failed at %s\n", stage);
     if(mt7921e_dma_is_prepared()) {
         if(mt7921e_dma_stop() < 0) {
@@ -185,7 +192,10 @@ static void mt7921e_bringup_failed(const char *stage) {
         }
         if(mt7921e_pci_device)
             (void) pci_disable_busmaster(mt7921e_pci_device);
-        mt7921e_dma_release();
+        if(mt7921e_dma_release()<0){
+            printk(KERN_ERR "mt7921e: retaining DMA ownership after failed release\n");
+            return;
+        }
         mt7921e_firmware_release();
     } else if(mt7921e_pci_device) {
         (void) pci_disable_busmaster(mt7921e_pci_device);
@@ -198,7 +208,7 @@ static void mt7921e_bringup_failed(const char *stage) {
 }
 
 void mt7921e_firmware_init(void) {
-    if(mt7921e_mmio == NULL || mt7921e_pci_device == NULL)
+    if(!mt7921e_probe_ready || mt7921e_mmio == NULL || mt7921e_pci_device == NULL)
         return;
     if(mt7921e_firmware_load() < 0) {
         printk(KERN_WARNING "mt7921e: firmware files missing or invalid; expected /system/firmware/mediatek\n");

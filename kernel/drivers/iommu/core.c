@@ -152,6 +152,8 @@ void iommu_init(void) {
         if(!amd_segments_distinct())startup_blockers|=IOMMU_START_SHARED_SEGMENT;
         if(incompatible_ivmd)startup_blockers|=IOMMU_START_IVMD;
     }
+    if(startup_blockers&IOMMU_START_DMA_PROTECTION)
+        printk(KERN_WARNING "iommu: firmware requires DMA protection; default bypass backend cannot satisfy this policy\n");
     if(startup_blockers){
         printk(KERN_WARNING "iommu: startup blockers=0x%x IVMD=%u incompatible=%u IVinfo=0x%x; probing only\n",
                startup_blockers,reserved_blocks,incompatible_ivmd,ivinfo_low);

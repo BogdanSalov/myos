@@ -262,3 +262,10 @@ the global conservative block. Firmware DMA protection remains mandatory,
 not overridden. Startup blocker bits: 1 probe, 2 mixed DMAR/IVRS,
 4 firmware DMA protection, 8 shared AMD segment, 16 incompatible IVMD.
 The GPU prints these bits even when the initial boot log has scrolled away.
+
+Firmware DMA protection (IVinfo bit 1) still blocks the default-bypass AMD
+backend. This is reported explicitly. As preparation for a default-deny
+backend, DTE replacement temporarily blocks reads/writes rather than using
+an invalid bypass DTE, and MT7921E now uses PCI DMA for all WFDMA buffers,
+with PCI bus mastering enabled after allocation/reset. This does not yet
+provide platform DMA protection; the existing fallback policy is unchanged.
