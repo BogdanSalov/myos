@@ -2,6 +2,7 @@
 #define DRIVERS_NET_MT7921E_DMA_H
 
 #include <types.h>
+#include <drivers/pci.h>
 
 /*
  * Highest BAR0 offset used by WFDMA and the L1 remap selector, plus the
@@ -19,7 +20,7 @@ int mt7921e_mcu_driver_own(void);
 /* Return ownership to firmware when probe aborts before DMA is started. */
 int mt7921e_power_release(volatile void *mmio, size_t mmio_size);
 /* Prepare pre-firmware rings; rejects active WFDMA and never starts DMA. */
-int mt7921e_dma_prepare(volatile void *mmio, size_t mmio_size);
+int mt7921e_dma_prepare(pci_dev_t *dev,volatile void *mmio, size_t mmio_size);
 /* Poll ROM MCU power-on and post-download N9 ready state. */
 int mt7921e_wait_firmware_power(uint32_t timeout_ms);
 int mt7921e_wait_firmware_ready(uint32_t timeout_ms);
@@ -29,7 +30,7 @@ int mt7921e_dma_start(void);
 int mt7921e_dma_stop(void);
 /* Initialization-only WFDMA0/DMASHDL reset; leaves DMA disabled. */
 int mt7921e_dma_reset(void);
-void mt7921e_dma_release(void);
+int mt7921e_dma_release(void);
 int mt7921e_dma_is_prepared(void);
 
 /*

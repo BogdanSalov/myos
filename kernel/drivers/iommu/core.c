@@ -13,6 +13,7 @@ static iommu_unit_t units[IOMMU_MAX_UNITS];
 static unsigned count;
 static unsigned reserved_blocks;
 static int translate_requested;
+static int strict_requested;
 
 
 void iommu_vtd_probe(iommu_unit_t *u, unsigned index, int enable, int translated);
@@ -119,7 +120,8 @@ void iommu_init(void) {
      * mechanism. Only the recovery switches suppress hardware changes.
      * Historical mode strings are compatibility aliases, not feature gates. */
     int enable=strcmp(mode,"probe")!=0;
-    if(mode[0] && strcmp(mode,"auto") && strcmp(mode,"probe"))
+    strict_requested=!strcmp(mode,"strict");
+    if(mode[0] && strcmp(mode,"auto") && strcmp(mode,"probe") && !strict_requested)
         printk(KERN_NOTICE "iommu: legacy mode '%s' treated as auto\n",mode);
     translate_requested=enable;
 
@@ -199,6 +201,7 @@ void iommu_start(void) {
 
 /* AMD supports independently described PCI segments, not shared segment
  * tables. IVMD and nontrivial IVHD policy remain conservative restrictions. */
+int iommu_dma_strict(void) { return strict_requested; }
 int iommu_translation_requested(void) { return translate_requested; }
 int iommu_reserved_requested(void) { return translate_requested; }
 int iommu_translation_unit_available(unsigned index) {

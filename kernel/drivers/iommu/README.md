@@ -252,3 +252,15 @@ Enhanced PPR Handling policy bits (CONTROL 41/45), preserving them when
 starting the legacy remapper. It still refuses enabled translation, live
 command/event/PPR/GA logs, and unknown control facilities. Regression tests
 include the Lucienne CONTROL/EFR pair 0x220000000400/0x206d73ef22254ade.
+
+## Recovery-first DMA migration
+
+`iommu=strict` requires a healthy translated domain before managed PCI DMA can
+start; unsupported endpoints fail their probe. This is a driver-side check,
+not hardware default-deny: unclaimed devices and firmware requesters are not
+isolated. Default auto keeps the existing compatibility path; `iommu=off`
+and `iommu=probe` remain recovery options. Kernel-owned PCI clients may use
+requester-specific policy in a non-singleton ACS group; userspace still
+requires the conservative full-group policy. MT7921E uses device-owned IOVA
+allocations and retains rings after unconfirmed DMA shutdown. NVMe and AHCI
+use persistent bounce buffers even in compatibility mode.
