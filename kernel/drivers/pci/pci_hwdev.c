@@ -271,6 +271,10 @@ static int bus_config_write(void *node, uint32_t off, uint32_t width, uint32_t v
     pci_dev_t *d = node;
     if(!config_range(d, off, width))
         return -EINVAL;
+    /* Extended capability writes can enable ATS, PASID, PRI, ARI or
+     * SR-IOV behind the domain's back. Kernel-managed until those paths
+     * have explicit policy and synchronization. Reads remain available. */
+    if(off>=0x100)return -EPERM;
     if(off < 0x40 || touches(off, width, pci_find_cap(d, 0x05), 24) || touches(off, width, pci_find_cap(d, 0x11), 12))
         return -EPERM;
     if(width == 1)

@@ -26,6 +26,7 @@
 #include <shared/string.h>
 #include <shared/errno.h>
 #include <mm/mm.h>
+#include <mm/kheap.h>
 #include <mm/paging.h>
 #include <drivers/mmio.h>
 #include <drivers/pci.h>

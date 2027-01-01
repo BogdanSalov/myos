@@ -109,7 +109,7 @@ enum amd_dma_domain amd_dma_domain_probe(amd_gpu_t *g){
             printk(KERN_INFO "amdgpu: IOMMU group=%u members=%u flags=0x%x requester=%04x alias=%04x\n",
                    group.id,group.members,group.flags,group.route.requester,group.route.alias);
         int err=pci_iommu_attach_kernel_gpu(g->dev,&g->dev->dma_domain);
-        if(err || !g->dev->dma_domain || !iommu_domain_healthy(g->dev->dma_domain)){
+        if(err || !iommu_domain_live(g->dev->dma_domain)){
             printk(KERN_WARNING "amdgpu: IOMMU attach failed (%d); DMA disabled\n",err);
             if(g->dev->dma_domain){iommu_domain_quarantine(g->dev->dma_domain);amd_quarantine(g);}
             return g->dma_domain=AMD_DMA_UNKNOWN;

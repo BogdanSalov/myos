@@ -9,6 +9,7 @@
 #include <kmsg.h>
 #include <shared/errno.h>
 #include <proc/spinlock.h>
+#include "context_format.h"
 
 #define VTD_CAP       0x08
 #define VTD_ECAP      0x10
@@ -237,9 +238,9 @@ int iommu_vtd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did,
         asm volatile("mfence" ::: "memory");
         if(flush(v, 0, 1))
             return -EIO;
-        e[1] = root ? ((uint64_t)did << 8) | 2 : 0;
+        e[1]=vtd_sl_context_word1(root,did);
         asm volatile("sfence" ::: "memory");
-        e[0] = root ? root | 1 : 0; /* detached: non-present */
+        e[0]=vtd_sl_context_word0(root);
     }
     return flush(v, did, change);
 }

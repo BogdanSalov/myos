@@ -163,6 +163,7 @@ static int rings_prepared;
 static int dma_running;
 static pci_dev_t *dma_device;
 static int dma_pinned;
+static int dma_healthy(void){return !dma_pinned && dma_device && iommu_domain_live(dma_device->dma_domain);}
 static spinlock_t remap_lock = SPINLOCK_INIT("mt7921e remap");
 static spinlock_t data_tx_lock = SPINLOCK_INIT("mt7921e data tx");
 
@@ -316,7 +317,7 @@ static int pcie_driver_own(void) {
 }
 
 int mt7921e_mcu_driver_own(void) {
-    if(dma_mmio == NULL || !rings_prepared || !dma_running)
+    if(dma_mmio == NULL || !rings_prepared || !dma_running || !dma_healthy())
         return -1;
     /* Linux mt7921e_mcu_init() performs TOP_LPCR ownership after DMA init. */
     if(driver_own() < 0)
@@ -667,7 +668,7 @@ fail:
  * firmware/MCU packet header before passing data to this queue.
  */
 static int tx_submit(mt7921e_tx_ring_t *ring, const void *data, size_t length) {
-    if(!rings_prepared || !dma_running || data == NULL || length == 0 ||
+    if(!rings_prepared || !dma_running || !dma_healthy() || data == NULL || length == 0 ||
        length > MT7921E_TX_BUFFER_SIZE ||
        length > (MT7921E_DESC_LEN0_MASK >> MT7921E_DESC_LEN0_SHIFT))
         return -1;
@@ -755,7 +756,7 @@ unsigned mt7921e_dma_tx_reclaim(int firmware_download) {
 int mt7921e_dma_data_tx_submit(const void *txd, size_t txd_length,
                                const void *frame, size_t frame_length) {
     const size_t txwi_length = MT7921E_TXD_SIZE + MT7921E_TXP_SIZE;
-    if(!rings_prepared || !dma_running || txd == NULL ||
+    if(!rings_prepared || !dma_running || !dma_healthy() || txd == NULL ||
        txd_length != MT7921E_TXD_SIZE || frame == NULL || frame_length == 0 ||
        frame_length > MT7921E_TX_BUFFER_SIZE - txwi_length ||
        frame_length > 0x0fffU)
@@ -873,7 +874,7 @@ int mt7921e_dma_rx_poll(void *buffer, size_t capacity, size_t *length) {
     if(length == NULL)
         return -1;
     *length = 0;
-    if(!rings_prepared || !dma_running || buffer == NULL || capacity == 0)
+    if(!rings_prepared || !dma_running || !dma_healthy() || buffer == NULL || capacity == 0)
         return -1;
 
     /* WM responses use ring 0 before FW start; MCU-WA uses ring 4 afterwards. */
@@ -1007,7 +1008,7 @@ int mt7921e_dma_rx_data_poll_batch(void *frame, size_t capacity,
     if(!frame || !capacity || !frame_length || !rssi_dbm || !channel)
         return -1;
     *frame_length = 0;
-    if(!rings_prepared || !dma_running)
+    if(!rings_prepared || !dma_running || !dma_healthy())
         return -1;
 
     uint16_t idx = data_ring.consumer;
@@ -1038,7 +1039,7 @@ int mt7921e_dma_rx_data_poll_batch(void *frame, size_t capacity,
 }
 
 void mt7921e_dma_rx_data_flush(void) {
-    if(rings_prepared && dma_running) rx_publish(&data_ring);
+    if(rings_prepared && dma_running && dma_healthy()) rx_publish(&data_ring);
 }
 
 int mt7921e_dma_rx_data_poll_ex(void *frame, size_t capacity,

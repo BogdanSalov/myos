@@ -14,7 +14,7 @@
 #include <shared/string.h>
 #include <shared/errno.h>
 
-int dma_map_direct(uint64_t phys, size_t size, dma_addr_t mask, dma_addr_t *bus) {
+static int physical_range(uint64_t phys, size_t size, dma_addr_t mask, dma_addr_t *bus) {
     if(!size || !bus)
         return -EINVAL;
     if(phys > mask || size - 1 > mask - phys)
@@ -39,7 +39,7 @@ void *dma_alloc_coherent(size_t size, dma_addr_t dma_mask, dma_addr_t *dma_addr)
         return NULL;
 
     dma_addr_t bus;
-    if(dma_map_direct((uint64_t)phys, aligned, dma_mask, &bus)) {
+    if(physical_range((uint64_t)phys, aligned, dma_mask, &bus)) {
         for(size_t i = 0; i < pages; i++)
             pmm_free((void *) ((uint64_t)phys + i * PAGE_SIZE));
         return NULL;

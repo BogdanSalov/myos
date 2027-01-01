@@ -37,3 +37,9 @@ hardware selects the unit's format. AMD v2 is a reserved format ID with no
 implementation, so selecting it fails closed. Future v2 must implement its
 own context resources, GCR3/PASID, feature negotiation and page-table format;
 once validated v1 can be removed without changing peripheral DMA APIs.
+
+Context encoders explicitly distinguish blocked and attached states; there is no
+identity context constructor. Userspace extended PCI configuration writes are
+blocked until ATS/PRI/PASID/ARI/SR-IOV can be managed by the kernel. MT7921E
+checks domain health before publishing further queue work. The public raw
+physical-range DMA mapping entrypoint is removed.

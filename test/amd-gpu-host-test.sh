@@ -25,6 +25,11 @@ ${CC:-clang} -std=gnu99 -Wall -Wextra -Werror -fsanitize=address,undefined \
     test/iommu-pte-format-test.c -o "$tmp/iommu-pte-format"
 "$tmp/iommu-pte-format"
 echo "IOMMU page format tests passed"
+${CC:-clang} -std=gnu99 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -fno-sanitize-recover=all -Ikernel/include/shared \
+    test/iommu-context-format-test.c -o "$tmp/iommu-context-format"
+"$tmp/iommu-context-format"
+echo "IOMMU blocked and translated context encoding tests passed"
 # Compile every driver translation unit using the real kernel headers.
 # This catches integration errors outside the subset linked by host tests.
 for source in "$amd"/*/*.c; do

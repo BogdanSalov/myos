@@ -10,6 +10,7 @@
 #include <proc/spinlock.h>
 #include <shared/errno.h>
 #include "amd_control.h"
+#include "context_format.h"
 
 #define DEV_BASE 0x0000
 #define CMD_BASE 0x0008
@@ -182,7 +183,7 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
     /* V=TV=1, Mode=0, IR=IW=0: deny DMA; IV=0 preserves the
      * existing interrupt path, not interrupt isolation. All RIDs covered. */
     uint64_t *dte=a->table;
-    for(unsigned rid=0;rid<65536;rid++)dte[rid*4]=3;
+    for(unsigned rid=0;rid<65536;rid++)dte[rid*4]=amd_v1_context_word0(0);
     dma_wmb();
     write_reg(a, DEV_BASE, a->table_pa | (DTE_LEN / PAGE_SIZE - 1));
     write_reg(a, CMD_BASE, a->cmd_pa | RING_ENCODING);
@@ -272,17 +273,14 @@ int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did,
         /* Valid translation entry with neither read nor write access.
          * Do not transiently publish V=0 (unrestricted bypass) while
          * changing a requester from one context to another. */
-        e[0] = 3;
+        e[0] = amd_v1_context_word0(0);
         dma_wmb();
         if(invalidate_all(a))
             return -EIO;
         e[1] = root ? did : 0;
         e[2] = e[3] = 0;
         dma_wmb();
-        if(root)
-            e[0] = root | (4ULL << 9) | (3ULL << 61) | 3;
-        else
-            e[0] = 3; /* detached requester: valid, no DMA permissions */
+        e[0]=amd_v1_context_word0(root);
     }
     dma_wmb();
     return change ? invalidate_all(a) : invalidate_domain(a, did);

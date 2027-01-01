@@ -78,7 +78,7 @@ static int sync_domain(iommu_domain_t *d) {
     if(!iommu_domain_healthy(d)) return -EIO;
     if(!d->bound) return 0;
     mutex_lock(&remap_lock);
-    int err = __atomic_load_n(&remapper_failed[d->route.unit], __ATOMIC_ACQUIRE) ? -EIO : update(d, d->root, 0);
+    int err=!iommu_domain_healthy(d)?-EIO:update(d,d->root,0);
     if(err) {
         __atomic_store_n(&remapper_failed[d->route.unit], 1, __ATOMIC_RELEASE);
         iommu_domain_quarantine(d);
