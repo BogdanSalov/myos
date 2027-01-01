@@ -42,6 +42,7 @@ typedef struct iommu_route {
     uint16_t requester, alias;
     int explicit_scope;
     uint8_t firmware_flags; /* IVHD device data settings, zero for DMAR */
+    int acpi_named; /* RID reserved by an IVHD ACPI HID descriptor */
 } iommu_route_t;
 int iommu_pci_route(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
                     iommu_route_t *out);

@@ -216,13 +216,15 @@ enum amd_hw_status amd_mec_dispatch(amd_gpu_t *g,amd_gpu_context_t *ctx,
     }else if(amd_soc15_write(g,GC,WPTR_LO,q->wptr)<0 ||
              amd_soc15_write(g,GC,WPTR_HI,0)<0)goto fail;
     amd_timeout_t t=amd_timeout_start(1000000000ULL,10000000U);
+    unsigned poll=0;
     while(amd_timeout_next(&t)){
+        if(!(poll++&1023U) && !amd_dma_healthy(&g->gart.allocator))goto fail;
         if(__atomic_load_n(&g->ih_hw.vm_fault_count,__ATOMIC_ACQUIRE))goto fail;
         uint64_t value=*fence;
         if(value && value!=d->fence_value)goto fail;
         if(value==d->fence_value){
             dma_rmb();
-            if(rd(g,RPTR,&rptr)<0)goto fail;
+            if(!amd_dma_healthy(&g->gart.allocator) || rd(g,RPTR,&rptr)<0)goto fail;
             if((rptr&(AMD_MEC_RING_DW-1))==(q->wptr&(AMD_MEC_RING_DW-1))){
                 if(put(g,SELECT,selector)<0)return uncertain(g);
                 q->inflight=0;ctx->published=0;q->completed++;q->last_fence=d->fence_value;return AMD_HW_READY;

@@ -7,6 +7,7 @@
 #include <drivers/acpi.h>
 #include <drivers/pci.h>
 #include <shared/errno.h>
+#include "ivhd_entry.h"
 
 static uint16_t u16(const uint8_t *p) {
     return p[0] | (uint16_t)p[1] << 8;
@@ -80,20 +81,18 @@ static int intel_match(const uint8_t *p, unsigned len, const pci_dev_t *d) {
 
 /* Parse common IVHD requester entries, including aliases and ranges. Do not
  * guess the routing if an unknown variable-length descriptor is present. */
-static int amd_match(const uint8_t *p, unsigned len, uint16_t id, uint16_t *alias, uint8_t *policy) {
+static int amd_match(const uint8_t *p, unsigned len, uint16_t id, uint16_t *alias, uint8_t *policy, int *named) {
     unsigned off = p[0] == 0x10 ? 24 : 40;
     int match = 0, range = 0, aliased = 0;
     uint16_t first = 0, target = 0;
     *alias = id;
     *policy = 0;
+    *named=0;
     uint8_t range_policy = 0;
     while(off < len) {
         uint8_t type = p[off];
-        unsigned n = 4u << (type >> 6);
-        if(type >= 0xc0)
-            return -ENOSYS;
-        if(n > len - off)
-            return -EINVAL;
+        int n=ivhd_entry_size(p[0],p+off,len-off);
+        if(n<0)return n;
         const uint8_t *e = p + off;
         uint16_t dev = u16(e + 1);
         int hit = 0;
@@ -108,6 +107,12 @@ static int amd_match(const uint8_t *p, unsigned len, uint16_t id, uint16_t *alia
             break;
         case 2: case 0x46:
             hit = id == dev;
+            break;
+        case 0xf0:
+            /* Named non-PCI ACPI function: remember its RID even when
+             * a PCI function happens to have the same numeric address. */
+            hit=id==dev;
+            if(hit)*named=1;
             break;
         case 0x42:
             hit = id == dev;
@@ -158,6 +163,7 @@ int iommu_pci_route(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
     int best = 0, selected = -1, ambiguous = 0;
     uint16_t id = rid(d), selected_alias = id;
     uint8_t selected_policy = 0;
+    int selected_named=0;
     for(unsigned k = IOMMU_INTEL; k <= IOMMU_AMD; k++) {
         acpi_table_t *t = acpi_find(k == IOMMU_INTEL ? "DMAR" : "IVRS");
         if(!t || !t->checksum_ok || !t->data || t->length < 48)
@@ -183,14 +189,15 @@ int iommu_pci_route(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
                 continue; /* alternative IVHD version */
             uint16_t alias = id;
             uint8_t policy = 0;
+            int named=0;
             int match = k == IOMMU_INTEL ? intel_match(p, len, d) :
-                                           amd_match(p, len, id, &alias, &policy);
+                                           amd_match(p, len, id, &alias, &policy, &named);
             if(match < 0)
                 return match;
             if(match > best) {
-                best = match; selected = index; selected_alias = alias; selected_policy = policy; ambiguous = 0;
+                best = match; selected = index; selected_alias = alias; selected_policy = policy; selected_named=named; ambiguous = 0;
             } else if(match && match == best &&
-                      (index != selected || alias != selected_alias || policy != selected_policy))
+                      (index != selected || alias != selected_alias || policy != selected_policy || named!=selected_named))
                 ambiguous = 1;
         }
     }
@@ -199,7 +206,7 @@ int iommu_pci_route(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
     if(selected < 0)
         return -ENOENT;
     *out = (iommu_route_t){.unit = (unsigned)selected, .requester = id,
-                           .alias = selected_alias, .explicit_scope = best == 2, .firmware_flags = selected_policy};
+                           .alias = selected_alias, .explicit_scope = best == 2, .firmware_flags = selected_policy,.acpi_named=selected_named};
     return 0;
 }
 

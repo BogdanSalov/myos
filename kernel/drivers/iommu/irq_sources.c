@@ -6,6 +6,7 @@
 #include <drivers/acpi.h>
 #include <drivers/pci.h>
 #include <shared/errno.h>
+#include "ivhd_entry.h"
 #include <kmsg.h>
 
 #define MAX_IRQ_SOURCES 64
@@ -74,10 +75,10 @@ static int parse_intel(const uint8_t *p,unsigned len,unsigned unit,uint16_t seg)
 static int parse_amd(const uint8_t *p,unsigned len,unsigned unit,uint16_t seg) {
     for(unsigned off=p[0]==0x10?24:40;off<len;) {
         const uint8_t *s=p+off;
-        unsigned type=s[0], n=4u<<(type>>6);
-        if(type>=0xc0) return -ENOSYS;
-        if(n>len-off) return -EINVAL;
-        off+=n;
+        unsigned type=s[0];
+        int n=ivhd_entry_size(p[0],s,len-off);
+        if(n<0)return n;
+        off+=(unsigned)n;
         if(type!=0x48) continue;
         if(s[7]!=1 && s[7]!=2) return -ENOSYS;
         int r=add((iommu_irq_source_t){.unit=unit,.segment=seg,.requester=le16(s+5),

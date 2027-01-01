@@ -79,7 +79,7 @@ void iommu_groups_init(void) {
                 e->flags|=IOMMU_GROUP_ALIAS;
             /* IVHD System Management or special interrupt policies require
              * platform-specific handling. Do not erase these on attachment. */
-            if(e->route.firmware_flags)
+            if(e->route.firmware_flags || e->route.acpi_named)
                 e->flags|=IOMMU_GROUP_FW_POLICY;
             int irq=iommu_irq_requester_reserved(d->segment,e->route.requester);
             int alias_irq=iommu_irq_requester_reserved(d->segment,e->route.alias);

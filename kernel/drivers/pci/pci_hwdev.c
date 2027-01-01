@@ -141,7 +141,7 @@ static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int trusted_
     if(err || (!trusted_gpu && group.members!=1) ||
        (group.flags & ~allowed)) return -ENOSYS;
     iommu_route_t r = group.route;
-    if(!iommu_translation_unit_available(r.unit) || r.requester != r.alias || r.firmware_flags)
+    if(!iommu_translation_unit_available(r.unit) || r.requester != r.alias || r.firmware_flags || r.acpi_named)
         return -ENOSYS;
     const iommu_unit_t *u = iommu_unit_get(r.unit);
     if(!u || (u->kind == IOMMU_AMD && u->requester == r.requester))
@@ -152,8 +152,16 @@ static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int trusted_
         if(p == d || p->segment != d->segment || p->header_type) continue;
         if(!trusted_gpu && p->bus == d->bus && p->dev == d->dev) return -ENOSYS;
         iommu_route_t other;
-        if(iommu_pci_route(p->segment, p->bus, p->dev, p->func, &other))
+        int route_err=iommu_pci_route(p->segment,p->bus,p->dev,p->func,&other);
+        if(route_err){
+            /* A non-routed host bridge cannot be an IVHD alias in a
+             * successfully parsed inventory. Retain the conservative
+             * policy for all endpoints and all ambiguous parse errors. */
+            if(trusted_gpu && p->class_code==CLASS_BRIDGE && route_err==-ENOENT)continue;
+            if(trusted_gpu)printk(KERN_INFO "iommu: GPU attach blocked by peer %04x:%02x:%02x.%x route=%d\n",
+                p->segment,p->bus,p->dev,p->func,route_err);
             return -ENOSYS;
+        }
         if(other.unit == r.unit && (other.requester == r.requester || other.alias == r.requester))
             return -ENOSYS;
     }

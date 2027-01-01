@@ -99,7 +99,7 @@ int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *r) {
     if(!d || !r || d->bound || d->poisoned || d->maps || !iommu_translation_unit_available(r->unit))
         return -EINVAL;
     const iommu_unit_t *u = iommu_unit_get(r->unit);
-    if(!u || u->kind != d->kind || r->requester != r->alias)
+    if(!u || u->kind != d->kind || r->requester != r->alias || r->acpi_named)
         return -EINVAL;
     /* Intel CAP.SLLPS bits 34/35 advertise 2 MiB / 1 GiB second-level
      * leaves. AMD legacy host translation supports the default page size

@@ -244,3 +244,5 @@ persistent packet bounce pools through PCI DMA. Translated fast paths never
 map under TX spinlocks: RX copies from the stable DMA pool, TX copies into
 its slot; direct-mode packet zero-copy remains intact. Bus mastering is
 enabled only after rings are ready.
+
+IVHD type 40h ACPI HID descriptors (F0h) are length-checked, including UID bytes. Named requesters remain unavailable for PCI DMA attachment; unrelated named devices no longer invalidate the PCI and interrupt-source inventories. A trusted GPU may ignore a bridge with no matching scope, but ambiguous routing and unrouted endpoints still block attachment.
