@@ -175,6 +175,8 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
     a->evt = dma_alloc_coherent(RING_LEN, 0xffffffffULL, &a->evt_pa);
     a->sem = dma_alloc_coherent(PAGE_SIZE, 0xffffffffULL, &a->sem_pa);
     if(!a->table || !a->cmd || !a->evt || !a->sem) {
+        printk(KERN_ERR "iommu: AMD-Vi cannot allocate control memory DTE=%d CMD=%d EVT=%d SEM=%d\n",
+            !!a->table,!!a->cmd,!!a->evt,!!a->sem);
         free_unpublished(a);
         write_reg(a,CONTROL,control);
         u->state = IOMMU_FAILED;
@@ -195,8 +197,14 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
     write_reg(a, STATUS, 7); /* clear stale W1C completion/event flags */
     uint64_t configured=control|COHERENT|CMD_EN|EVT_EN|EN;
     write_reg(a,CONTROL,configured);
-    if(read_reg(a,CONTROL)!=configured || wait_status(a,RUN_MASK,RUN_MASK) ||
-       (read_reg(a,STATUS)&AMD_IOMMU_OTHER_RUN) || invalidate_all(a)) {
+    const char *stage=NULL;
+    if(read_reg(a,CONTROL)!=configured)stage="CONTROL readback";
+    else if(wait_status(a,RUN_MASK,RUN_MASK))stage="command/event run";
+    else if(read_reg(a,STATUS)&AMD_IOMMU_OTHER_RUN)stage="unexpected log active";
+    else if(invalidate_all(a))stage="initial invalidate-all";
+    if(stage) {
+        printk(KERN_ERR "iommu: AMD-Vi failed at %s head=0x%lx tail=0x%lx seq=%lu completed=%lu\n",
+            stage,read_reg(a,CMD_HEAD),read_reg(a,CMD_TAIL),a->seq,*(volatile uint64_t *)a->sem);
         printk(KERN_WARNING "iommu: AMD-Vi startup failed ctrl=0x%lx status=0x%lx\n",read_reg(a,CONTROL),read_reg(a,STATUS));
         write_reg(a, CONTROL, control);
         if(wait_status(a, RUN_MASK, 0) || (read_reg(a, CONTROL) & EN))

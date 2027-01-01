@@ -78,10 +78,17 @@ static int sync_domain(iommu_domain_t *d) {
     if(!iommu_domain_healthy(d)) return -EIO;
     if(!d->bound) return 0;
     mutex_lock(&remap_lock);
-    int err=!iommu_domain_healthy(d)?-EIO:update(d,d->root,0);
-    if(err) {
-        __atomic_store_n(&remapper_failed[d->route.unit], 1, __ATOMIC_RELEASE);
+    int err;
+    if(!iommu_domain_healthy(d)){
+        /* A requester-local fault does not imply a broken remapper. */
+        err=-EIO;
         iommu_domain_quarantine(d);
+    }else{
+        err=update(d,d->root,0);
+        if(err){
+            __atomic_store_n(&remapper_failed[d->route.unit],1,__ATOMIC_RELEASE);
+            iommu_domain_quarantine(d);
+        }
     }
     mutex_unlock(&remap_lock);
     return err;
@@ -122,12 +129,12 @@ int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *r) {
     d->bound = 1;
     d->owner_next=*slot;
     *slot=d;
-    int err = update(d, d->root, 1);
-    if(!err && !iommu_domain_healthy(d))err=-EIO;
-    if(err) {
-        __atomic_store_n(&remapper_failed[d->route.unit], 1, __ATOMIC_RELEASE);
-        iommu_domain_quarantine(d); /* may have published root */
-    }
+    int err=update(d,d->root,1);
+    if(err)
+        __atomic_store_n(&remapper_failed[d->route.unit],1,__ATOMIC_RELEASE);
+    else if(!iommu_domain_healthy(d))
+        err=-EIO;
+    if(err)iommu_domain_quarantine(d); /* root may have been published */
     mutex_unlock(&remap_lock);
     return err;
 }

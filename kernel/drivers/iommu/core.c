@@ -150,7 +150,9 @@ blocked:
     return failed;
 }
 void iommu_init(void) {
+    printk(KERN_INFO "iommu: checking boot PCI DMA quiescence\n");
     if(quiesce_boot_endpoints())startup_blockers|=IOMMU_START_QUIESCE;
+    printk(KERN_INFO "iommu: boot PCI quiescence complete blockers=0x%x\n",startup_blockers);
     char mode[16] = {0};
     cmdline_get("iommu", mode, sizeof(mode));
     if(!strcmp(mode,"off")){

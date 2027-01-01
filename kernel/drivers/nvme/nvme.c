@@ -332,9 +332,21 @@ static int admin(nvme_ctrl_t *c, sqe_t *cmd, uint32_t *result) {
     push(q, cmd);
     ring(q);
     uint64_t start = clock_ns();
-    while(!pop(q, &e)) {
-        if(clock_ns() - start > ADMIN_TIMEOUT)
+    unsigned poll=0;
+    while(!pop(q,&e)){
+        if(!(poll++&1023U)){
+            iommu_poll_events();
+            if(!iommu_domain_live(c->domain)){
+                printk(KERN_ERR "NVMe: admin opcode=0x%x blocked by IOMMU fault\n",cmd->cdw0&255);
+                return -1;
+            }
+        }
+        if(clock_ns()-start>ADMIN_TIMEOUT){
+            iommu_poll_events();
+            printk(KERN_ERR "NVMe: admin timeout opcode=0x%x CSTS=0x%x SQ=0x%lx CQ=0x%lx\n",
+                cmd->cdw0&255,rd32(c,REG_CSTS),q->sq_phys,q->cq_phys);
             return -1;
+        }
         asm volatile("pause");
     }
     wr32(c, q->cq_db, q->cq_head);
@@ -751,8 +763,13 @@ static int start_disk(nvme_ctrl_t *c) {
         printk(KERN_ERR "NVMe: the controller doesn't stop\n");
         return -1;
     }
-    if((c->id = dma_page(c,&c->id_phys)) == NULL || !queue_alloc(c, &c->admin, 0))
+    if((c->id=dma_page(c,&c->id_phys))==NULL || !queue_alloc(c,&c->admin,0)){
+        iommu_poll_events();
+        printk(KERN_ERR "NVMe: cannot allocate translated admin buffers\n");
         return -1;
+    }
+    printk(KERN_INFO "NVMe: mapped admin queues SQ=0x%lx CQ=0x%lx Identify=0x%lx\n",
+        c->admin.sq_phys,c->admin.cq_phys,c->id_phys);
     if(pci_enable_busmaster(c->pci) || !start_controller(c)) {
         printk(KERN_ERR "NVMe: the controller doesn't start (status 0x%x)\n", rd32(c, REG_CSTS));
         return -1;
@@ -819,7 +836,14 @@ static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
         printk(KERN_ERR "NVMe: the doorbells are too far apart\n");
         return -1;
     }
-    if(!stop_controller(c) || pci_dma_prepare(pci)) {
+    if(!stop_controller(c)){
+        printk(KERN_ERR "NVMe: initial controller stop failed CSTS=0x%x\n",rd32(c,REG_CSTS));
+        pci->driver="dma-quarantine";
+        return -1;
+    }
+    int dma_error=pci_dma_prepare(pci);
+    if(dma_error){
+        printk(KERN_ERR "NVMe: mandatory IOMMU attach failed err=%d\n",dma_error);
         pci->driver="dma-quarantine";
         return -1;
     }

@@ -109,8 +109,12 @@ static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int kernel_c
     *out = NULL;
     if(!iommu_translation_requested()) return -ENOSYS;
     if(!iommu_translation_available() || !d->ecam || d->header_type ||
-       !pci_find_cap(d, 0x10) || (!kernel_client && (d->multifunction || d->func)))
+       !pci_find_cap(d,0x10) || (!kernel_client && (d->multifunction || d->func))){
+        if(kernel_client)printk(KERN_WARNING "iommu: attach prerequisites %04x:%02x:%02x.%x available=%d ecam=%d header=%u pcie=%u\n",
+            d->segment,d->bus,d->dev,d->func,iommu_translation_available(),d->ecam,
+            (unsigned)d->header_type,(unsigned)pci_find_cap(d,0x10));
         return -ENOSYS;
+    }
     unsigned off = 0x100;
     for(unsigned n = 0; off && n < 960; n++) {
         if(off < 0x100 || off > 0xffc || (off & 3)) return -EINVAL;
@@ -167,9 +171,19 @@ static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int kernel_c
             /* A non-routed host bridge cannot be an IVHD alias in a
              * successfully parsed inventory. Retain the conservative
              * policy for all endpoints and all ambiguous parse errors. */
-            if(kernel_client && route_err==-ENOENT &&
-               ((p->class_code==CLASS_BRIDGE && p->subclass==0) ||
-                (p->class_code==8 && p->subclass==6)))continue;
+            if(kernel_client && route_err==-ENOENT){
+                if((p->class_code==CLASS_BRIDGE && p->subclass==0) ||
+                   (p->class_code==8 && p->subclass==6))continue;
+                /* Distinct unscoped PCIe peers with BME confirmed off
+                 * remain blocked; malformed/ambiguous routes are fatal. */
+                uint16_t cmd=pci_config_read16(p->segment,p->bus,p->dev,p->func,4);
+                if(u->kind==IOMMU_AMD && pci_find_cap(p,0x10) &&
+                   cmd!=0xffff && !(cmd&4) && !p->dma_domain){
+                    printk(KERN_INFO "iommu: unscoped peer %04x:%02x:%02x.%x remains DMA-disabled\n",
+                        p->segment,p->bus,p->dev,p->func);
+                    continue;
+                }
+            }
             if(kernel_client)printk(KERN_INFO "iommu: kernel DMA attach blocked by peer %04x:%02x:%02x.%x route=%d\n",
                 p->segment,p->bus,p->dev,p->func,route_err);
             return -ENOSYS;
@@ -210,6 +224,8 @@ int pci_dma_prepare(pci_dev_t *d) {
     }
     int err=pci_iommu_attach_mode(d,&d->dma_domain,1);
     if(err || !iommu_domain_live(d->dma_domain)) {
+        printk(KERN_ERR "pci: %04x:%02x:%02x.%x DMA attach failed err=%d blockers=0x%x\n",
+            d->segment,d->bus,d->dev,d->func,err?err:-EIO,iommu_startup_blockers());
         d->driver="dma-quarantine";
         return err?err:-EIO;
     }
