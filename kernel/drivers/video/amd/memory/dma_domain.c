@@ -90,7 +90,10 @@ static enum amd_dma_domain observe(amd_gpu_t *g){
 enum amd_dma_domain amd_dma_domain_probe(amd_gpu_t *g){
     if(!g || !g->dev || g->hw_unsafe)return AMD_DMA_UNKNOWN;
     if(g->dev->dma_prepared && g->dev->dma_domain){
-        if(!iommu_domain_healthy(g->dev->dma_domain))return AMD_DMA_UNKNOWN;
+        if(!iommu_domain_healthy(g->dev->dma_domain)){
+            printk(KERN_WARNING "amdgpu: IOMMU blocker: existing domain unhealthy\n");
+            return g->dma_domain=AMD_DMA_UNKNOWN;
+        }
         g->dma_domain=AMD_DMA_TRANSLATED;install(g);return g->dma_domain;
     }
     enum amd_dma_domain observed=observe(g);
@@ -99,22 +102,43 @@ enum amd_dma_domain amd_dma_domain_probe(amd_gpu_t *g){
     int absent=!iommu_unit_count() && !acpi_find("IVRS") && !acpi_find("DMAR") &&
         observed==AMD_DMA_IDENTITY;
     if(iommu_translation_requested() && !absent){
-        if(!iommu_translation_available())return g->dma_domain=AMD_DMA_UNKNOWN;
+        if(!iommu_translation_available()){
+            printk(KERN_WARNING "amdgpu: IOMMU blocker: no kernel-owned translation unit (units=%u observed=%u)\n",iommu_unit_count(),(unsigned)observed);
+            for(unsigned i=0;i<iommu_unit_count();i++){
+                const iommu_unit_t *u=iommu_unit_get(i);
+                if(u)printk(KERN_INFO "amdgpu: IOMMU unit=%u seg=%u state=%u type=0x%x HATDIS=%u ctrl=0x%lx EFR=0x%lx\n",
+                    i,(unsigned)u->segment,(unsigned)u->state,(unsigned)u->type,
+                    (unsigned)u->host_disabled,u->cap,u->ecap);
+            }
+            return g->dma_domain=AMD_DMA_UNKNOWN;
+        }
         for(unsigned i=0;i<AMD_HUB_COUNT;i++){
             amd_hub_snapshot(g,amd_hubs[i],&g->hubs[i]);
-            if(g->hubs[i].state!=AMD_HW_READY || g->hubs[i].enabled_mask)
+            if(g->hubs[i].state!=AMD_HW_READY || g->hubs[i].enabled_mask){
+                printk(KERN_WARNING "amdgpu: IOMMU blocker: hub=%u state=%s VMIDs=0x%x\n",i,
+                    amd_hw_status_name(g->hubs[i].state),(unsigned)g->hubs[i].enabled_mask);
                 return g->dma_domain=AMD_DMA_UNKNOWN;
+            }
         }
         amd_ih_hw_inspect(g);amd_psp_hw_inspect(g);amd_sdma_inspect(g);
         if(g->ih_hw.state!=AMD_HW_READY || g->psp_hw.state!=AMD_HW_READY ||
            !g->psp_hw.ring_empty || !g->sdma_hw.valid || !(g->sdma_hw.status&1U) ||
            ((g->sdma_hw.rb_control|g->sdma_hw.ib_control)&1U) ||
-           g->sdma_hw.rptr!=g->sdma_hw.wptr)return g->dma_domain=AMD_DMA_UNKNOWN;
+           g->sdma_hw.rptr!=g->sdma_hw.wptr){
+            printk(KERN_WARNING "amdgpu: IOMMU blocker: IH=%s PSP=%s empty=%d SDMA valid=%d status=0x%x RB=0x%x IB=0x%x rptr=0x%lx wptr=0x%lx\n",
+                amd_hw_status_name(g->ih_hw.state),amd_hw_status_name(g->psp_hw.state),
+                g->psp_hw.ring_empty,g->sdma_hw.valid,g->sdma_hw.status,
+                g->sdma_hw.rb_control,g->sdma_hw.ib_control,g->sdma_hw.rptr,g->sdma_hw.wptr);
+            return g->dma_domain=AMD_DMA_UNKNOWN;
+        }
         for(unsigned i=0;i<3;i++){
             const uint32_t regs[]={AMD_IH_CONTROL,AMD_IH_RING1,AMD_IH_RING2};
-            uint32_t v;
+            uint32_t v=0xffffffffU;
             if(amd_soc15_read(g,AMD_IH_SEG,regs[i],&v)<0 || v==0xffffffffU ||
-               (v&(AMD_IH_ENABLE|AMD_IH_INTR)))return g->dma_domain=AMD_DMA_UNKNOWN;
+               (v&(AMD_IH_ENABLE|AMD_IH_INTR))){
+                printk(KERN_WARNING "amdgpu: IOMMU blocker: IH reg=0x%x value=0x%x\n",regs[i],v);
+                return g->dma_domain=AMD_DMA_UNKNOWN;
+            }
         }
         /* Unlike the general PCI prepare helper, do not accept ENOSYS as
          * permission to fall back when translation was requested. */
@@ -131,7 +155,10 @@ enum amd_dma_domain amd_dma_domain_probe(amd_gpu_t *g){
         g->dev->dma_prepared=1;
         g->dma_domain=AMD_DMA_TRANSLATED;
     }else{
-        if(observed!=AMD_DMA_IDENTITY)return g->dma_domain=AMD_DMA_UNKNOWN;
+        if(observed!=AMD_DMA_IDENTITY){
+            printk(KERN_WARNING "amdgpu: IOMMU blocker: direct DMA not proven safe (translation requested=%d)\n",iommu_translation_requested());
+            return g->dma_domain=AMD_DMA_UNKNOWN;
+        }
         /* Read-only compatibility: no change to firmware BME policy. */
         g->dev->dma_prepared=1;
         g->dma_domain=AMD_DMA_IDENTITY;

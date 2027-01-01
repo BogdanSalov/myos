@@ -136,7 +136,9 @@ void iommu_init(void) {
     /* Do not replace platform-requested DMA protection with pass-through. */
     if(enable && ((dmar && ivrs) || (dmar && (dmar->data[37] & 4)) ||
                   (ivrs && (!amd_segments_distinct() || reserved_blocks || (ivrs->data[36] & 2))))) {
-        printk(KERN_WARNING "iommu: pass-through not supported for this firmware; probing only\n");
+        printk(KERN_WARNING "iommu: pass-through not supported: mixed=%d DMAR-policy=%d AMD-shared-segment=%d IVMD=%u IVinfo=0x%x; probing only\n",
+               !!(dmar&&ivrs),!!(dmar&&(dmar->data[37]&4)),!!(ivrs&&!amd_segments_distinct()),
+               reserved_blocks,ivrs?(unsigned)ivrs->data[36]:0U);
         enable = 0;
     }
     for(unsigned i = 0; i < count; i++) {

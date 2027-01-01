@@ -135,17 +135,34 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
     /* Never touch running firmware rings, or any unknown enabled facility. */
     const uint64_t passive = (1ULL << 1) | (7ULL << 5) |
         (15ULL << 8);
-    if((control & ~passive) || (read_reg(a, STATUS) & RUN_MASK)) {
+    uint64_t status=read_reg(a,STATUS);
+    if(status==~0ULL){u->state=IOMMU_FAILED;return;}
+    if((control & ~passive) || (status & RUN_MASK)) {
+        printk(KERN_INFO "iommu: AMD-Vi ownership blocked ctrl=0x%lx status=0x%lx\n",control,status);
         u->state = IOMMU_FIRMWARE_ACTIVE;
         return;
     }
     if(!enable)
         return;
-    if(u->type == 0x10 || u->host_disabled || !(u->ecap & IA) || !(control & COHERENT) ||
+    if(u->type == 0x10 || u->host_disabled || u->ecap==~0ULL || !(u->ecap & IA) ||
        (u->ecap & (1ULL << 63))) {
-        /* Require explicit coherency and invalidate-all; no SNP takeover. */
+        printk(KERN_INFO "iommu: AMD-Vi unsupported type=0x%x HATDIS=%u EFR=0x%lx\n",
+               (unsigned)u->type,(unsigned)u->host_disabled,u->ecap);
+        /* Require invalidate-all; no SNP takeover. */
         u->state = IOMMU_UNSUPPORTED;
         return;
+    }
+    /* Coherent is a software-controlled setting, not a capability bit.
+     * Enable it on an inactive unit before publishing any DMA tables. */
+    if(!(control&COHERENT)){
+        write_reg(a,CONTROL,control|COHERENT);
+        if(read_reg(a,CONTROL)!=(control|COHERENT)){
+            write_reg(a,CONTROL,control);
+            u->state=IOMMU_FAILED;
+            printk(KERN_WARNING "iommu: AMD-Vi coherent enable failed\n");
+            return;
+        }
+        printk(KERN_INFO "iommu: AMD-Vi enabled coherent table walks\n");
     }
     a->table = dma_alloc_coherent(DTE_LEN, 0xffffffffULL, &a->table_pa);
     a->cmd = dma_alloc_coherent(RING_LEN, 0xffffffffULL, &a->cmd_pa);
@@ -153,6 +170,7 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
     a->sem = dma_alloc_coherent(PAGE_SIZE, 0xffffffffULL, &a->sem_pa);
     if(!a->table || !a->cmd || !a->evt || !a->sem) {
         free_unpublished(a);
+        write_reg(a,CONTROL,control);
         u->state = IOMMU_FAILED;
         return;
     }
@@ -167,8 +185,9 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
     write_reg(a, EVT_HEAD, 0);
     write_reg(a, EVT_TAIL, 0);
     write_reg(a, STATUS, 7); /* clear stale W1C completion/event flags */
-    write_reg(a, CONTROL, control | CMD_EN | EVT_EN | EN);
-    if(wait_status(a, RUN_MASK, RUN_MASK) || invalidate_all(a)) {
+    write_reg(a, CONTROL, control | COHERENT | CMD_EN | EVT_EN | EN);
+    if(!(read_reg(a,CONTROL)&COHERENT) || wait_status(a, RUN_MASK, RUN_MASK) || invalidate_all(a)) {
+        printk(KERN_WARNING "iommu: AMD-Vi startup failed ctrl=0x%lx status=0x%lx\n",read_reg(a,CONTROL),read_reg(a,STATUS));
         write_reg(a, CONTROL, control);
         if(wait_status(a, RUN_MASK, 0) || (read_reg(a, CONTROL) & EN))
             printk(KERN_ERR "iommu: AMD-Vi disable not confirmed at 0x%lx\n", u->base);
