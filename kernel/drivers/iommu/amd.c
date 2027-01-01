@@ -1,4 +1,4 @@
-/* AMD IOMMU legacy bootstrap. Only opt-in, all requesters bypass translation.
+/* AMD IOMMU v1 bootstrap. Requesters start blocked.
  * AMD publication 48882, sections 2.2.2 and 2.4, MMIO register definitions.
  */
 #include <drivers/iommu.h>
@@ -148,7 +148,7 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
     }
     if(!enable)
         return;
-    printk(KERN_INFO "iommu: AMD-Vi inactive ctrl=0x%lx status=0x%lx; acquiring legacy remapper\n",control,status);
+    printk(KERN_INFO "iommu: AMD-Vi inactive ctrl=0x%lx status=0x%lx; acquiring v1 remapper\n",control,status);
     if(u->type == 0x10 || u->host_disabled || u->ecap==~0ULL || !(u->ecap & IA) ||
        (u->ecap & (1ULL << 63))) {
         printk(KERN_INFO "iommu: AMD-Vi unsupported type=0x%x HATDIS=%u EFR=0x%lx\n",
@@ -179,8 +179,10 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
         u->state = IOMMU_FAILED;
         return;
     }
-    /* All-zero DTE: V=IV=0, no translation or interrupt remapping.
-     * Cover all 65536 requester IDs, including aliases not yet resolved. */
+    /* V=TV=1, Mode=0, IR=IW=0: deny DMA; IV=0 preserves the
+     * existing interrupt path, not interrupt isolation. All RIDs covered. */
+    uint64_t *dte=a->table;
+    for(unsigned rid=0;rid<65536;rid++)dte[rid*4]=3;
     dma_wmb();
     write_reg(a, DEV_BASE, a->table_pa | (DTE_LEN / PAGE_SIZE - 1));
     write_reg(a, CMD_BASE, a->cmd_pa | RING_ENCODING);
@@ -203,8 +205,8 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
         return;
     }
     a->active = 1;
-    u->state = IOMMU_PASSTHROUGH;
-    printk(KERN_INFO "iommu: AMD-Vi legacy remapper ready ctrl=0x%lx status=0x%lx\n",read_reg(a,CONTROL),read_reg(a,STATUS));
+    u->state = IOMMU_TRANSLATING;
+    printk(KERN_INFO "iommu: AMD-Vi v1 remapper ready (default-deny) ctrl=0x%lx status=0x%lx\n",read_reg(a,CONTROL),read_reg(a,STATUS));
 }
 
 /* Thread context only. Bounded batch, raw event fields for all event types.
@@ -280,7 +282,7 @@ int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did,
         if(root)
             e[0] = root | (4ULL << 9) | (3ULL << 61) | 3;
         else
-            e[0] = 0; /* existing compatibility backend only */
+            e[0] = 3; /* detached requester: valid, no DMA permissions */
     }
     dma_wmb();
     return change ? invalidate_all(a) : invalidate_domain(a, did);

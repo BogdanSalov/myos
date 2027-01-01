@@ -80,6 +80,8 @@ int iommu_domain_healthy(const iommu_domain_t *d) {
                                  iommu_amd_status(d->route.unit)>=0)));
 }
 
+int iommu_domain_live(const iommu_domain_t *d){return d && d->bound && iommu_domain_healthy(d);}
+
 static int install_reserved(iommu_domain_t *d,const iommu_route_t *r);
 
 static int sync_domain(iommu_domain_t *d) {

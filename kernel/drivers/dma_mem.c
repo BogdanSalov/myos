@@ -71,7 +71,7 @@ void dma_free_coherent(void *cpu_addr, size_t size) {
 
 void *dma_alloc_coherent_domain(iommu_domain_t *d, size_t size,
                                 dma_addr_t mask, dma_addr_t *bus) {
-    if(!d) return dma_alloc_coherent(size, mask, bus);
+    if(!iommu_domain_live(d)) return NULL;
     if(!size || size > 4096ULL * PAGE_SIZE || !bus) return NULL;
     size_t n = (size + PAGE_SIZE - 1) / PAGE_SIZE;
     uint64_t pa;
@@ -94,7 +94,7 @@ void *dma_alloc_coherent_domain(iommu_domain_t *d, size_t size,
 }
 
 int dma_free_coherent_domain(iommu_domain_t *d, void *cpu, size_t size, dma_addr_t bus) {
-    if(!cpu || !size || size > ~(size_t)0 - (PAGE_SIZE - 1)) return -EINVAL;
+    if(!iommu_domain_live(d) || !cpu || !size || size > ~(size_t)0 - (PAGE_SIZE - 1)) return -EINVAL;
     uint64_t va = (uint64_t)cpu;
     if(va < HHDM_BASE || va - HHDM_BASE >= HHDM_SIZE ||
        ((va | bus) & (PAGE_SIZE - 1))) return -EINVAL;
@@ -113,7 +113,7 @@ int dma_free_coherent_domain(iommu_domain_t *d, void *cpu, size_t size, dma_addr
         }
         int err = iommu_domain_unmap(d, bus, pages);
         if(err) return err;
-    } else if(bus != pa) return -EINVAL;
+    }
     dma_free_coherent(cpu, size);
     return 0;
 }

@@ -701,14 +701,13 @@ static void add_namespace(nvme_ctrl_t *c, uint32_t nsid) {
     }
     nvme_ns_t *ns = &nss[nns];
     device_t *dev = &devs[nns];
-    uint64_t phys;
     ns->ctrl = c;
     ns->nsid = nsid;
     ns->block_size = 1u << lbads;
     ns->blocks = nsze;
     ns->dev = dev;
     ns->part_lock = (mutex_t) MUTEX_INIT;
-    if(ns->block_size > 512 && (ns->part = dma_page(NULL,&phys)) == NULL)
+    if(ns->block_size > 512 && (ns->part = kmalloc(PAGE_SIZE)) == NULL)
         return;
 
     memset(dev, 0, sizeof(*dev));
