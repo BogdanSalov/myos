@@ -7,7 +7,7 @@
 #include "../page/page.h"
 #include <quickjs/quickjs.h>
 
-typedef struct { JSRuntime *rt; int refs,depth,stopped; double deadline; web_view_t *view; web_script_t *all,*entered[64]; } web_heap_t; /* entered: whose scripts are on the stack, from outside */
+typedef struct { JSRuntime *rt; int refs,depth,stopped; double deadline; web_view_t *view; web_script_t *all,*entered[64]; struct web_wasm *wasm; /* wasm.c */ } web_heap_t; /* entered: whose scripts are on the stack, from outside */
 #define WEB_HOOKS(X) X(fire) X(mouse) X(key) X(input) X(named) X(focus) X(submit) X(inline) X(report) X(rejected) X(frame) X(observe) X(mutated) X(reactions) X(dom_error) X(message) X(port)
 enum {
 #define X(n) HOOK_##n,
@@ -26,7 +26,7 @@ struct web_script {
     web_module_t *modules; struct web_graph *graphs; struct web_run { struct web_run *next; uint32_t id; web_module_fn done; void *ctx; } *runs; uint32_t run_id,inline_id; web_scope_t *map;
     struct { JSValue promise,reason; } *rejections; size_t rejection_count,rejection_capacity;
     struct web_selector { char *text; css_selector_t *list; } selectors[256]; web_arena_t arena;
-    struct web_call *calls; /* requests on the way, net.c */ struct web_wire *wires; /* sockets */ int busy; struct web_after *afters; JSValue svg; /* lower-case tags of SVG -> prototypes */
+    struct web_call *calls; /* requests on the way, net.c */ struct web_wire *wires; /* sockets */ int busy; struct web_after *afters; JSValue svg,wasm_errors[3]; /* lower-case tags of SVG -> prototypes */
     web_arena_t computed; web_map_t computed_styles; uint32_t computed_ticks; /* styles of elements without a box */
 };
 #define MAYBE_UNUSED __attribute__((unused))
@@ -55,6 +55,7 @@ css_selector_t *web_selector(web_script_t *,const char *,size_t); /* NULL: not v
 void web_add_dom(JSContext *,JSValue); void web_add_cssom(JSContext *,JSValue); void web_add_native(JSContext *,JSValue); void web_add_net(JSContext *,JSValue); void web_add_canvas(JSContext *,JSValue); void web_add_keys(JSContext *,JSValue);
 void web_add_ports(JSContext *,JSValue);
 void web_ports_free(web_script_t *); uint32_t web_port_make(web_script_t *); void web_port_tell(web_engine_t *,uint32_t id,const char *text); void web_port_end(web_engine_t *,uint32_t id); /* messages of C: H.port gets the text */
+int web_script_interrupted(JSRuntime *,void *heap); void web_wasm_init(web_heap_t *); void web_wasm_free(web_heap_t *); void web_add_wasm(JSContext *,JSValue);
 void web_add_db(JSContext *,JSValue); void web_db_leave(web_script_t *); uint8_t *web_value_write(JSContext *,JSValueConst,size_t *n); /* numbers, text, lists and ArrayBuffers; malloc; NULL: an exception is set */ JSValue web_value_read(JSContext *,const uint8_t *,size_t);
 void web_net_free(web_script_t *); void web_blobs_free(web_script_t *); void web_afters_free(web_script_t *);
 /* storage.c; session: 1 for sessionStorage. Values are malloc; set: value NULL removes, 0: no room. */
