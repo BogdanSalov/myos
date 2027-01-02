@@ -1,110 +1,48 @@
-#ifndef WEB_SCRIPT_INTERNAL_H
-#define WEB_SCRIPT_INTERNAL_H
-#include <web.h>
-#include "../security/csp.h"
-#include <lexbor/html/html.h>
-#include <quickjs/quickjs.h>
-#include <time.h>
-#include <pthread.h>
-typedef struct { lxb_dom_node_t *node; JSValue value; } web_js_wrapper_t;
-#define WEB_JS_REQUESTS 4
-#define WEB_JS_MODULES 32
-#define WEB_JS_DYNAMIC_SCRIPTS 48
-typedef struct web_js_request {
-    pthread_t thread;
-    char *url,*headers,*response_headers;
-    char method[16];
-    uint8_t *body;size_t body_size;
-    const char *base;const web_csp_t *csp;
-    int redirected;
-    web_response_t response;
-    JSValue callback;
-    uint64_t id;
-    int active,done,cancel,ok,started;
-    struct web_js_request *next;
-} web_js_request_t;
-typedef struct {
-    lxb_dom_node_t *node;
-    const char *base;
-    const web_csp_t *csp;
-    char *url,*source,*integrity;
-    size_t length;
-    pthread_t thread;
-    web_response_t response;
-    int stage,done,cancel,ok,external;
-} web_dynamic_script_t;
-typedef struct web_script {
-    JSRuntime *rt;
-    JSContext *ctx;
-    lxb_html_document_t *dom;
-    web_document_t *document; /* borrowed from the owning web page */
-    uint64_t deadline,soft_deadline,next_pump,wake_at;
-    unsigned task_source;
-    unsigned interrupt_fuel,watchdog_strikes,job_backlog;
-    int timed_out,suspended,ui_turn,loading_document;
-    uint64_t initial_js_ms;
-    char *base;
-    const web_csp_t *csp; /* immutable, owned by document */
-    JSValue pump,dispatch,dom_types;
-    unsigned requests,computed_queries,callback_errors;
-    void *computed_cache;
-    unsigned computed_revision;
-    int computed_width,computed_height,computed_turn;
-    char last_error[160];
-    unsigned log_count;
-    unsigned module_count,module_pending_count;
-    lxb_dom_node_t *current_script;
-    web_dynamic_script_t dynamic[WEB_JS_DYNAMIC_SCRIPTS];
-    unsigned dynamic_count;
-    size_t dynamic_bytes;
-    size_t module_bytes;
-    int module_loading;
-    char *module_names[WEB_JS_MODULES];
-    JSValue module_pending[WEB_JS_MODULES];
-    int viewport;
-    /* Borrowed only during the owning thread's layout-aware tick. */
-    const web_page_t *geometry_page;
-    const web_layout_t *geometry_layout;
-    int geometry_scroll,geometry_zoom;
-    unsigned geometry_queries,geometry_turn_reflows;
-    web_page_t geometry_fallback_page;
-    web_layout_t geometry_fallback_layout;
-    unsigned geometry_fallback_mutations,geometry_reflows;
-    int geometry_fallback_valid;
-    web_session_t *session; /* borrowed from owning tab; never used by JS worker */
-    web_js_request_t network[WEB_JS_REQUESTS];
-    web_js_request_t *network_head,*network_tail;
-    uint64_t request_serial;
-    const int *cancel;
-    unsigned mutations,render_revision,queries;
-    uint64_t dom_revision;
-    size_t dom_allocated,count,wrapper_capacity;
-    web_js_wrapper_t *wrappers;
-} web_script_t;
-web_script_t *web_script_create(lxb_html_document_t *,const char *base,const web_csp_t *);
-void web_script_destroy(web_script_t *);
-int web_script_eval(web_script_t *,const char *,size_t,const int *);
-int web_script_eval_named(web_script_t *,const char *,size_t,const int *,const char *);
-int web_script_eval_module(web_script_t *,const char *,size_t,const int *,const char *);
-void web_script_report(web_script_t *,const char *,const char *,size_t);
-char *web_script_resource_url(lxb_dom_node_t *,const char *base,const web_csp_t *);
-unsigned web_script_run_document(web_script_t *,const char *,web_session_t *,const int *);
-void web_dynamic_register(web_script_t *,lxb_dom_node_t *);
-void web_dynamic_scan(web_script_t *);
-void web_dynamic_pump(web_script_t *);
-int web_dynamic_pending(web_script_t *);
-void web_dynamic_destroy(web_script_t *);
-int web_image_intrinsic(web_script_t *,lxb_dom_node_t *,int *,int *);
-int web_dom_install(web_script_t *);
-JSValue web_dom_wrap(JSContext *,lxb_dom_node_t *);
-uint64_t web_script_now(void);
-int web_script_budget_expired(web_script_t *);
-void web_script_suspend(web_script_t *,const char *);
-int web_script_pump(web_script_t *);
-int web_script_wait(web_script_t *);
-int web_script_dispatch(web_script_t *,lxb_dom_node_t *,const char *);
-int web_api_install(web_script_t *);
-void web_api_destroy(web_script_t *);
-void web_api_network_poll(web_script_t *);
-void web_api_network_cancel_all(web_script_t *);
+#ifndef WEB_SCRIPT_H
+#define WEB_SCRIPT_H
+/* JavaScript of a page (QuickJS). core.c has the runtime, scripts, modules,
+ * timers and events; dom.c the nodes; prelude.js most of the Web API in
+ * JavaScript over the functions of native.c; the other files bigger parts.
+ * Included by page/page.h. All functions do nothing when script is NULL. */
+web_script_t *web_script_create(web_page_t *);
+void web_script_policy(web_script_t *); /* the Content-Security-Policy of the page has changed; NULL: nothing to do */
+void web_script_free(web_script_t *);
+/* A classic script; url: for messages and import(). */
+void web_script_run(web_script_t *,web_node_t *element,const char *text,size_t,const char *url);
+/* A module with everything it imports. ready comes when it can run (ok) or can't be loaded; then web_module_run(), whose done comes after its top-level await. */
+typedef struct web_module web_module_t;
+typedef void (*web_module_fn)(void *ctx,int ok);
+web_module_t *web_module_load(web_script_t *,web_node_t *,const char *url,const char *text,size_t,web_module_fn ready,void *ctx); /* text NULL: from the url */
+void web_module_run(web_script_t *,web_module_t *,web_module_fn done,void *ctx);
+void web_script_import_map(web_script_t *,const char *text,size_t);
+int web_script_matches(web_script_t *,const char *pattern,const char *text); /* the pattern= attribute */
+char *web_script_eval(web_script_t *,const char *text); /* the result as a string, "!..." after an error */
+void web_script_inline(web_script_t *,web_node_t *,const char *name); /* an onclick= attribute came, changed or went */
+
+char *web_script_blob(web_page_t *,const char *url,size_t *n,char **type); /* the bytes behind a blob: address, malloc; NULL: there are none */
+
+/* ---- what the page tells ---- */
+enum { WEB_EVENT_BUBBLES=1, WEB_EVENT_CANCELABLE=2 };
+/* They return 1 when a listener called preventDefault(). target NULL: the window; the document is its node. */
+int web_event(web_page_t *,web_node_t *target,const char *type,unsigned flags);
+int web_event_mouse(web_page_t *,web_node_t *target,const char *type,const web_input_event_t *,int detail,web_node_t *related); /* click, mouse*, pointer*, wheel, contextmenu... with what bubbles of each */
+int web_font_style(web_page_t *,web_arena_t *,const char *font,css_style_t *); /* a style from the text of `font`; 0: not valid */
+char *web_kept(web_page_t *,web_node_t *,const char *name); /* a property without effect on the layout (style/kept.c), computed; NULL without scripts; free() */
+int web_event_key(web_page_t *,web_node_t *target,const char *type,const web_input_event_t *);
+int web_event_input(web_page_t *,web_node_t *target,const char *type,const char *kind,const char *data); /* beforeinput, input */
+int web_event_named(web_page_t *,web_node_t *target,const char *type,const char *name,const char *value,const char *other); /* hashchange (old, new), popstate (state), animation* and transition* (name, seconds, pseudo), error (message, url), focus* (-) */
+int web_event_focus(web_page_t *,web_node_t *target,const char *type,web_node_t *related);
+int web_event_submit(web_page_t *,web_node_t *form,web_node_t *submitter);
+void web_script_changed(web_page_t *,web_node_t *,int what,const char *attribute,const char *old,web_node_t *added,web_node_t *removed,web_node_t *prev,web_node_t *next); /* for MutationObserver; see web_script_watches() */
+int web_script_watches(const web_page_t *); /* somebody observes mutations or has custom elements */
+void web_script_element(web_page_t *,web_node_t *,int what,const char *attribute,const char *old,const char *now); /* custom elements: 0 came, 1 left, 2 an attribute */
+
+/* ---- time ---- */
+double web_script_next(const web_script_t *); /* when a timer is due; INFINITY: never; 0: something waits for the next picture */
+void web_script_timers(web_script_t *);
+void web_script_frame(web_script_t *,double now); /* requestAnimationFrame, then the observers of size and place after the layout */
+void web_script_observe(web_script_t *);
+void web_script_jobs(web_script_t *); /* promises */
+int web_script_running(const web_script_t *); /* one of its scripts is on the stack */
+int web_script_busy(const web_script_t *); /* requests of its own are on the way */
 #endif

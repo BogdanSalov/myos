@@ -1,0 +1,23 @@
+<!doctype html><title>Layout</title><!-- Where boxes stand, as in other browsers; every box has its size in data-r="x y width height". R: "OK" or the boxes that differ. -->
+<style>body{margin:0;width:600px;font:16px/20px monospace}*{box-sizing:border-box}i{display:block}.row{display:flex;gap:10px;height:40px}.grid{display:grid;grid-template-columns:100px 1fr 2fr;grid-auto-rows:30px;gap:0 10px;grid-template-areas:"a b b" "a c d"}table{border-collapse:collapse;width:300px;height:60px}td{padding:0;border:2px solid}
+@layer low,high;@layer high{#v{width:120px}}@layer low{#v{width:999px!important;width:10px;max-width:calc(50% + 10px)}}
+.card{--w:40px;&>i{width:var(--w);height:10px}&:has(.x)>i{height:20px}}@container (min-width:200px){#q{height:33px}}@media (min-width:1px) and (max-width:99999px){#m{margin-left:12px}}@supports (display:grid){#m{height:9px}}</style>
+<div class=row data-r="0 0 600 40"><i style="flex:1" data-r="0 0 146.67 40"></i><i style="flex:2 0 20px" data-r="156.67 0 313.33 40"></i><i style="width:120px;align-self:flex-end;height:10px" data-r="480 30 120 10"></i></div>
+<div class=grid style="margin-top:10px" data-r="0 50 600 60"><i style="grid-area:a" data-r="0 50 100 60"></i><i style="grid-area:b" data-r="110 50 490 30"></i><i style="grid-area:d" data-r="280 80 320 30"></i><i style="grid-area:c;justify-self:end;width:20px" data-r="250 80 20 30"></i></div>
+<div style="position:relative;height:60px" data-r="0 110 600 60"><i style="position:absolute;inset:10px 20px auto auto;width:50%;height:5px" data-r="280 120 300 5"></i><i style="position:absolute;left:50%;top:50%;width:80px;height:20px;transform:translate(-50%,-50%)" data-r="260 130 80 20"></i></div>
+<div style="padding:5px;overflow:hidden" data-r="0 170 600 50"><i style="float:left;width:100px;height:40px" data-r="5 175 100 40"></i><i style="float:right;width:60px;height:30px" data-r="535 175 60 30"></i><i style="overflow:hidden;height:20px" data-r="105 175 430 20"></i></div>
+<table data-r="0 220 300 60"><tr><td width=100 data-r="1 221 100 58"><td rowspan=2 data-r="101 221 198 58"></table>
+<div class=card data-r="0 280 600 20"><i data-r="0 280 40 20"></i><b class=x></b></div>
+<i id=v style="height:10px" data-r="0 300 310 10"></i>
+<div style="container-type:inline-size"><i id=q data-r="0 310 600 33"></i></div>
+<i id=m style="margin-bottom:-4px" data-r="12 343 588 9"></i>
+<i style="width:200px;aspect-ratio:4/1;margin:0 auto" data-r="200 348 200 50"></i>
+<i style="width:min(300px,20vw + 1000px);height:max(10px,1em);margin-top:5px" data-r="0 403 300 16"></i>
+<div style="display:inline-flex;vertical-align:top;height:20px"><i style="width:30px;order:2" data-r="40 419 30 20"></i><i style="width:40px" data-r="0 419 40 20"></i></div>
+<div style="direction:rtl"><i style="width:50px;height:10px" data-r="550 439 50 10"></i></div>
+<div style="columns:2;column-gap:20px;height:20px;margin-bottom:0"><i style="height:10px" data-r="0 449 290 10"></i><i style="height:10px" data-r="310 449 290 10"></i></div>
+<div style="perspective:100px;perspective-origin:0 0;height:20px"><i style="width:40px;height:20px;transform-origin:0 0;transform:translateZ(50px)" data-r="0 469 80 40"></i></div>
+<script>
+const bad=[];for(const e of document.querySelectorAll('[data-r]')){const r=e.getBoundingClientRect(),is=[r.x,r.y,r.width,r.height],want=e.dataset.r.split(' ').map(Number);if(is.some((v,i)=>Math.abs(v-want[i])>.01))bad.push(`${e.outerHTML.slice(0,90)}: ${is.map(v=>+v.toFixed(2)).join(' ')}`)}
+window.R=bad.join('\n')||'OK';
+</script>

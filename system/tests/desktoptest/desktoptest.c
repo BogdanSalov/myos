@@ -15,6 +15,7 @@
 #include <sys/ioctl.h>
 #include <myos.h>
 #include <libsys.h>
+#include "../../services/compositor/decoration.h"
 #include "../common/inject.h"
 #include "../common/test.h"
 
@@ -197,7 +198,7 @@ static void test_compositor(void) {
     // Maximized: the work area (the whole screen without panels) minus the frame
     check("compositor: maximize", gui_set_maximized(w, 1) == 0 && gui_wait(&ev, GUI_STATE, 1000) &&
           ev.value == GUI_STATE_MAXIMIZED && gui_wait(&ev, GUI_RESIZE, 1000) &&
-          ev.w == (int) fi.width - 4 && ev.h == (int) fi.height - 30 - 28 && gui_resize(w, ev.w, ev.h) == 0);
+          ev.w == (int) fi.width - 2 * BORDER && ev.h == (int) fi.height - 30 - TITLE_H - 2 * BORDER && gui_resize(w, ev.w, ev.h) == 0);
     check("compositor: restore", gui_set_maximized(w, 0) == 0 && gui_wait(&ev, GUI_STATE, 1000) &&
           ev.value == 0 && gui_wait(&ev, GUI_RESIZE, 1000) && ev.w == 200 && ev.h == 100 &&
           gui_resize(w, 200, 100) == 0 && gui_damage(w, 0, 0, 0, 0) == 0);
@@ -383,7 +384,7 @@ static void test_compositor_shell(void) {
     int st = info_ok && w && gui_set_maximized(w, 1) == 0 && gui_wait(&ev, GUI_STATE, 1000) &&
              ev.value == GUI_STATE_MAXIMIZED && gui_wait(&ev, GUI_RESIZE, 1000);
     check("compositor shell: a maximized window keeps out of the panel's zone",
-          st && ev.w == (int) fi.width - 4 && ev.h == (int) fi.height - 30 - 28);
+          st && ev.w == (int) fi.width - 2 * BORDER && ev.h == (int) fi.height - 30 - TITLE_H - 2 * BORDER);
     if(st)
         gui_resize(w, ev.w, ev.h);
     check("compositor shell: the shell minimizes it", gui_wait(&ev, GUI_STATE, 3000) &&

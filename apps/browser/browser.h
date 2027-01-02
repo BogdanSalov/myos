@@ -1,80 +1,61 @@
-#ifndef MYOS_BROWSER_INTERNAL_H
-#define MYOS_BROWSER_INTERNAL_H
+#ifndef BROWSER_H
+#define BROWSER_H
+/* The Web Browser: a window with tabs around libweb (web.h). Every tab is a
+ * web_view_t with a thread of its own; the window never waits for a page.
+ * browser.c: the window, tabs, commands, the loop; view.c: the picture of the
+ * page and its input; ask.c: what pages ask for (messages, files, lists,
+ * menus); calendar.c: the calendar of date fields; fonts.c: the installed fonts. */
 #include <web.h>
-#include <pthread.h>
+#include <gui.h>
+#include <gui_controls.h>
+#include <gui_redraw.h>
 #include <gui_widget.h>
-#include <gui_font.h>
 
-#define HISTORY_MAX 32
-#define TAB_MAX 8
-#define BROWSER_PAD 12
-#define BROWSER_TRACK 12
-#define BROWSER_CONTENT_INSET (2*BROWSER_PAD+BROWSER_TRACK)
-
-typedef struct { char *location; int local; } history_entry_t;
-typedef struct {
-    web_page_t page;
-    web_session_t *session;
-    web_layout_t layout;
-    gui_font_t *web_fonts[WEB_FONT_MAX];unsigned web_fonts_tried;
-    history_entry_t history[HISTORY_MAX];
-    int count, current, offset, zoom, selected, fragment_pending;
-    int layout_zoom,layout_valid;
-    uint64_t document_ms,image_ms;
-    long http_status;
-    int images_stopped;
-    char label[64], status[256];
+typedef struct browser_tab {
+    web_view_t *page;
+    web_state_t state;
+    char label[64];
+    float zoom;
+    int width, height, x, y;    /* what the page knows about its size and place */
+    float scale;
+    int opened;                 /* by another page: only such a tab may close itself */
 } browser_tab_t;
 
+/* browser.c */
+extern gui_window_t *browser_window;
+extern gui_widgets_t browser_widgets;
+browser_tab_t *browser_tab(void);                       /* the one that is shown */
+browser_tab_t *browser_open(const char *url, int show); /* NULL: no more tabs */
+void browser_show(browser_tab_t *);
+void browser_close(browser_tab_t *);
+int browser_has(const browser_tab_t *);                 /* not closed meanwhile */
+void browser_say(const char *text);                     /* in the status bar, until the page says something */
+void browser_zoom(int steps);                           /* 0: back to 100 % */
+void browser_poll(void);                                /* looks at the pages again before the next wait */
+
+/* view.c */
 typedef struct {
     gui_widget_t widget;
-    browser_tab_t *tab;
-    void (*navigate)(const char *);
-    void (*navigate_form)(web_form_request_t *);
-    void (*report)(const char *);
-    struct browser_forms *forms;
-    int scroll_drag,scroll_grab,scroll_press,content_press,loading;
+    int inside;                 /* the page knows that the pointer is over it */
 } browser_view_t;
-size_t browser_view_hit(browser_view_t *,int,int);
-size_t browser_forms_focus_block(browser_view_t *);
-void browser_view_init(browser_view_t *,void (*navigate)(const char *));
-void browser_view_set(browser_view_t *,browser_tab_t *);
-void browser_view_scroll(browser_view_t *,int64_t delta);
-void browser_view_scroll_at(browser_view_t *,int x,int y,int delta,int horizontal);
-void browser_forms_sync(browser_view_t *);
-void browser_forms_clear(browser_view_t *);
-void browser_forms_position(browser_view_t *);
-void browser_forms_destroy(browser_view_t *);
+void browser_view_init(browser_view_t *);
+void browser_view_leave(browser_view_t *);
+void browser_view_damage(browser_view_t *, gui_redraw_t *); /* redraws what changed in the picture */
+void browser_view_hold(void);   /* the picture stays as it is while a frame is drawn */
+void browser_view_release(void);
+int browser_key_name(const gui_event_t *, char key[16], char code[16], char text[8]);
 
-browser_tab_t *tab_create(void);
-void browser_fonts_clear(browser_tab_t *);
-gui_font_t *browser_font_face(browser_tab_t *,const web_block_t *);
-void tab_destroy(browser_tab_t *);
-int tab_commit(browser_tab_t *, const char *location, int local, int history_index);
-const history_entry_t *tab_location(const browser_tab_t *);
+/* ask.c */
+void browser_ask(browser_tab_t *, browser_view_t *);    /* answers what the page asks; one question to the user at a time */
+int browser_asking(void);
+int browser_ask_event(const gui_event_t *);             /* events of the question's window */
+void browser_ask_cancel(const browser_tab_t *);         /* the tab goes away; NULL: all */
 
-typedef struct {
-    pthread_t thread;
-    browser_tab_t *tab;
-    char *location, *effective;
-    int local, index, cancel, finished, active, success, scripting, discard;
-    web_window_metrics_t window;
-    int images,next_local,next_index,next_scripting;
-    char *next_location;
-    web_form_request_t *form,*next_form;
-    web_resource_request_t image_requests[WEB_RESOURCE_MAX];
-    size_t image_count;
-    uint64_t started_ms,ready_ms;
-    web_page_t page;
-    char error[256];
-    long status;
-} browser_job_t;
+/* calendar.c */
+int browser_calendar(const web_request_t *, browser_view_t *, void (*done)(int ok, const char *day)); /* -1: it can't be shown */
+gui_widget_t *browser_calendar_widget(void);            /* NULL: closed */
+void browser_calendar_close(void);
 
-int job_start(browser_job_t *, browser_tab_t *, const char *, int local, int index,int scripting,web_window_metrics_t window);
-int job_start_request(browser_job_t *,browser_tab_t *,const char *,int,int,int,web_window_metrics_t,web_form_request_t *);
-int job_start_images(browser_job_t *,browser_tab_t *,long status);
-int job_finished(const browser_job_t *);
-void job_cancel(browser_job_t *);
-void job_join(browser_job_t *);
-void job_clear(browser_job_t *);
+/* fonts.c */
+size_t browser_fonts(web_font_file_t **);               /* all fonts of fontd, mapped for the life of the program */
 #endif

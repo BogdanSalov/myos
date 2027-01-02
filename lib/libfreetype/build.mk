@@ -19,19 +19,19 @@ FREETYPE_OPTIONS := $(FREETYPE_GEN)/freetype/config/ftoption.h
 FREETYPE_SYSROOT := $(MUSL_SYSROOT)/usr
 
 # What its configure would switch on in this file, and kerning from GPOS: most newer
-# fonts have no kern table
-FREETYPE_ENABLE := FT_CONFIG_OPTION_SYSTEM_ZLIB FT_CONFIG_OPTION_USE_PNG TT_CONFIG_OPTION_GPOS_KERNING
+# fonts have no kern table. Brotli is for WOFF2, the format of fonts on web pages
+FREETYPE_ENABLE := FT_CONFIG_OPTION_SYSTEM_ZLIB FT_CONFIG_OPTION_USE_PNG FT_CONFIG_OPTION_USE_BROTLI TT_CONFIG_OPTION_GPOS_KERNING
 $(FREETYPE_OPTIONS): $(FREETYPE_DIR)/include/freetype/config/ftoption.h $(THIRD_PARTY_STAMP) lib/libfreetype/build.mk
 	@mkdir -p $(dir $@)
 	sed $(foreach o,$(FREETYPE_ENABLE),-e 's|^/\* *#define $(o) *\*/|#define $(o)|') $< > $@
 	for o in $(FREETYPE_ENABLE); do grep -q "^#define $$o" $@ || { echo "freetype: no $$o in ftoption.h"; exit 1; }; done
 
-$(FREETYPE_OBJ): $(FREETYPE_OPTIONS) $(PNG_STAMP)
+$(FREETYPE_OBJ): $(FREETYPE_OPTIONS) $(PNG_STAMP) $(BUILD)/musl/brotli-installed
 # Only what its headers mark as public is exported. private: not for zlib and libpng, which
 # make builds on the way
 $(FREETYPE_OBJ): private MUSL_CFLAGS += -I$(FREETYPE_GEN) -I$(FREETYPE_DIR)/include -DFT2_BUILD_LIBRARY \
 	-DHAVE_UNISTD_H=1 -DHAVE_FCNTL_H=1 -fvisibility=hidden
-$(eval $(call musl_shlib,freetype.so.6,$(FREETYPE_C),png16.so.16 z.so.1))
+$(eval $(call musl_shlib,freetype.so.6,$(FREETYPE_C),png16.so.16 z.so.1 brotlidec.so.1))
 
 # Nothing old can be left in the sysroot: another version makes it anew (MUSL_STAMP).
 # The version in the .pc file is the one of libtool, as everywhere
@@ -47,7 +47,7 @@ $(FREETYPE_STAMP): $(FREETYPE_SO) $(PNG_STAMP) $(MUSL_STAMP) $(THIRD_PARTY_STAMP
 	version=$$(sed -n "s/^version_info='\(.*\)'/\1/p" $(FREETYPE_DIR)/builds/unix/configure.raw | tr : .); \
 	sed -e 's|%prefix%|/usr|' -e 's|%exec_prefix%|/usr|' -e 's|%libdir%|/usr/lib|' \
 		-e 's|%includedir%|/usr/include|' -e "s|%ft_version%|$$version|" \
-		-e 's|%PKGCONFIG_REQUIRES%||' -e 's|%PKGCONFIG_REQUIRES_PRIVATE%|zlib, libpng|' \
+		-e 's|%PKGCONFIG_REQUIRES%||' -e 's|%PKGCONFIG_REQUIRES_PRIVATE%|zlib, libpng, libbrotlidec|' \
 		-e 's|%PKGCONFIG_LIBS%|-L$${libdir} -lfreetype|' -e 's|%PKGCONFIG_LIBS_PRIVATE%||' \
 		$(FREETYPE_DIR)/builds/unix/freetype2.in > $(FREETYPE_SYSROOT)/lib/pkgconfig/freetype2.pc
 	touch $@

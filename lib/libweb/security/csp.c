@@ -1,20 +1,19 @@
-/* Bounded CSP source-list enforcement. Multiple policies intersect, and the
- * first occurrence of a directive wins within each policy. Unsupported
- * source expressions never grant permission. See W3C CSP Level 3. */
+/* Lists of sources of a Content-Security-Policy. Several policies all have to
+ * agree; in each the first directive of a name counts. What is not understood
+ * never permits anything. Interface: csp.h. */
 #include "csp.h"
+#include "../network/loader.h"
 #include <mbedtls/md.h>
 #include <mbedtls/base64.h>
 #include <string.h>
 #include <strings.h>
-#include <stdio.h>
 #include <stdlib.h>
-#include <curl/curl.h>
 
 typedef struct {const char *p;size_t n;} span_t;
 static int ws(char c){return c==' '||c=='\t'||c=='\r'||c=='\n'||c=='\f';}
 static int eq(span_t a,const char *s){return a.n==strlen(s)&&!strncasecmp(a.p,s,a.n);}
 static span_t token(span_t *s){
-    while(s->n && ws(*s->p)){s->p++;s->n--;}
+    while(s->n&&ws(*s->p)){s->p++;s->n--;}
     size_t n=0;while(n<s->n&&!ws(s->p[n]))n++;
     span_t r={s->p,n};s->p+=n;s->n-=n;return r;
 }
@@ -23,58 +22,32 @@ static span_t segment(span_t *s,char delim){
     span_t r={s->p,n};size_t step=n+(n<s->n);
     s->p+=step;s->n-=step;return r;
 }
-void web_csp_append(char *dst,int *state,const char *value,size_t n){
-    if(*state==2)return;
-    while(n&&ws(*value)){value++;n--;}
-    while(n&&ws(value[n-1]))n--;
-    size_t old=strlen(dst);
-    if(n>WEB_CSP_MAX-old || (old && n==WEB_CSP_MAX-old)){*state=2;return;}
-    for(size_t i=0;i<n;i++){
-        unsigned char c=(unsigned char)value[i];
-        if((c<32&&c!='\t')||c>=127){*state=2;return;}
-    }
-    if(old&&n)dst[old++]=',';
-    memcpy(dst+old,value,n);dst[old+n]=0;*state=1;
+void web_csp_add(web_csp_t *c,const char *v,size_t n){
+    char *q=realloc(c->text,c->length+n+2);if(!q){c->broken=1;return;}
+    c->text=q;if(c->length)q[c->length++]=',';
+    memcpy(q+c->length,v,n);c->length+=n;q[c->length]=0;
 }
-/* A non-NULL span also represents an explicitly empty directive. */
+void web_csp_free(web_csp_t *c){free(c->text);memset(c,0,sizeof(*c));}
+/* A pointer that is not NULL also stands for a directive without values. */
 static span_t directive(span_t policy,const char *name){
-    while(policy.n){
-        span_t d=segment(&policy,';'),key=token(&d);
-        if(eq(key,name))return d;
-    }
+    while(policy.n){span_t d=segment(&policy,';'),key=token(&d);if(eq(key,name))return d;}
     return (span_t){0};
 }
-static int has(span_t list,const char *word){
-    span_t t;while((t=token(&list)).n)if(eq(t,word))return 1;
+static int has(span_t list,const char *word){span_t t;while((t=token(&list)).n)if(eq(t,word))return 1;return 0;}
+int web_csp_has(const web_csp_t *c,const char *name){
+    span_t all={c->text,c->length};while(all.n)if(directive(segment(&all,','),name).p)return 1;
     return 0;
 }
-int web_csp_has_directive(const web_csp_t *p,const char *name){
-    if(!p||!p->state)return 0;
-    if(p->state==2)return 1;
-    span_t all={p->text,strlen(p->text)};
-    while(all.n)if(directive(segment(&all,','),name).p)return 1;
+int web_csp_sandboxed(const web_csp_t *c,const char *permission){
+    span_t all={c->text,c->length};while(all.n){span_t d=directive(segment(&all,','),"sandbox");if(d.p&&!has(d,permission))return 1;}
     return 0;
-}
-int web_csp_runtime_allowed(const web_csp_t *p){
-    return !p||(!p->state)||(p->state==1&&
-        !web_csp_has_directive(p,"sandbox")&&
-        !web_csp_has_directive(p,"require-trusted-types-for"));
 }
 static span_t effective(span_t p,web_csp_kind_t kind){
-    const char *first=NULL,*second=NULL;
-    switch(kind){
-    case CSP_SCRIPT:first="script-src-elem";second="script-src";break;
-    case CSP_EVAL:first="script-src";break;
-    case CSP_STYLE:first="style-src-elem";second="style-src";break;
-    case CSP_STYLE_ATTR:first="style-src-attr";second="style-src";break;
-    case CSP_IMAGE:first="img-src";break;
-    case CSP_FONT:first="font-src";break;
-    case CSP_CONNECT:first="connect-src";break;
-    case CSP_FORM:return directive(p,"form-action");
-    }
-    span_t s=directive(p,first);
-    if(!s.p&&second)s=directive(p,second);
-    return s.p?s:directive(p,"default-src");
+    static const char *const names[][3]={{"script-src-elem","script-src"},{"style-src-elem","style-src"},{"style-src-attr","style-src"},{"script-src-attr","script-src"},{"img-src"},{"connect-src"},{"script-src"},{"script-src"},{NULL},{"font-src"},{"frame-src","child-src"},{"media-src"},{"worker-src","child-src","script-src"},{NULL}};
+    if(kind==CSP_FORM)return directive(p,"form-action");
+    if(kind==CSP_BASE)return directive(p,"base-uri");
+    for(int i=0;i<3&&names[kind][i];i++){span_t s=directive(p,names[kind][i]);if(s.p)return s;}
+    return directive(p,"default-src");
 }
 static int prefix(span_t t,const char *p){size_t n=strlen(p);return t.n>=n&&!strncasecmp(t.p,p,n);}
 static int hash_alg(span_t t,mbedtls_md_type_t *alg){
@@ -107,9 +80,7 @@ static int digest_matches(span_t t,const void *src,size_t n){
     unsigned diff=0;for(size_t i=0;i<out;i++)diff|=expected[i]^digest[i];
     return !diff;
 }
-/* CSP external hash authorization requires every supported integrity hash
- * to appear in this policy. SRI independently checks the strongest digest
- * against the downloaded bytes. Unknown algorithms never grant permission. */
+/* A script from elsewhere may be named by its hash: all hashes of integrity= must be in the policy. */
 static int integrity_allowed(span_t list,const char *integrity,size_t n){
     if(!integrity||!n||n>2048||memchr(integrity,0,n))return 0;
     span_t metadata={integrity,n},m;unsigned valid=0;
@@ -130,7 +101,7 @@ static int integrity_allowed(span_t list,const char *integrity,size_t n){
 }
 
 int web_sri_verify(const char *integrity,const void *src,size_t n){
-    if(!integrity||!*integrity)return 0;
+    if(!integrity)return 1;
     span_t list={integrity,strlen(integrity)},t;int strongest=0,match=0;
     while((t=token(&list)).n){
         mbedtls_md_type_t alg;int rank=hash_alg(t,&alg);
@@ -138,117 +109,53 @@ int web_sri_verify(const char *integrity,const void *src,size_t n){
         if(rank>strongest){strongest=rank;match=0;}
         if(digest_matches(t,src,n))match=1;
     }
-    return strongest&&match;
+    return !strongest||match;
 }
-static int scheme(const char *url,const char *s){
-    size_t n=strlen(s);return url&&!strncasecmp(url,s,n)&&url[n]==':';
-}
-/* Match HTTP(S) scheme, host and port. Explicit paths are supported only
- * when literal (no percent escapes, query, fragment or dot traversal). */
-static int source_url(span_t t,const char *base,const char *url){
-    if(!url)return 0;
-    int http=scheme(url,"http"),https=scheme(url,"https");
-    if(eq(t,"'self'"))return web_same_origin(base,url);
-    if(eq(t,"*"))return http||https;
-    if(eq(t,"data:"))return scheme(url,"data");
-    if(eq(t,"https:"))return https;
-    if(eq(t,"http:"))return http||https;
-    if((!http&&!https)||!t.n||t.n>WEB_URL_MAX||*t.p=='\'')return 0;
-    char raw[WEB_URL_MAX+1],absolute[WEB_URL_MAX+16];
-    memcpy(raw,t.p,t.n);raw[t.n]=0;
-    if(strpbrk(raw,"?#%\\@"))return 0;
-    if(strstr(raw,"://")){
-        if(!scheme(raw,"http")&&!scheme(raw,"https"))return 0;
-        memcpy(absolute,raw,t.n+1);
-    }else{
-        if(!base||(!scheme(base,"http")&&!scheme(base,"https")))return 0;
-        snprintf(absolute,sizeof(absolute),"%s://%s",scheme(base,"https")?"https":"http",raw);
+static int port_of(const web_url_parts_t *u){return *u->port?atoi(u->port):!strcmp(u->protocol,"https:")||!strcmp(u->protocol,"wss:")?443:80;}
+static int source_url(span_t t,const char *page,const char *url){
+    int web=web_url_is(url,"http")||web_url_is(url,"https")||web_url_is(url,"ws")||web_url_is(url,"wss");
+    if(eq(t,"'self'")){
+        if(web_url_same_origin(page,url))return 1;
+        if(!web_url_is(url,"wss")&&!web_url_is(url,"ws"))return 0;
+        web_url_parts_t a,b;int ok=!web_url_split(page,&a)&&!web_url_split(url,&b)&&!strcasecmp(a.hostname,b.hostname)&&port_of(&a)==port_of(&b);web_url_parts_free(&a);web_url_parts_free(&b);return ok;
     }
-    char *authority=strstr(absolute,"://")+3,*path=strchr(authority,'/');
-    if(path&&(strstr(path,"/../")||strstr(path,"/./")||!strcmp(path,"/..")||!strcmp(path,"/.")))return 0;
-    /* A wildcard port or subdomain is not passed through curl's URL parser. */
-    int wildcard_host=!strncmp(authority,"*.",2);
-    if(wildcard_host)memmove(authority,authority+2,strlen(authority+2)+1);
-    if(strchr(authority,'*'))return 0;
-    CURLU *a=curl_url(),*b=curl_url();char *as=NULL,*bs=NULL,*ah=NULL,*bh=NULL,*ap=NULL,*bp=NULL,*ax=NULL,*bx=NULL;
-    int ok=0;
-    if(!a||!b||curl_url_set(a,CURLUPART_URL,absolute,CURLU_DISALLOW_USER)||
-       curl_url_set(b,CURLUPART_URL,url,CURLU_DISALLOW_USER)||
-       curl_url_get(a,CURLUPART_SCHEME,&as,0)||curl_url_get(b,CURLUPART_SCHEME,&bs,0)||
-       curl_url_get(a,CURLUPART_HOST,&ah,0)||curl_url_get(b,CURLUPART_HOST,&bh,0)||
-       curl_url_get(a,CURLUPART_PORT,&ap,CURLU_DEFAULT_PORT)||curl_url_get(b,CURLUPART_PORT,&bp,CURLU_DEFAULT_PORT)||
-       curl_url_get(a,CURLUPART_PATH,&ax,0)||curl_url_get(b,CURLUPART_PATH,&bx,0))goto done;
-    if(strcasecmp(as,bs)||strcmp(ap,bp))goto done;
-    size_t hn=strlen(ah),bn=strlen(bh),pn=strlen(ax);
-    if(wildcard_host){
-        if(bn<=hn+1||bh[bn-hn-1]!='.'||strcasecmp(bh+bn-hn,ah))goto done;
-    }else if(strcasecmp(ah,bh))goto done;
-    if(strcmp(ax,"/")){
-        if(strchr(bx,'%'))goto done;
-        if(ax[pn-1]=='/'){if(strncmp(ax,bx,pn))goto done;}
-        else if(strcmp(ax,bx))goto done;
+    if(eq(t,"*"))return web;
+    if(!t.n||*t.p=='\'')return 0;
+    if(t.p[t.n-1]==':'){ /* a scheme; the secure one is always as good */
+        size_t n=strcspn(url,":");if(n==t.n-1&&!strncasecmp(url,t.p,n))return 1;
+        return (eq(t,"http:")&&web_url_is(url,"https"))||(eq(t,"ws:")&&web_url_is(url,"wss"));
     }
-    ok=1;
-done:
-    curl_free(as);curl_free(bs);curl_free(ah);curl_free(bh);curl_free(ap);curl_free(bp);curl_free(ax);curl_free(bx);
-    if(a)curl_url_cleanup(a);if(b)curl_url_cleanup(b);return ok;
+    if(!web)return 0;
+    char *s=strndup(t.p,t.n),*host=s,*name=NULL;web_url_parts_t u={0};int ok=0;if(!s||web_url_split(url,&u))goto out;
+    char *mark=strstr(s,"://");
+    if(mark){*mark=0;host=mark+3;name=s;size_t n=strlen(u.protocol)-1;if((strlen(name)!=n||strncasecmp(name,u.protocol,n))&&!(!strcasecmp(name,"http")&&!strcmp(u.protocol,"https:"))&&!(!strcasecmp(name,"ws")&&!strcmp(u.protocol,"wss:")))goto out;}
+    else if(web_url_is(page,"https")&&(!strcmp(u.protocol,"http:")||!strcmp(u.protocol,"ws:")))goto out;
+    char *path=strchr(host,'/'),*port;char *keep=NULL;if(path){keep=strdup(path);*path=0;}
+    port=strrchr(host,':');if(port)*port++=0;
+    size_t hn=strlen(host),un=strlen(u.hostname);
+    ok=!strcmp(host,"*")||(!strncmp(host,"*.",2)?un>hn-1&&!strcasecmp(u.hostname+un-(hn-1),host+1):!strcasecmp(host,u.hostname));
+    if(port?strcmp(port,"*")&&atoi(port)!=port_of(&u):*u.port!=0)ok=0;
+    if(ok&&keep&&strcmp(keep,"/")){size_t n=strlen(keep);ok=keep[n-1]=='/'?!strncmp(u.pathname,keep,n):!strcmp(u.pathname,keep);}
+    free(keep);
+out:
+    free(s);web_url_parts_free(&u);return ok;
 }
-static int nonce_valid(span_t t){
-    if(!t.n)return 0;
-    int padding=0;
-    for(size_t i=0;i<t.n;i++){
-        unsigned char c=(unsigned char)t.p[i];
-        if(c=='='){if(++padding>2)return 0;continue;}
-        if(padding || !((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='+'||c=='/'||c=='-'||c=='_'))return 0;
-    }
-    return t.n>(size_t)padding;
-}
-static int allows(span_t list,web_csp_kind_t kind,const char *base,const char *url,
-                  const char *nonce,size_t nonce_len,const char *src,size_t n,int dynamic,const char *integrity,size_t il){
+static int allows(span_t list,web_csp_kind_t kind,const char *page,const web_csp_ask_t *a){
     if(!list.p)return 1;
     if(kind==CSP_EVAL)return has(list,"'unsafe-eval'");
-    int element=kind==CSP_SCRIPT||kind==CSP_STYLE;
-    int strict=kind==CSP_SCRIPT&&has(list,"'strict-dynamic'");
-    int hashes=kind!=CSP_STYLE_ATTR||has(list,"'unsafe-hashes'");
-    int strong=0,inline_match=0,remote_match=0;
-    span_t rest=list,t;
+    if(kind==CSP_WASM)return has(list,"'unsafe-eval'")||has(list,"'wasm-unsafe-eval'");
+    int element=kind==CSP_SCRIPT||kind==CSP_STYLE||kind==CSP_WORKER,attribute=kind==CSP_STYLE_ATTR||kind==CSP_SCRIPT_ATTR,strict=(kind==CSP_SCRIPT||kind==CSP_WORKER)&&has(list,"'strict-dynamic'");
+    int hashes=!attribute||has(list,"'unsafe-hashes'"),strong=0;span_t rest=list,t;
     while((t=token(&rest)).n){
-        if(element&&prefix(t,"'nonce-")&&t.n>8&&t.p[t.n-1]=='\''){
-            strong=1;
-            if(nonce&&nonce_len==t.n-8&&nonce_valid((span_t){t.p+7,t.n-8})&&!memcmp(nonce,t.p+7,nonce_len))inline_match=1;
-            continue;
-        }
-        mbedtls_md_type_t alg;
-        if(t.n>9&&t.p[0]=='\''&&t.p[t.n-1]=='\''&&hash_alg((span_t){t.p+1,t.n-2},&alg)){
-            strong=1;
-            if(!url&&src&&hashes&&digest_matches((span_t){t.p+1,t.n-2},src,n))inline_match=1;
-            continue;
-        }
-        if(url&&!strict&&source_url(t,base,url))remote_match=1;
+        if(prefix(t,"'nonce-")&&t.n>8&&t.p[t.n-1]=='\''){strong=1;if(element&&a->nonce&&strlen(a->nonce)==t.n-8&&!memcmp(a->nonce,t.p+7,t.n-8))return 1;continue;}
+        mbedtls_md_type_t alg;if(t.n>9&&t.p[0]=='\''&&t.p[t.n-1]=='\''&&hash_alg((span_t){t.p+1,t.n-2},&alg)){strong=1;if(!a->url&&a->source&&hashes&&digest_matches((span_t){t.p+1,t.n-2},a->source,a->length))return 1;continue;}
+        if(a->url&&!strict&&source_url(t,page,a->url))return 1;
     }
-    if(url)return remote_match||(element&&inline_match)||(strict&&dynamic)||
-        (kind==CSP_SCRIPT&&integrity_allowed(list,integrity,il));
-    return inline_match||(!strict&&!strong&&has(list,"'unsafe-inline'"));
+    if(a->url)return (strict&&a->dynamic)||(kind==CSP_SCRIPT&&integrity_allowed(list,a->integrity,a->integrity?strlen(a->integrity):0));
+    return (strict&&a->dynamic&&kind==CSP_SCRIPT)||(!strict&&!strong&&has(list,"'unsafe-inline'"));
 }
-static int allow_policy(const web_csp_t *p,web_csp_kind_t kind,const char *base,
-                  const char *url,const char *nonce,size_t nonce_len,const char *source,size_t source_len,int dynamic,const char *integrity,size_t il){
-    if(!p||!p->state)return 1;
-    if(p->state!=1)return 0;
-    span_t all={p->text,strlen(p->text)};
-    while(all.n){
-        span_t policy=segment(&all,',');
-        if(directive(policy,"sandbox").p)return 0;
-        if(url&&scheme(base,"https")&&scheme(url,"http")&&
-           (directive(policy,"upgrade-insecure-requests").p||directive(policy,"block-all-mixed-content").p))return 0;
-        if(!allows(effective(policy,kind),kind,base,url,nonce,nonce_len,source,source_len,dynamic,integrity,il))return 0;
-    }
+int web_csp_allow(const web_csp_t *c,web_csp_kind_t kind,const char *page,const web_csp_ask_t *a){
+    if(c->broken)return 0;
+    span_t all={c->text,c->length};while(all.n)if(!allows(effective(segment(&all,','),kind),kind,page,a))return 0;
     return 1;
-}
-
-int web_csp_allow(const web_csp_t *p,web_csp_kind_t kind,const char *base,const char *url,const char *nonce,size_t nonce_len,const char *source,size_t source_len){
-    return allow_policy(p,kind,base,url,nonce,nonce_len,source,source_len,0,NULL,0);
-}
-int web_csp_allow_script_url(const web_csp_t *p,const char *base,const char *url,const char *nonce,size_t nonce_len,const char *integrity,size_t integrity_len,int dynamic){
-    if(!url)return 0;
-    return allow_policy(p,CSP_SCRIPT,base,url,nonce,nonce_len,NULL,0,dynamic,integrity,integrity_len);
 }

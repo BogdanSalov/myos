@@ -17,7 +17,7 @@ Each has its headers in `include/` (they explain the use) and becomes `/system/l
 - `libinput`: keyboard layouts and Unicode characters (`keymap.h`); `libvtscreen`: a terminal's screen without drawing; `libimage`: PNG ↔ pixels; `libmedia`: WAV, MP3, FLAC (a new format: `format_<x>.c`, a line in media.c, its extension in `apps/music/music.desktop`); `libtls`: a TLS client on Mbed TLS (`mbedtls_myos_config.h`).
 - `libfileops`: whole trees copied, moved, deleted or measured in a thread (Files, the desktop); a program can add its own steps (archives of Files).
 - `libdriver` (drivers in user space, static, no stdio or malloc) and `libdrvclient`: `driver.h`, `driver_client.h`, `driver_ring.h`.
-- `libgui`: see its own CLAUDE.md.
+- `libgui`, `libweb` (web pages): see their own CLAUDE.md.
 
 ## Foreign code
 

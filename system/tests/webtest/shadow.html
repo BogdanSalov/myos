@@ -1,0 +1,20 @@
+<!doctype html><title>Shadow</title><!-- Shadow trees and the top layer. R: "OK" or the checks that failed. -->
+<style>p{color:red}x-card::part(head){background:rgb(0,0,255)}x-card{display:block;border:1px solid}</style>
+<x-card id=c><p id=l>light</p><b slot=title id=s>Title</b></x-card>
+<div id=d><template shadowrootmode=open><style>:host{display:block;padding:7px}span{color:rgb(9,9,9)}</style><span>decl <slot></slot></span></template>inner text</div>
+<button id=b popovertarget=pop>pop</button><div id=pop popover>POP</div><dialog id=dl>Dialog <button id=close>x</button></dialog>
+<script>
+const bad=[],eq=(n,a,b)=>{if(JSON.stringify(a)!==JSON.stringify(b))bad.push(`${n}: ${JSON.stringify(a)}, not ${JSON.stringify(b)}`)},g=(e,k)=>getComputedStyle(e)[k];
+customElements.define('x-card',class extends HTMLElement{constructor(){super();const r=this.attachShadow({mode:'open'});
+ r.innerHTML='<style>:host{color:rgb(0,128,0);margin:5px}:host([big]){padding:20px}p{color:purple}::slotted(b){color:rgb(255,165,0)}:host > h3{margin:0}</style><h3 part="head"><slot name=title>none</slot></h3><p>in</p><div><slot></slot></div>';
+ const s=new CSSStyleSheet;s.replaceSync('div{padding-left:33px}');r.adoptedStyleSheets=[s]}});
+const r=c.shadowRoot,h=r.querySelector('h3');
+eq('colors',[g(l,'color'),g(s,'color'),g(c,'color'),g(r.querySelector('p'),'color'),g(h,'backgroundColor')],['rgb(255, 0, 0)','rgb(255, 165, 0)','rgb(0, 128, 0)','rgb(128, 0, 128)','rgb(0, 0, 255)']);
+eq('sizes',[g(c,'marginTop'),g(h,'marginTop'),g(r.querySelector('div'),'paddingLeft'),l.getBoundingClientRect().left],['5px','0px','33px',47]);
+c.setAttribute('big','');eq('host',[g(c,'paddingTop'),s.assignedSlot.name],['20px','title']);
+eq('declared',[g(d.shadowRoot.querySelector('span'),'color'),g(d,'paddingTop')],['rgb(9, 9, 9)','7px']);
+let path;r.querySelector('p').addEventListener('x',()=>0);c.addEventListener('x',e=>path=[e.target===c,e.composedPath()[0].localName]);r.querySelector('p').dispatchEvent(new Event('x',{bubbles:true,composed:true}));eq('event',path,[true,'p']);
+b.click();eq('popover',[pop.matches(':popover-open'),g(pop,'display')],[true,'block']);pop.hidePopover();eq('hidden',g(pop,'display'),'none');
+dl.showModal();eq('dialog',[dl.open,dl.matches(':modal'),document.elementFromPoint(3,3)===dl||document.elementFromPoint(3,3)===document.documentElement],[true,true,true]);dl.close('v');eq('closed',[dl.open,dl.returnValue],[false,'v']);
+window.R=bad.join('\n')||'OK';
+</script>

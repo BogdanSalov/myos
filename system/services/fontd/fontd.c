@@ -2,7 +2,7 @@
  * fontd: userspace font registry and immutable font-file provider.
  *
  * Discovers fonts in /config/fontd and /assets/fonts and serves read-only
- * VMOs. At boot --console supplies the framebuffer console's glyph masks.
+ * VMOs, one per file for all clients. At boot --console supplies the framebuffer console's glyph masks.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,6 +28,8 @@
 typedef struct font_record {
     font_info_t info;
     char path[256];
+    mx_handle_t vmo;            /* The file as its clients share it, once one asked. */
+    struct timespec changed;    /* The file's time then. */
 } font_record_t;
 
 static font_record_t registry_entries[FONT_MAX_ENTRIES];
@@ -151,6 +153,7 @@ static void scan_font_directory(const char *directory, unsigned depth) {
 
         font_record_t *record = &registry_entries[registry_count++];
         memset(record, 0, sizeof(*record));
+        record->vmo = MX_HANDLE_INVALID;
         record->info.id = id;
         record->info.size = (uint64_t)st.st_size;
         record->info.format = format;
@@ -167,6 +170,9 @@ static void scan_font_directory(const char *directory, unsigned depth) {
 }
 
 static void scan_fonts(void) {
+    for(uint32_t i = 0; i < registry_count; i++)
+        if(registry_entries[i].vmo != MX_HANDLE_INVALID)
+            mx_handle_close(registry_entries[i].vmo);
     registry_count = 0;
     /* Support both the documented configuration location and packaged assets.
      * Walk subdirectories so families such as noto-sans/regular.ttf are found. */
@@ -278,12 +284,35 @@ static mx_status_t load_font(font_record_t *record, mx_handle_t *out) {
         return MX_ERR_INVALID_ARGS;
     }
     gui_font_destroy(font);
-    printf("fontd: served '%s' as read-only VMO (%llu bytes)\n",
+    printf("fontd: loaded '%s' as read-only VMO (%llu bytes)\n",
            record->path, (unsigned long long)st.st_size);
     *out = readonly;
     record->info.size = (uint64_t)st.st_size;
     return MX_OK;
 }
+
+/* All clients map the same read-only memory. A file that was replaced is read
+ * again; who has the old one keeps it. */
+static mx_status_t share_font(font_record_t *record, mx_handle_t *out) {
+    struct stat st;
+    *out = MX_HANDLE_INVALID;
+    if(stat(record->path, &st) != 0)
+        return MX_ERR_NOT_FOUND;
+    if(record->vmo != MX_HANDLE_INVALID &&
+       ((uint64_t)st.st_size != record->info.size || st.st_mtim.tv_sec != record->changed.tv_sec ||
+        st.st_mtim.tv_nsec != record->changed.tv_nsec)) {
+        mx_handle_close(record->vmo);
+        record->vmo = MX_HANDLE_INVALID;
+    }
+    if(record->vmo == MX_HANDLE_INVALID) {
+        mx_status_t status = load_font(record, &record->vmo);
+        if(status != MX_OK)
+            return status;
+        record->changed = st.st_mtim;
+    }
+    return mx_handle_duplicate(record->vmo, MX_RIGHT_READ | MX_RIGHT_MAP | MX_RIGHT_DUPLICATE | MX_RIGHT_TRANSFER, out);
+}
+
 static void reply_header(font_reply_t *reply, uint32_t op, mx_status_t status) {
     memset(reply, 0, sizeof(*reply));
     reply->version = FONT_PROTOCOL_VERSION;
@@ -335,7 +364,7 @@ static int serve_request(mx_handle_t channel) {
         if(record == 0) {
             reply.status = MX_ERR_NOT_FOUND;
         } else {
-            status = load_font(record, &result_handle);
+            status = share_font(record, &result_handle);
             reply.status = status;
             if(status == MX_OK)
                 reply.data.opened = record->info;
