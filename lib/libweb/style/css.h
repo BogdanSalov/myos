@@ -339,6 +339,7 @@ typedef struct {
 } css_sheet_t;
 css_sheet_t *css_sheet_parse(const char *text,size_t,const char *base); /* the text is copied */
 void css_sheet_free(css_sheet_t *);
+char *css_media_text(const char *,size_t,const css_media_t *); /* the query in its normal form; free() */
 int css_media_match(const char *,size_t,const css_media_t *);
 int css_supports_condition(const char *,size_t); /* what stands after @supports */
 /* width and height <0: the container has no such size. */

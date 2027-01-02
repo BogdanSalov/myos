@@ -30,12 +30,13 @@ static int feature_value(const query_t *q,const char *name,size_t n,double *v){ 
     default:return 0;
     }
 }
-static int query_number(const query_t *q,css_cur_t *c,double *v){
+static int query_number(const query_t *q,css_cur_t *c,int want,double *v){ /* want: what feature_value() said, 0 anything */
     css_env_t e={.em=q->container?q->em:16,.rem=16,.vw=q->media?q->media->width:0,.vh=q->media?q->media->height:0};web_arena_t a={0};e.arena=&a;
     css_value_t x;int kind,ok=css_read_number(c,&e,&kind,&x);
     if(ok){*v=x.n;if(kind==1){css_len_t l=css_compute_len(&x,&e);*v=l.px;}}
     web_arena_free(&a);
     if(ok&&kind==0&&css_delim(c,'/')){css_value_t d;if(!css_read_number(c,&e,&kind,&d)||d.n==0)return 0;*v/=d.n;}
+    if(ok&&want&&!(*v==0&&kind==0))ok=want==1?kind==1:want==3?kind==5:kind==0;
     return ok;
 }
 static char comparison(css_cur_t *c){
@@ -54,17 +55,15 @@ static int feature(const query_t *q,css_cur_t c){ /* 1 true, 0 false, -1 unknown
         int kind=feature_value(q,s,n,&v);
         if(css_end(c)){
             if(kind)return v!=0;
-            static const char yes[]="hover|any-hover|pointer|any-pointer|update|scripting|overflow-block|dynamic-range|color-gamut|-webkit-transform-3d|-webkit-transform-2d|-webkit-animation|-webkit-transition";
-            int k=css_keyword(&t,yes);if(k<2&&k>=0)return !q->media->touch;
-            if(k==5)return q->media->scripting;
-            if(k>=0)return 1;
-            return css_keyword(&t,"prefers-reduced-motion")>=0?q->media->reduced_motion:css_keyword(&t,"prefers-contrast|prefers-reduced-data|prefers-reduced-transparency|inverted-colors|forced-colors")>=0?0:-1;
+            static const char yes[]="hover|any-hover|pointer|any-pointer|scripting|prefers-reduced-motion|update|overflow-block|overflow-inline|dynamic-range|color-gamut|display-mode|prefers-color-scheme|orientation|device-posture|-webkit-transform-3d";
+            int k=css_keyword(&t,yes);if(k==0||k==1)return !q->media->touch;
+            return k==4?q->media->scripting:k==5?q->media->reduced_motion:k>=0?1:css_keyword(&t,"prefers-contrast|prefers-reduced-transparency|forced-colors")>=0?0:-1;
         }
         if(css_delim(&c,':')){
-            if(kind){if(!query_number(q,&c,&a)||!css_end(c))return -1;return compare(v,edge?(char)edge:'=',a);}
+            if(kind){if(!query_number(q,&c,kind,&a)||!css_end(c))return -1;return compare(v,edge?(char)edge:'=',a);}
             css_tok_t w=css_next_solid(&c);if(w.t!=CSS_T_IDENT&&w.t!=CSS_T_NUM)return -1;
             const css_media_t *m=q->media;
-            switch(css_keyword(&t,"orientation|hover|any-hover|pointer|any-pointer|prefers-color-scheme|prefers-reduced-motion|prefers-contrast|prefers-reduced-data|prefers-reduced-transparency|inverted-colors|forced-colors|display-mode|scripting|update|overflow-block|overflow-inline|color-gamut|dynamic-range|video-dynamic-range|scan|transform-3d|-webkit-transform-3d|environment-blending|nav-controls|prefers-color")){
+            switch(css_keyword(&t,"orientation|hover|any-hover|pointer|any-pointer|prefers-color-scheme|prefers-reduced-motion|prefers-contrast|?|prefers-reduced-transparency|?|forced-colors|display-mode|scripting|update|overflow-block|overflow-inline|color-gamut|dynamic-range|?|device-posture|?|-webkit-transform-3d|environment-blending|nav-controls|prefers-color")){
             case 0:{double ow=q->container?q->w:m->width,oh=q->container?q->h:m->height;if(oh<0)return -1;return css_is(&w,"portrait")?oh>=ow:css_is(&w,"landscape")?ow>oh:-1;}
             case 1:case 2:return css_is(&w,"hover")?!m->touch:css_is(&w,"none")?m->touch:-1;
             case 3:case 4:return css_is(&w,"fine")?!m->touch:css_is(&w,"coarse")?m->touch:css_is(&w,"none")?0:-1;
@@ -78,21 +77,22 @@ static int feature(const query_t *q,css_cur_t c){ /* 1 true, 0 false, -1 unknown
             case 15:case 16:return css_is(&w,"scroll");
             case 17:return css_is(&w,"srgb");
             case 18:case 19:return css_is(&w,"standard");
-            case 20:return css_is(&w,"progressive");
-            case 21:case 22:return 0;
+            case 20:return css_is(&w,"continuous");
+            case 22:return w.t==CSS_T_NUM?w.v==1:-1;
             default:return -1;
             }
         }
         char op=comparison(&c);
-        if(op&&kind){if(!query_number(q,&c,&a)||!css_end(c))return -1;return compare(v,op,a);}
+        if(op&&kind){if(!query_number(q,&c,kind,&a)||!css_end(c))return -1;return compare(v,op,a);}
         if(!op||kind)return -1;
     }
     /* 400px <= width [<= 700px] */
-    c=start;if(!query_number(q,&c,&a))return -1;
-    char op=comparison(&c);t=css_next_solid(&c);if(!op||t.t!=CSS_T_IDENT||!feature_value(q,t.s,t.n,&v))return -1;
+    int kind;c=start;if(!query_number(q,&c,0,&a))return -1;
+    char op=comparison(&c);t=css_next_solid(&c);if(!op||t.t!=CSS_T_IDENT||!(kind=feature_value(q,t.s,t.n,&v)))return -1;
+    css_cur_t first=start;if(!query_number(q,&first,kind,&a))return -1;
     if(!compare(a,op,v))return 0;
     if(css_end(c))return 1;
-    op=comparison(&c);if(!op||!query_number(q,&c,&b)||!css_end(c))return -1;
+    op=comparison(&c);if(!op||!query_number(q,&c,kind,&b)||!css_end(c))return -1;
     return compare(v,op,b);
 }
 static int style_query(const query_t *q,css_cur_t c){ /* style(--name: value) */
@@ -142,6 +142,51 @@ int css_media_match(const char *s,size_t n,const css_media_t *m){
         {int v=condition(&q,&c,0);if(v==1&&css_end(c))return 1;}
     next:if(!css_delim(&all,','))return 0;
     }
+}
+/* ---- their text ---- */
+typedef struct { char *s; size_t n,cap; } text_t;
+static void put(text_t *o,const char *s,size_t n){if(o->n+n+1>o->cap){size_t k=(o->n+n)*2+64;char *p=realloc(o->s,k);if(!p)return;o->s=p;o->cap=k;}memcpy(o->s+o->n,s,n);o->n+=n;o->s[o->n]=0;}
+static void low(text_t *o,const char *s,size_t n){size_t at=o->n;put(o,s,n);for(size_t i=at;i<o->n;i++)if(o->s[i]>='A'&&o->s[i]<='Z')o->s[i]=(char)(o->s[i]+32);}
+static void condition_text(text_t *o,const query_t *q,css_cur_t c){
+    for(int first=1;;first=0){
+        css_skip_ws(&c);css_cur_t at=c;css_tok_t t=css_next(&c);if(t.t==CSS_T_END)return;
+        if(!first)put(o," ",1);
+        if(t.t==CSS_T_IDENT){low(o,t.s,t.n);continue;}
+        if(t.t!=CSS_T_DELIM||t.c!='('){if(t.t==CSS_T_FUNC)css_block(&c,')');put(o,at.p,(size_t)(c.p-at.p));continue;}
+        css_cur_t in=css_block(&c,')'),k=in;css_tok_t f=css_next_solid(&k);put(o,"(",1);
+        if((f.t==CSS_T_DELIM&&f.c=='(')||(f.t==CSS_T_IDENT&&css_is(&f,"not")))condition_text(o,q,in);
+        else if(feature(q,in)<0)put(o,in.p,(size_t)(in.end-in.p));
+        else{
+            k=in;int ratio=0;for(css_tok_t x=css_next(&k);x.t!=CSS_T_END;x=css_next(&k))if(x.t==CSS_T_IDENT&&x.n>=12&&!strncasecmp(x.s+x.n-12,"aspect-ratio",12))ratio=1;
+            for(;;){
+                css_skip_ws(&in);css_cur_t from=in;css_tok_t x=css_next(&in);if(x.t==CSS_T_END)break;
+                if(x.t==CSS_T_IDENT)low(o,x.s,x.n);
+                else if(x.t==CSS_T_DELIM&&x.c==':')put(o,": ",2);
+                else if(x.t==CSS_T_DELIM&&(x.c=='<'||x.c=='>'||x.c=='=')){if(o->s[o->n-1]!=' ')put(o," ",1);put(o,&x.c,1);if(x.c!='='&&in.p<in.end&&*in.p=='='){in.p++;put(o,"=",1);}put(o," ",1);}
+                else{
+                    if(x.t==CSS_T_FUNC)css_block(&in,')');
+                    char *v=css_tidy(from.p,(size_t)(in.p-from.p),CSS_TIDY_LOWER,NULL);if(v)put(o,v,strlen(v));free(v);
+                    if(ratio){if(css_delim(&in,'/')){css_skip_ws(&in);from=in;css_next(&in);put(o," / ",3);put(o,from.p,(size_t)(in.p-from.p));}else put(o," / 1",4);}
+                }
+            }
+        }
+        put(o,")",1);
+    }
+}
+char *css_media_text(const char *s,size_t n,const css_media_t *m){ /* as browsers write it; free() */
+    css_cur_t all={s,s+n};query_t q={.media=m};text_t o={0};if(css_end(all))return strdup("");
+    do{
+        css_cur_t c=all;if(o.n)put(&o,", ",2);
+        for(;;){css_cur_t k=all;css_tok_t t=css_next_solid(&k);if(t.t==CSS_T_END||(t.t==CSS_T_DELIM&&t.c==','))break;if(t.t==CSS_T_FUNC||(t.t==CSS_T_DELIM&&t.c=='('))css_block(&k,')');all=k;}
+        c.end=all.p;size_t from=o.n;css_cur_t k=c;css_tok_t t=css_next_solid(&k);int ok=0;
+        if(t.t==CSS_T_IDENT&&(css_is(&t,"not")||css_is(&t,"only"))){css_cur_t z=k;css_tok_t u=css_next_solid(&z);if(u.t==CSS_T_IDENT){low(&o,t.s,t.n);put(&o," ",1);t=u;k=z;}}
+        if(t.t==CSS_T_IDENT&&!css_is(&t,"not")){
+            static const char never[]="and|or|not|only|layer";ok=css_keyword(&t,never)<0;low(&o,t.s,t.n);
+            if(ok&&!css_end(k)){ok=css_take(&k,"and");css_cur_t z=k;if(ok)ok=condition(&q,&z,0)!=-2&&css_end(z);if(ok){put(&o," and ",5);condition_text(&o,&q,k);}}
+        }else{css_cur_t z=c;ok=condition(&q,&z,0)!=-2&&css_end(z);if(ok)condition_text(&o,&q,c);}
+        if(!ok){o.n=from;put(&o,"not all",7);}
+    }while(css_delim(&all,','));
+    return o.s?o.s:strdup("");
 }
 int css_container_match(const char *s,size_t n,float w,float h,float em,const css_vars_t *vars){
     static const css_media_t none={.width=1024,.height=768,.dppx=1};

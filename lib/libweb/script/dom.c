@@ -475,6 +475,7 @@ FN(custom){WEB_SCRIPT(c);NODE_ARG(0,k);web_extra_t *e=web_extra(k);if(e){static 
 /* ---- places ---- */
 static JSValue numbers(JSContext *c,int count,const double *v){JSValue r=JS_NewArray(c);for(int i=0;i<count;i++)JS_SetPropertyUint32(c,r,(uint32_t)i,JS_NewFloat64(c,v[i]));return r;}
 FN(rect){WEB_SCRIPT(c);NODE_ARG(0,k);p=page_of(k);web_page_update(p);web_rect_t r={0};web_page_rect(p,k,&r);double v[4]={r.x,r.y,r.w,r.h};return numbers(c,4,v);}
+FN(svg_box){WEB_SCRIPT(c);NODE_ARG(0,k);p=page_of(k);web_page_update(p);web_matrix_t m;float b[4];if(!web_page_svg(p,k,&m,b))return JS_NULL;double v[10]={b[0],b[1],b[2]-b[0],b[3]-b[1],m.a,m.b,m.c,m.d,m.e,m.f};return numbers(c,10,v);} /* -> x, y, width and height in itself, then the matrix to the window */
 FN(size_of_box){ /* -> width and height of the content, of the border box, padding left and top: for ResizeObserver */
     WEB_SCRIPT(c);NODE_ARG(0,k);p=page_of(k);web_page_update(p);const web_box_t *b=p->tree?web_tree_box(p->tree,k):NULL;double v[6]={0};
     if(k->ns==LXB_NS_SVG&&k->local_name!=LXB_TAG_SVG){web_rect_t r={0};web_page_rect(p,k,&r);v[0]=v[2]=r.w;v[1]=v[3]=r.h;}
@@ -610,7 +611,7 @@ static const JSCFunctionListEntry class_list[]={{"className",JS_PROP_CONFIGURABL
 static const JSCFunctionListEntry own[]={
     JS_CFUNC_DEF("token",4,token),JS_CFUNC_DEF("list",3,list_new),JS_CFUNC_DEF("listOf",0,list_of),JS_CFUNC_DEF("fragment",3,fragment_of),JS_CFUNC_DEF("doctype",3,create_doctype),JS_CFUNC_DEF("doctypeInfo",1,doctype_info),JS_CFUNC_DEF("newDocument",1,new_document),
     JS_CFUNC_DEF("attachShadow",1,attach_shadow),JS_CFUNC_DEF("top",2,top_layer),JS_CFUNC_DEF("slotOf",1,slot_of),JS_CFUNC_DEF("shadow",1,shadow_of),JS_CFUNC_DEF("host",1,host_of),JS_CFUNC_DEF("path",3,event_path),JS_CFUNC_DEF("proto",2,set_proto),JS_CFUNC_DEF("named",1,named_object),JS_CFUNC_DEF("svgNames",1,svg_names),JS_CFUNC_DEF("size",1,size_of_box),JS_CFUNC_DEF("seen",10,seen),JS_CFUNC_DEF("listen",2,listen),JS_CFUNC_DEF("watch",2,watch),JS_CFUNC_DEF("custom",2,custom),
-    JS_CFUNC_DEF("rect",1,rect),JS_CFUNC_DEF("rects",1,rects),JS_CFUNC_DEF("textRects",3,text_rects),JS_CFUNC_DEF("offsetParent",1,offset_parent_of),JS_CFUNC_DEF("scrollTo",3,scroll_to),JS_CFUNC_DEF("reveal",2,reveal),JS_CFUNC_DEF("atPoint",3,at_point),
+    JS_CFUNC_DEF("rect",1,rect),JS_CFUNC_DEF("svgBox",1,svg_box),JS_CFUNC_DEF("rects",1,rects),JS_CFUNC_DEF("textRects",3,text_rects),JS_CFUNC_DEF("offsetParent",1,offset_parent_of),JS_CFUNC_DEF("scrollTo",3,scroll_to),JS_CFUNC_DEF("reveal",2,reveal),JS_CFUNC_DEF("atPoint",3,at_point),
     JS_CFUNC_DEF("focus",1,focus_node),JS_CFUNC_DEF("blur",1,blur_node),JS_CFUNC_DEF("active",1,active_node),JS_CFUNC_DEF("fieldCommand",3,field_command),JS_CFUNC_DEF("find",2,find_text),JS_CFUNC_DEF("dateRead",2,date_read),JS_CFUNC_DEF("dateWrite",2,date_write),JS_CFUNC_DEF("pick",1,pick),JS_CFUNC_DEF("visibleText",1,visible_text),JS_CFUNC_DEF("selection",0,get_selection),JS_CFUNC_DEF("select",4,set_selection),JS_CFUNC_DEF("selectedText",0,selected_text)};
 static const JSCFunctionListEntry content_list[]={JS_CGETSET_DEF("content",get_content,NULL)};
 void web_add_dom(JSContext *c,JSValue to){

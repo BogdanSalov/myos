@@ -135,6 +135,7 @@ int web_snap_stays(web_page_t *,const web_node_t *,int axis); /* overscroll-beha
 void web_snap_edges(web_page_t *,const web_node_t *,int padding,float w,float h,float edge[4]); /* scroll-margin or scroll-padding */
 void web_page_reveal(web_page_t *,const web_node_t *,int block); /* scrollIntoView: 0 nearest, 1 start, 2 center, 3 end */
 int web_page_fragment(web_page_t *,const char *hash); /* goes to #id; 0: not there */
+int web_page_svg(web_page_t *,const web_node_t *,web_matrix_t *,float box[4]); /* of a node in a drawing: its own area and the matrix to the window; 0: it is no such node */
 int web_page_rect(web_page_t *,const web_node_t *,web_rect_t *); /* in the window, CSS pixels; update first */
 void web_page_log(web_page_t *,const char *level,const char *format,...) __attribute__((format(printf,3,4)));
 void web_page_navigate(web_page_t *,const char *url,const char *target,int replace,const web_load_request_t *post); /* a link, a form or location= */

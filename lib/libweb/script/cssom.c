@@ -272,6 +272,7 @@ FN(override){ /* (element, key, declarations or null) */
     char *t=JS_IsNull(ARG(2))?NULL:web_js_dup(c,ARG(2));web_anims_override(k->owner_document->user,k,key,t);free(t);return JS_UNDEFINED;
 }
 /* ---- the rest ---- */
+FN(media_text){WEB_SCRIPT(c);size_t k;const char *t=web_str(c,ARG(0),&k);if(!t)return JS_EXCEPTION;css_media_t m=web_page_media(p);char *r=css_media_text(t,k,&m);JS_FreeCString(c,t);return web_take_str(c,r);}
 FN(media){WEB_SCRIPT(c);size_t k;const char *t=web_str(c,ARG(0),&k);if(!t)return JS_EXCEPTION;css_media_t m=web_page_media(p);int ok=!k||css_media_match(t,k,&m);JS_FreeCString(c,t);return JS_NewBool(c,ok);}
 FN(color){ /* text -> 0xAARRGGBB or null, for canvas */
     (void)self;size_t k;const char *t=web_str(c,ARG(0),&k);if(!t)return JS_EXCEPTION;
@@ -297,7 +298,7 @@ FN(font_add){
 FN(font_check){WEB_SCRIPT(c);return JS_NewInt32(c,p->fonts_loading);}
 static void ids(void){JS_NewClassID(&sheet_class);}
 static const JSCFunctionListEntry own[]={
-    JS_CFUNC_DEF("decls",1,decls),JS_CFUNC_DEF("decl",2,decl),JS_CFUNC_DEF("longhands",1,longhands),JS_CFUNC_DEF("canonical",1,canonical),JS_CFUNC_DEF("kept",0,kept_names),JS_CFUNC_DEF("declValue",2,decl_value),JS_CFUNC_DEF("properties",0,property_names),JS_CFUNC_DEF("supports",1,supports),JS_CFUNC_DEF("computed",3,computed),
+    JS_CFUNC_DEF("decls",1,decls),JS_CFUNC_DEF("decl",2,decl),JS_CFUNC_DEF("mediaText",1,media_text),JS_CFUNC_DEF("longhands",1,longhands),JS_CFUNC_DEF("canonical",1,canonical),JS_CFUNC_DEF("kept",0,kept_names),JS_CFUNC_DEF("declValue",2,decl_value),JS_CFUNC_DEF("properties",0,property_names),JS_CFUNC_DEF("supports",1,supports),JS_CFUNC_DEF("computed",3,computed),
     JS_CFUNC_DEF("rules",1,rules),JS_CFUNC_DEF("sheetNew",0,sheet_new),JS_CFUNC_DEF("sheetInfo",1,sheet_info),JS_CFUNC_DEF("sheetWrite",4,sheet_write),JS_CFUNC_DEF("sheetAdd",2,sheet_add),JS_CFUNC_DEF("selectorOk",1,selector_ok),JS_CFUNC_DEF("ease",2,ease),JS_CFUNC_DEF("mix",4,mix),JS_CFUNC_DEF("override",3,override),JS_CFUNC_DEF("sheetNodes",0,sheet_nodes),JS_CFUNC_DEF("adopt",1,adopt),
     JS_CFUNC_DEF("media",1,media),JS_CFUNC_DEF("color",1,color),JS_CFUNC_DEF("cssEscape",1,escape),JS_CFUNC_DEF("fontAdd",5,font_add),JS_CFUNC_DEF("fontsLoading",0,font_check)};
 void web_add_cssom(JSContext *c,JSValue to){static pthread_once_t once=PTHREAD_ONCE_INIT;pthread_once(&once,ids);WEB_LIST(c,to,own);}

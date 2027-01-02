@@ -97,5 +97,7 @@ web_svg_t *web_svg_parse(const char *,size_t);
 void web_svg_free(web_svg_t *); /* only what web_svg_parse() gave */
 void web_svg_size(const web_svg_t *,float *w,float *h,float *ratio); /* 0: not said */
 web_image_t *web_svg_render(const web_svg_t *,web_fonts_t *,int w,int h);
+/* A shape, text or group of it: what it covers without strokes, and how that lies in the box of the drawing (w x h); 0: it isn't drawn */
+int web_svg_bounds(const web_svg_t *,web_fonts_t *,const lxb_dom_node_t *,float w,float h,web_matrix_t *,float box[4]);
 void web_svg_draw(web_paint_t *,const web_svg_t *,float w,float h,const web_matrix_t *);
 #endif

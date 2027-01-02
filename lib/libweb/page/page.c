@@ -423,8 +423,20 @@ int web_page_draw(web_page_t *p,web_surface_t *to){
     web_scene_draw(p->scene,to,NULL,&look);web_input_bars(p,to);web_page_want_fonts(p);p->painted=1;return 1;
 }
 /* ---- places and scrolling ---- */
+int web_page_svg(web_page_t *p,const web_node_t *n,web_matrix_t *m,float box[4]){
+    if(!p->scene||!p->tree||n->type!=LXB_DOM_NODE_TYPE_ELEMENT||n->ns!=LXB_NS_SVG)return 0;
+    const web_node_t *top=n;const web_box_t *b=NULL;while(top&&top->ns==LXB_NS_SVG&&!(b=web_tree_box(p->tree,top)))top=top->parent;
+    web_rect_t r;if(!b||!b->svg||!web_page_rect(p,top,&r))return 0;
+    float w=b->w-box_hpad(b),h=b->h-box_vpad(b);if(!web_svg_bounds(b->svg,p->fonts,n==top?NULL:n,w,h,m,box))return 0;
+    double sx=b->w>0?r.w/b->w:1,sy=b->h>0?r.h/b->h:1;*m=web_matrix_mul((web_matrix_t){sx,0,0,sy,r.x+(b->border[3]+b->padding[3])*sx,r.y+(b->border[0]+b->padding[0])*sy},*m);return 1;
+}
 int web_page_rect(web_page_t *p,const web_node_t *n,web_rect_t *o){
     if(!p->scene)return 0;
+    if(n->ns==LXB_NS_SVG&&!web_tree_box(p->tree,n)){
+        web_matrix_t m;float b[4];if(!web_page_svg(p,n,&m,b))return 0;
+        web_path_t q={0};web_path_rect(&q,b[0],b[1],b[2]-b[0],b[3]-b[1]);float d[4]={0};web_path_bounds(&q,&m,d);web_path_free(&q);if(b[2]<=b[0]&&b[3]<=b[1]){double x,y;web_matrix_point(&m,b[0],b[1],&x,&y);d[0]=d[2]=(float)x;d[1]=d[3]=(float)y;}
+        *o=(web_rect_t){d[0],d[1],d[2]-d[0],d[3]-d[1]};return 1;
+    }
     web_look_t look=web_page_look(p);float x0=INFINITY,y0=INFINITY,x1=-INFINITY,y1=-INFINITY;int any=0;
     for(const web_box_t *b=web_tree_box(p->tree,n);b;b=b->same){web_rect_t r;if(!web_scene_rect(p->scene,&look,b,&r))continue;any=1;x0=min_f(x0,r.x);y0=min_f(y0,r.y);x1=max_f(x1,r.x+r.w);y1=max_f(y1,r.y+r.h);}
     if(any)*o=(web_rect_t){x0,y0,x1-x0,y1-y0};

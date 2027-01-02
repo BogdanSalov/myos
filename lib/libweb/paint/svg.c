@@ -306,14 +306,23 @@ void web_svg_size(const web_svg_t *g,float *w,float *h,float *ratio){*w=g->has_w
 /* ---- drawing ---- */
 static void draw(web_paint_t *,const node_t *,web_matrix_t);
 static void draw_all(web_paint_t *p,const node_t *n,web_matrix_t m){for(;n;n=n->next)draw(p,n,m);}
-static int bounds(const node_t *n,const web_matrix_t *m,float o[4]){ /* of the shapes in it, without strokes */
+typedef void (*span_fn)(void *,const span_t *,float x,float y,float ascent,float descent,float width);
+static void each_span(web_fonts_t *,const node_t *,span_fn,void *);
+typedef struct { const web_matrix_t *m; float *o; int any; } area_t;
+static void span_area(void *ctx,const span_t *s,float x,float y,float a,float d,float w){
+    (void)s;area_t *k=ctx;web_path_t q={0};float b[4];web_path_rect(&q,x,y-a,w,a+d);
+    if(web_path_bounds(&q,k->m,b)){if(!k->any){memcpy(k->o,b,sizeof(b));k->any=1;}else{k->o[0]=min_f(k->o[0],b[0]);k->o[1]=min_f(k->o[1],b[1]);k->o[2]=max_f(k->o[2],b[2]);k->o[3]=max_f(k->o[3],b[3]);}}
+    web_path_free(&q);
+}
+static int bounds(web_fonts_t *f,const node_t *n,const web_matrix_t *m,float o[4]){ /* of the shapes and, with fonts, of the text in it, without strokes */
     int any=0;web_matrix_t k=web_matrix_mul(*m,n->m);float b[4];
     if(n->type==NODE_SHAPE)return web_path_bounds(&n->path,&k,o);
     if(n->type==NODE_IMAGE){web_path_t p={0};web_path_rect(&p,n->x,n->y,n->w,n->h);any=web_path_bounds(&p,&k,o);web_path_free(&p);return any;}
-    for(const node_t *c=n->first;c;c=c->next)if(bounds(c,&k,b)){if(!any){memcpy(o,b,sizeof(b));any=1;}else{o[0]=min_f(o[0],b[0]);o[1]=min_f(o[1],b[1]);o[2]=max_f(o[2],b[2]);o[3]=max_f(o[3],b[3]);}}
+    if(n->type==NODE_TEXT){area_t a={&k,o,0};if(f)each_span(f,n,span_area,&a);return a.any;}
+    for(const node_t *c=n->first;c;c=c->next)if(bounds(f,c,&k,b)){if(!any){memcpy(o,b,sizeof(b));any=1;}else{o[0]=min_f(o[0],b[0]);o[1]=min_f(o[1],b[1]);o[2]=max_f(o[2],b[2]);o[3]=max_f(o[3],b[3]);}}
     return any;
 }
-static int own_bounds(const node_t *n,float o[4]){node_t q=*n;q.m=(web_matrix_t)WEB_IDENTITY;web_matrix_t one=WEB_IDENTITY;return bounds(&q,&one,o);}
+static int own_bounds(const node_t *n,float o[4]){node_t q=*n;q.m=(web_matrix_t)WEB_IDENTITY;web_matrix_t one=WEB_IDENTITY;return bounds(NULL,&q,&one,o);}
 static void fill_with(web_paint_t *p,const web_path_t *path,const web_matrix_t *m,int even,const paint_t *t,float alpha,const float box[4]){
     if(t->type==PAINT_COLOR){web_brush_t b=web_brush_color(t->color);b.alpha=alpha;web_fill_path(p->to,&p->clip,path,m,even,&b,WEB_OP_OVER);return;}
     web_matrix_t inv;float w=box[2]-box[0],h=box[3]-box[1];
@@ -369,8 +378,8 @@ static void markers(web_paint_t *p,const node_t *n,web_matrix_t m){
         if(!next&&q->cmd[i]!='M'&&n->marker[2])mark(p,n->marker[2],x,y,z,width,m);
     }
 }
-static void text(web_paint_t *p,const node_t *n,web_matrix_t m){
-    float x=0,y=0;web_fonts_t *f=p->p?p->p->fonts:NULL;if(!f)return;
+static void each_span(web_fonts_t *f,const node_t *n,span_fn fn,void *ctx){
+    float x=0,y=0;
     for(unsigned i=0;i<n->span_count;){
         /* One chunk: up to the next span with a place of its own. */
         unsigned e=i+1;while(e<n->span_count&&!n->spans[e].has_x&&!n->spans[e].has_y)e++;
@@ -379,15 +388,20 @@ static void text(web_paint_t *p,const node_t *n,web_matrix_t m){
         float w=0;for(unsigned k=i;k<e;k++){const span_t *s=&n->spans[k];size_t len=s->length;if(k+1==n->span_count)while(len&&s->text[len-1]==' ')len--;w+=s->dx+web_font_width(f,s->style,s->text,len)+s->style->letter_spacing*(float)len;}
         int an=n->spans[i].style->text_anchor;x-=an==1?w/2:an==2?w:0;
         for(;i<e;i++){
-            const span_t *s=&n->spans[i];x+=s->dx;y+=s->dy;if(s->style->visibility)continue;
+            const span_t *s=&n->spans[i];x+=s->dx;y+=s->dy;
             float a,d,l,xh,at=y;web_font_metrics(f,s->style,&a,&d,&l,&xh);switch(s->style->dominant_baseline){case 1:at+=xh/2;break;case 2:at+=(a-d)/2;break;case 3:at+=a*0.8f;break;case 4:case 9:at+=a;break;case 5:case 8:case 10:at-=d;break;case 6:at+=a/2;break;default:break;}
-            web_path_t q={0};
-            if(s->fill.type==PAINT_COLOR&&s->stroke.type==PAINT_NONE){web_brush_t b=web_brush_color(s->fill.color);b.alpha=s->style->fill_opacity*(n->still?1:n->style->opacity);web_font_draw(f,p->to,&p->clip,&m,s->style,s->text,s->length,x,at,NULL,&b,WEB_OP_OVER);}
-            else{web_font_path(f,s->style,s->text,s->length,x,at,NULL,&q);float box[4]={0};web_path_bounds(&q,NULL,box);if(s->fill.type)fill_with(p,&q,&m,0,&s->fill,s->style->fill_opacity,box);if(s->stroke.type)stroke_with(p,&q,&m,s->style,&s->stroke,s->style->stroke_opacity,box,0);web_path_free(&q);}
-            x+=web_font_width(f,s->style,s->text,s->length)+s->style->letter_spacing*(float)s->length;
+            float wide=web_font_width(f,s->style,s->text,s->length)+s->style->letter_spacing*(float)s->length;fn(ctx,s,x,at,a,d,wide);x+=wide;
         }
     }
 }
+typedef struct { web_paint_t *p; const node_t *n; const web_matrix_t *m; } letters_t;
+static void draw_span(void *ctx,const span_t *s,float x,float y,float a,float d,float w){
+    letters_t *c=ctx;web_paint_t *p=c->p;const node_t *n=c->n;const web_matrix_t *m=c->m;web_fonts_t *f=p->p->fonts;(void)a;(void)d;(void)w;if(s->style->visibility)return;
+    web_path_t q={0};
+    if(s->fill.type==PAINT_COLOR&&s->stroke.type==PAINT_NONE){web_brush_t b=web_brush_color(s->fill.color);b.alpha=s->style->fill_opacity*(n->still?1:n->style->opacity);web_font_draw(f,p->to,&p->clip,m,s->style,s->text,s->length,x,y,NULL,&b,WEB_OP_OVER);}
+    else{web_font_path(f,s->style,s->text,s->length,x,y,NULL,&q);float box[4]={0};web_path_bounds(&q,NULL,box);if(s->fill.type)fill_with(p,&q,m,0,&s->fill,s->style->fill_opacity,box);if(s->stroke.type)stroke_with(p,&q,m,s->style,&s->stroke,s->style->stroke_opacity,box,0);web_path_free(&q);}
+}
+static void text(web_paint_t *p,const node_t *n,web_matrix_t m){letters_t c={p,n,&m};if(p->p&&p->p->fonts)each_span(p->p->fonts,n,draw_span,&c);}
 static void image(web_paint_t *p,const node_t *n,web_matrix_t m){
     if(!p->p||!p->p->image||!n->href||n->w<=0||n->h<=0)return;
     double s=web_matrix_scale(&m);web_image_t *im=p->p->image(p->p->ctx,n->dom,n->href,(int)ceil(n->w*s),(int)ceil(n->h*s));if(!im)return;
@@ -433,7 +447,7 @@ static void draw(web_paint_t *p,const node_t *n,web_matrix_t m){
         web_clip_t c=p->clip,whole=c;web_surface_t u;float b[4];
         float box[4]={0};if(n->filter){own_bounds(n,box);if(!web_svg_filter_region(n->filter,box,&m,&c)){p->clip=keep;free(own);return;}}
         else if(!s->filter&&own_bounds(n,b)&&!n->mask){ /* not bigger than it has to be */
-            node_t q=*n;q.m=(web_matrix_t)WEB_IDENTITY;if(bounds(&q,&m,b)){float e=(css_len(&s->stroke_width,0)*max_f(s->miter,2)+40)*(float)web_matrix_scale(&m)+2;if(n->type!=NODE_GROUP)c=web_clip_rect(c,(int)floorf(b[0]-e),(int)floorf(b[1]-e),(int)ceilf(b[2]+e),(int)ceilf(b[3]+e));}
+            node_t q=*n;q.m=(web_matrix_t)WEB_IDENTITY;if(bounds(NULL,&q,&m,b)){float e=(css_len(&s->stroke_width,0)*max_f(s->miter,2)+40)*(float)web_matrix_scale(&m)+2;if(n->type!=NODE_GROUP)c=web_clip_rect(c,(int)floorf(b[0]-e),(int)floorf(b[1]-e),(int)ceilf(b[2]+e),(int)ceilf(b[3]+e));}
         }
         if(!web_clip_empty(&c)&&web_surface_init(&u,c.x1-c.x0,c.y1-c.y0)){
             web_surface_t *to=p->to;u.x=c.x0;u.y=c.y0;p->to=&u;p->clip=(web_clip_t){c.x0,c.y0,c.x1,c.y1,NULL,0};node_t q=*n;q.still=1;plain(p,&q,m,1);if(n->filter)web_svg_filter_apply(n->filter,&u,&m,box);if(s->filter)web_filter(&u,s->filter,(float)web_matrix_scale(&m));
@@ -452,6 +466,16 @@ static void draw(web_paint_t *p,const node_t *n,web_matrix_t m){
 void web_svg_draw(web_paint_t *p,const web_svg_t *g,float w,float h,const web_matrix_t *m){
     web_matrix_t k=*m;if(g->has_view)k=web_matrix_mul(k,fit(g->view,g->align,g->slice,w,h));
     draw_all(p,g->root->first,k);
+}
+static const node_t *dom_find(const node_t *n,const lxb_dom_node_t *d,web_matrix_t *m){ /* m: of what is around, then of the node too */
+    for(;n;n=n->next){web_matrix_t k=web_matrix_mul(*m,n->m);if(n->dom==d){*m=k;return n;}const node_t *r=dom_find(n->first,d,&k);if(r){*m=k;return r;}}
+    return NULL;
+}
+int web_svg_bounds(const web_svg_t *g,web_fonts_t *fonts,const lxb_dom_node_t *d,float w,float h,web_matrix_t *m,float box[4]){
+    *m=(web_matrix_t)WEB_IDENTITY;if(g->has_view)*m=fit(g->view,g->align,g->slice,w,h);
+    const node_t *n=d?dom_find(g->root->first,d,m):g->root;if(!n)return 0;
+    node_t q=*n;q.m=(web_matrix_t)WEB_IDENTITY;web_matrix_t one=WEB_IDENTITY;if(!bounds(fonts,&q,&one,box))memset(box,0,4*sizeof(*box));
+    return 1;
 }
 web_image_t *web_svg_render(const web_svg_t *g,web_fonts_t *fonts,int w,int h){
     web_surface_t s;web_image_t *o=calloc(1,sizeof(*o));if(!o||!web_surface_init(&s,w,h)){free(o);return NULL;}
