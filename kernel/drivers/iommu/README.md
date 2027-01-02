@@ -265,3 +265,12 @@ requester-specific policy in a non-singleton ACS group; userspace still
 requires the conservative full-group policy. MT7921E uses device-owned IOVA
 allocations and retains rings after unconfirmed DMA shutdown. NVMe and AHCI
 use persistent bounce buffers even in compatibility mode.
+
+### Per-requester diagnostics
+The boot summary distinguishes firmware routing from a usable hardware remapper.
+Each direct fallback reports whether it was disabled by policy, no unit was
+usable, or the requester was rejected. In auto mode only, an otherwise valid
+AMD route for a trusted kernel driver is no longer blocked by unrelated peers
+with no IVRS match. Malformed or ambiguous scopes, actual alias collisions,
+requester policy and userspace isolation checks remain enforced. This does not
+provide global DMA isolation.
