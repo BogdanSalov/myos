@@ -18,6 +18,12 @@ for dir in /usr/share/fonts/truetype/dejavu /usr/share/fonts/dejavu-sans-fonts /
         mkdir -p "$dest/assets/fonts"
         cp "$license" "$dest/assets/fonts/DejaVu-LICENSE.txt"
         cp "$dir/DejaVuSans.ttf" "$dest/assets/fonts/"
+        # Web pages use bold letters and ones with serifs too
+        for more in Sans-Bold Serif Serif-Bold SansMono-Bold; do
+            for other in "$dir" /usr/share/fonts/dejavu-serif-fonts /usr/share/fonts/dejavu-sans-mono-fonts; do
+                [ ! -f "$other/DejaVu$more.ttf" ] || cp "$other/DejaVu$more.ttf" "$dest/assets/fonts/"
+            done
+        done
         for mono in "$dir" /usr/share/fonts/dejavu-sans-mono-fonts; do
             if [ -f "$mono/DejaVuSansMono.ttf" ]; then
                 cp "$mono/DejaVuSansMono.ttf" "$dest/assets/fonts/"
