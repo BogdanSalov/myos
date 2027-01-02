@@ -98,6 +98,7 @@ void web_draw_text(web_paint_t *p,const web_box_t *b,const web_frag_t *f,float x
     }
     decorations(p,b,t,f->length,&r,x,base,f->w,0);
     if(color>>24||s->text_shadow||s->text_stroke_width>0)letters(p,s,t,f->length,x,base,&r,color);
+    if(f->ellipsis==3)letters(p,s,"\u2010",3,x+part(p,s,t,f->length,f->space),base,NULL,ink_of(s));
     if(f->ellipsis==1)letters(p,s,"\u2026",3,x+part(p,s,t,f->length,f->space),base,NULL,ink_of(s));
     decorations(p,b,t,f->length,&r,x,base,f->w,1);
 }

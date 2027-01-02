@@ -205,6 +205,15 @@ void web_field_undo(web_page_t *p,web_node_t *n,int redo){
     *from=e->next;char *v=web_field_value(n);remember(to,v,f->anchor,f->caret);free(v);free(f->value);f->value=e->text;f->anchor=e->from;f->caret=e->to;free(e);f->typing=0;f->changed=1;
     touched(p);web_event_input(p,n,"input",redo?"historyRedo":"historyUndo",NULL);web_field_reveal(p,n);
 }
+void web_field_command(web_page_t *p,web_node_t *n,int what,const char *text){ /* of document.execCommand() */
+    web_field_t *f=web_field(n);char *v=f?web_field_value(n):NULL;if(!v)return;
+    uint32_t a=f->anchor<f->caret?f->anchor:f->caret,z=f->anchor<f->caret?f->caret:f->anchor,k=(uint32_t)strlen(v);if(z>k)z=k;if(a>z)a=z;
+    if(what==0){f->anchor=0;f->caret=k;touched(p);}
+    else if(what==1)web_field_edit(p,n,a,z,text,"insertText");
+    else if(what==2||what==3){if(a==z){if(what==2)a=left(v,a,0);else z=right(v,z,0);}if(a<z)web_field_edit(p,n,a,z,"",what==2?"deleteContentBackward":"deleteContentForward");}
+    else web_field_undo(p,n,what==5);
+    free(v);
+}
 static void step_number(web_page_t *p,web_node_t *n,int dir){
     char *v=web_field_value(n);double s=number_attr(n,"step",1),x=number_of(v,0),lo=number_attr(n,"min",web_field_kind(n)==CONTROL_RANGE?0:-INFINITY),hi=number_attr(n,"max",web_field_kind(n)==CONTROL_RANGE?100:INFINITY);if(s<=0)s=1;
     double base=isfinite(lo)?lo:0;x=base+round((x-base)/s)*s+dir*s;if(x<lo)x=lo;if(x>hi)x=hi;char *o=print(x);

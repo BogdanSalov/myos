@@ -27,7 +27,7 @@ float web_text_width(web_tree_t *t,const css_style_t *s,const char *text,size_t 
 /* ---- pieces ---- */
 enum { SEG_WORD, SEG_SPACE, SEG_TAB, SEG_NEWLINE, SEG_OPEN, SEG_CLOSE, SEG_ATOM, SEG_FLOAT, SEG_OUT };
 /* brk: a line may end before this piece; hang: white space that does not count at the end of a line. */
-typedef struct {web_box_t *box;uint32_t start,length;float w;uint8_t type,brk,hang,rtl,split;} seg_t;
+typedef struct {web_box_t *box;uint32_t start,length;float w,soft;uint8_t type,brk,hang,rtl,split;} seg_t; /* soft: of the hyphen it shows when the line ends here */
 struct web_segments {seg_t *list;size_t count,capacity;int rtl;};
 typedef struct {web_tree_t *t;struct web_segments *s;unsigned prev,before;int prev_space,wrap_here;} cut_t;
 static unsigned get(const char *s,size_t n,size_t *used){
@@ -43,7 +43,7 @@ static int opens(unsigned c){return c=='('||c=='['||c=='{'||c==0x2018||c==0x201c
 static int rtl_char(unsigned c){return (c>=0x590&&c<0x900)||(c>=0xfb1d&&c<0xfdff)||(c>=0xfe70&&c<0xfeff);}
 static int may_break(unsigned before,unsigned a,unsigned b,const css_style_t *s){ /* between two characters that are no spaces */
     if(!a||a==0xa0||b==0xa0||a==0x2060||b==0x2060||a==0x202f||b==0x202f||b==0x200d||a==0x200d)return 0;
-    if(a==0x200b||a==0xad)return 1;
+    if(a==0x200b)return 1;if(a==0xad)return s->hyphens!=1;
     if(b==0x200b)return 0;
     if(s->word_break==1)return !closes(b)||1;
     if(a<0x80&&b<0x80){ /* what browsers do with ASCII: after a hyphen and a question mark, and before brackets */
@@ -93,6 +93,7 @@ static void cut_text(cut_t *c,web_box_t *b){
         g->brk=(uint8_t)brk;g->rtl=(uint8_t)rtl;if(rtl)c->s->rtl=1;
         g->split=wrap&&(s->overflow_wrap||s->word_break==3||s->word_break==1);
         g->w=measure(c->t,s,font,text+at,end-at);if(s->letter_spacing!=0)g->w+=s->letter_spacing*(float)letters(text+at,end-at);
+        if(c->prev==0xad&&wrap&&s->hyphens!=1)g->soft=measure(c->t,s,font,"\u2010",3);
         c->prev_space=0;
     }
 }
@@ -129,6 +130,7 @@ void web_intrinsic_lines(web_tree_t *t,web_box_t *b,float *min,float *max){
             if(g->split&&(g->box->style->overflow_wrap==2||g->box->style->word_break)){ /* anywhere: one letter is enough */
                 const char *p=g->box->text+g->start;float one=g->w/max_f((float)letters(p,g->length),1);word=max_f(word,one);
             }else word+=g->w;
+            if(g->soft>0)lo=max_f(lo,word+g->soft);
             line+=g->w;break;
         case SEG_SPACE:{
             int soft=g->box->style->white_space<=CSS_WS_NOWRAP||g->box->style->white_space==CSS_WS_PRE_LINE; /* goes away at the ends of a line */
@@ -254,14 +256,15 @@ static float lines(web_tree_t *t,web_box_t *b,float cw,float ch,web_floats_t *fl
         /* Which pieces are on this line. */
         float left=fx,right=fx+cw,est=f->stack[f->depth].m.line,x=0,hang=0,indent=first_line?css_len(&bs->text_indent,cw):0;
         web_floats_room(floats,fy+y,est,&left,&right);x=indent;
-        size_t end=i,last=0;float last_x=0,last_hang=0,cut_w=0;uint32_t cut_at=0;int content=0,forced=0,have_last=0,any=0;size_t run=i;float run_x=0,run_hang=0;size_t pending[32];unsigned pending_n=0;
+        size_t end=i,last=0;float last_x=0,last_hang=0,cut_w=0,soft=0,last_soft=0;uint32_t cut_at=0;int content=0,forced=0,have_last=0,any=0;size_t run=i;float run_x=0,run_hang=0;size_t pending[32];unsigned pending_n=0;float hyphen=0;
         /* Leading white space is gone after a soft break. */
         for(;end<s->count;end++){
             seg_t *g=&s->list[end];float w=g->w,room=min_f(right-left,limit);
             if(g->type==SEG_OPEN&&(end==i||s->list[end-1].type!=SEG_OPEN)){run=end;run_x=x;run_hang=hang;}
             if(end>i&&g->brk&&content){ /* an inline box that only opens goes to the next line too */
-                int opened=s->list[end-1].type==SEG_OPEN;last=opened?run:end;last_x=opened?run_x:x;last_hang=opened?run_hang:hang;have_last=1;
+                int opened=s->list[end-1].type==SEG_OPEN;if(!have_last||soft==0||x+soft<=room+0.02f){last=opened?run:end;last_x=opened?run_x:x;last_hang=opened?run_hang:hang;last_soft=soft;have_last=1;}
             }
+            if(g->type==SEG_WORD||g->type==SEG_ATOM||g->type==SEG_SPACE)soft=g->soft;
             if(g->type==SEG_WORD&&end==i&&word_at>g->start)w=web_text_width(t,g->box->style,g->box->text+word_at,g->start+g->length-word_at);
             if(g->type==SEG_ATOM){
                 web_space_t sp={.avail_w=cw,.avail_h=ch,.force_w=-1,.force_h=-1,.shrink=1};web_edges(g->box,cw);web_layout_box(t,g->box,sp);control_baseline(t,g->box);
@@ -296,9 +299,9 @@ static float lines(web_tree_t *t,web_box_t *b,float cw,float ch,web_floats_t *fl
                     uint32_t from=end==i&&word_at>g->start?word_at:g->start;float part;size_t n=fits(f,g,from,room-x-hang,&part);
                     if(content&&part>room-x-hang+0.01f&&!have_last&&g->brk){break;}
                     if(!(content&&part>room-x-hang+0.01f)&&n<g->start+g->length-from){x+=hang+part;hang=0;cut_at=from+(uint32_t)n;cut_w=part;end++;content=1;break;}
-                    if(content&&part>room-x-hang+0.01f&&have_last){end=last;x=last_x;hang=last_hang;break;}
+                    if(content&&part>room-x-hang+0.01f&&have_last){end=last;x=last_x+last_soft;hang=last_hang;hyphen=last_soft;break;}
                 }
-                if(have_last){end=last;x=last_x;hang=last_hang;break;}
+                if(have_last){end=last;x=last_x+last_soft;hang=last_hang;hyphen=last_soft;break;}
             }
             x+=w;if(g->type==SEG_WORD||g->type==SEG_ATOM){x+=hang;hang=0;content=1;}
         }
@@ -365,6 +368,12 @@ static float lines(web_tree_t *t,web_box_t *b,float cw,float ch,web_floats_t *fl
                 q=frag(f,FRAG_TEXT,g->box);if(!q)return 0;
                 q->x=at;q->w=w;q->start=from;q->length=n;q->reversed=word&&g->rtl;q->space=gap;q->baseline=l->shift;q->y=l->shift-l->m.a;q->h=l->m.a+l->m.d;q->last=(uint8_t)l->align;at+=w;break;
             }}
+        }
+        if(hyphen>0)for(uint32_t k=b->frag_count;k-->line->frag;)if(b->frags[k].type==FRAG_TEXT){
+            web_frag_t *q=&b->frags[k];q->ellipsis=3;q->w+=hyphen;at+=hyphen;
+            while(++k<b->frag_count)if(b->frags[k].type==FRAG_BOX)b->frags[k].x+=hyphen;
+            for(k=line->frag;k<b->frag_count;k++)if(b->frags[k].type==FRAG_BOX&&b->frags[k].last&&b->frags[k].x<=q->x)b->frags[k].w+=hyphen;
+            break;
         }
         for(unsigned d=f->depth;d>0;d--){level_t *l=&f->stack[d];web_frag_t *q=&b->frags[l->frag];q->w=at-q->x;q->baseline=l->shift;}
         /* Heights. */

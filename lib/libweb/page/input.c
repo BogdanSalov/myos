@@ -1,6 +1,7 @@
 /* Input of a page: which element the mouse is over, clicks and what they do,
  * selecting text, keys, focus, scroll bars. Interface: page.h. */
 #include "page.h"
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -442,23 +443,35 @@ void web_input_do(web_page_t *p,int c){
     free(t);
 }
 /* ---- find ---- */
-int web_page_find(web_page_t *p,const char *text,int back){
-    web_page_update(p);web_node_t *root=web_page_body(p);if(!root)return 0;
+static int same_letter(char a,char b,int exact){return exact?a==b:tolower((unsigned char)a)==tolower((unsigned char)b);}
+static size_t found_length(const char *s,size_t n,const char *text,int exact){ /* 0: another text; soft hyphens and zero width spaces don't count */
+    size_t i=0;if(!same_letter(s[0],*text,exact))return 0;
+    while(*text){
+        if(i+1<n&&s[i]=='\xc2'&&s[i+1]=='\xad'&&strncmp(text,"\u00ad",2)){i+=2;continue;}
+        if(i+2<n&&!memcmp(s+i,"\u200b",3)&&strncmp(text,"\u200b",3)){i+=3;continue;}
+        if(i>=n||!same_letter(s[i],*text,exact))return 0;
+        i++;text++;
+    }
+    return i;
+}
+int web_page_find(web_page_t *p,const char *text,int how){
+    int back=how&WEB_FIND_BACK;web_page_update(p);web_node_t *root=web_page_body(p);if(!root)return 0;
     if(!text||!*text){select_to(p,(web_point_t){0},(web_point_t){0});return 0;}
-    size_t n=strlen(text);web_point_t from=p->anchor.node&&web_connected(p,p->anchor.node)?p->anchor:(web_point_t){0},found={0},first={0},last={0};
+    web_point_t from=p->anchor.node&&web_connected(p,p->anchor.node)?p->anchor:(web_point_t){0},found={0},first={0},last={0};size_t size=0,first_size=0,last_size=0;
     for(web_node_t *k=root;k;k=web_next(k,root)){
         if(k->type!=LXB_DOM_NODE_TYPE_TEXT||!web_tree_box(p->tree,k))continue;
-        const lexbor_str_t *s=&((lxb_dom_character_data_t *)k)->data;if(s->length<n)continue;
-        for(size_t i=0;i+n<=s->length;i++){
-            if(strncasecmp((const char *)s->data+i,text,n))continue;
+        const lexbor_str_t *s=&((lxb_dom_character_data_t *)k)->data;
+        for(size_t i=0;i<s->length;i++){
+            size_t n=found_length((const char *)s->data+i,s->length-i,text,how&WEB_FIND_EXACT);if(!n)continue;
             web_point_t q={k,(uint32_t)i};if(!first.node)first=q;
-            if(from.node){if(!back&&!found.node&&before(from,q))found=q;if(back&&before(q,from))found=q;}
-            last=q;
+            if(from.node){if(!back&&!found.node&&before(from,q))found=q,size=n;if(back&&before(q,from))found=q,size=n;}
+            if(q.node==first.node&&q.at==first.at)first_size=n;
+            last=q;last_size=n;
         }
     }
-    if(!found.node)found=back?last:first;
+    if(!found.node&&(!(how&WEB_FIND_ONCE)||!from.node)){found=back?last:first;size=back?last_size:first_size;}
     if(!found.node)return 0;
-    select_to(p,found,(web_point_t){found.node,found.at+(uint32_t)n});web_page_reveal(p,found.node,2);return 1;
+    select_to(p,found,(web_point_t){found.node,found.at+(uint32_t)size});web_page_reveal(p,found.node,2);return 1;
 }
 void web_page_state(web_page_t *p,web_state_t *o){
     struct web_input *i=p->input;snprintf(o->status,sizeof(o->status),"%.255s",i->link);o->cursor=(web_cursor_t)i->cursor;o->fullscreen=p->fullscreen!=NULL;web_page_t *f=focused_page(p);o->editing=f->focus&&(web_field_editable(f->focus)||edits_page(f->focus));

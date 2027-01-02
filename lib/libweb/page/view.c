@@ -193,7 +193,7 @@ static void run(web_view_t *v,task_t *t){
     case TASK_TEXT:if(p&&t->text)web_input_text(p,t->text);break;
     case TASK_FOCUS:v->focused=t->number;if(p)web_input_window_focus(p,t->number);break;
     case TASK_DO:if(p)web_input_do(p,t->number);break;
-    case TASK_FIND:if(p)web_page_find(p,t->text,t->number);break;
+    case TASK_FIND:if(p)web_page_find(p,t->text,t->number?WEB_FIND_BACK:0);break;
     case TASK_SIZE:v->width=(int)t->w;v->height=(int)t->h;v->scale=t->scale;if(p)web_page_size(p,t->w/t->scale,t->h/t->scale,t->scale);break;
     case TASK_SCREEN:v->screen=t->screen;break;
     case TASK_SCRIPTS:v->scripts=t->number;break;

@@ -186,7 +186,8 @@ typedef struct { web_rect_t *v; size_t count,capacity; } web_range_rects_t;
 void web_page_text_rects(web_page_t *,const web_node_t *text,uint32_t from,uint32_t to,web_range_rects_t *); /* in the window; update first; free v */
 char *web_selected_text(web_page_t *); char *web_visible_text(web_page_t *,const web_node_t *); /* innerText */
 void web_input_again(web_page_t *); /* the mouse over what has moved under it */
-int web_page_find(web_page_t *,const char *,int backwards);
+enum {WEB_FIND_BACK=1,WEB_FIND_ONCE=2,WEB_FIND_EXACT=4}; /* ONCE: not again from the start */
+int web_page_find(web_page_t *,const char *,int how);
 void web_page_state(web_page_t *,web_state_t *);
 
 /* ---- forms.c ---- */
@@ -204,7 +205,7 @@ int web_field_key(web_page_t *,web_node_t *,const web_input_event_t *); /* 1: us
 void web_field_mouse(web_page_t *,web_node_t *,const web_box_t *,float x,float y,int extend,int clicks);
 void web_field_reveal(web_page_t *,web_node_t *); int web_field_scroll(web_page_t *,web_node_t *,float dy);
 int web_edit_key(web_page_t *,web_node_t *,const web_input_event_t *); void web_edit_text(web_page_t *,web_node_t *,const char *); /* contenteditable */
-void web_field_undo(web_page_t *,web_node_t *,int redo);
+void web_field_undo(web_page_t *,web_node_t *,int redo); void web_field_command(web_page_t *,web_node_t *,int what,const char *text); /* 0 selects all, 1 puts in text, 2 and 3 delete back and forward, 4 undo, 5 redo */
 int web_field_editable(const web_node_t *);
 web_node_t *web_form_of(web_page_t *,const web_node_t *);
 void web_form_submit(web_page_t *,web_node_t *form,web_node_t *button,int checked); /* checked: with the events and the rules */
