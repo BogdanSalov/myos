@@ -1,6 +1,7 @@
 /* The table of CSS properties: names, shorthands, parsing of a declaration,
  * and how a winning value becomes a field of css_style_t. Interface: css.h. */
 #include "values.h"
+#include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -630,6 +631,21 @@ static int wide_keyword(css_cur_t c){
     css_tok_t t=css_next_solid(&c);if(t.t!=CSS_T_IDENT||!css_end(c))return 0;
     return css_is(&t,"inherit")?CSS_V_INHERIT:css_is(&t,"initial")?CSS_V_INITIAL:css_is(&t,"unset")?CSS_V_UNSET:css_is(&t,"revert")||css_is(&t,"revert-layer")?CSS_V_REVERT:0;
 }
+char *css_quirk(const char *name,size_t n,const char *v,size_t len){
+    static const char *const lengths[]={"border-spacing","border-top-width","border-right-width","border-bottom-width","border-left-width","border-width","bottom","clip","font-size","height","left","letter-spacing","margin-top","margin-right","margin-bottom","margin-left","margin","max-height","max-width","min-height","min-width","padding-top","padding-right","padding-bottom","padding-left","padding","right","text-indent","top","vertical-align","width","word-spacing",
+        "background-color","border-color","border-top-color","border-right-color","border-bottom-color","border-left-color","color"};
+    unsigned i=0;while(i<sizeof(lengths)/sizeof(*lengths)&&!css_word(name,n,lengths[i]))i++;
+    if(i==sizeof(lengths)/sizeof(*lengths)||len>400)return NULL;
+    int color=i>=32,changed=0;char *o=malloc(len*3+1),*q=o;if(!o)return NULL;
+    for(css_cur_t c={v,v+len};;){
+        css_tok_t t=css_next(&c);if(t.t==CSS_T_END)break;
+        size_t k=(size_t)(c.p-t.s),hex=0;if(t.t==CSS_T_FUNC||t.t==CSS_T_STRING||t.t==CSS_T_URL||t.t==CSS_T_BAD){free(o);return NULL;}
+        if(color){while(hex<k&&isxdigit((unsigned char)t.s[hex]))hex++;if(hex==k&&(k==3||k==6)){*q++='#';changed=1;}}
+        memcpy(q,t.s,k);q+=k;if(!color&&t.t==CSS_T_NUM&&t.v!=0){*q++='p';*q++='x';changed=1;}
+    }
+    *q=0;if(changed)return o;
+    free(o);return NULL;
+}
 int css_parse_declaration(css_decls_t *d,const char *name,size_t n,const char *text,size_t len,int important){
     while(len&&(text[len-1]==' '||text[len-1]=='\n'||text[len-1]=='\t'||text[len-1]=='\r'))len--;
     css_cur_t c={text,text+len};css_skip_ws(&c);
@@ -680,6 +696,10 @@ int css_parse_declaration(css_decls_t *d,const char *name,size_t n,const char *t
     if(p<CSS_LONGHANDS){css_value_t v;ok=parse_value(p,&s.c,d->arena,d->base,&v)&&css_end(s.c)&&put(&s,p,v);}
     else ok=sh&&shorthand(&s,sh)&&css_end(s.c);
     if(!ok)d->count=before;
+    char *fixed;if(!ok&&d->quirks&&(fixed=css_quirk(name,n,c.p,(size_t)(c.end-c.p)))){
+        const char *kept=web_arena_strndup(d->arena,fixed,strlen(fixed));int q=d->quirks;free(fixed);if(!kept)return 0;
+        d->quirks=0;ok=css_parse_declaration(d,name,n,kept,strlen(kept),important);d->quirks=q;
+    }
     return ok;
 }
 /* `name` of a declaration whose value had var(); text is the value after substitution. */
@@ -790,7 +810,7 @@ void css_apply(css_style_t *s,int p,const css_value_t *v,const css_style_t *pare
     const prop_t *d=&props[p];int t=v->t;
     if(t==CSS_V_UNSET||t==CSS_V_REVERT)t=d->inherited?CSS_V_INHERIT:CSS_V_INITIAL;
     if(t==CSS_V_INHERIT){copy(s,parent,p);return;}
-    if(t==CSS_V_INITIAL||t==CSS_V_NONE){copy(s,initial,p);return;}
+    if(t==CSS_V_INITIAL||t==CSS_V_NONE){if(p==P(FONT_SIZE))s->font_fixed=s->font_mono=0;copy(s,initial,p);return;}
     void *at=(char *)s+fields[p].at;uint8_t *byte=at;css_len_t len={0};float *number=at;
     if(t==CSS_V_LEN)len=css_compute_len(v,e);
     else if(t==CSS_V_KW)len.t=(uint8_t)v->kw;
@@ -815,7 +835,7 @@ void css_apply(css_style_t *s,int p,const css_value_t *v,const css_style_t *pare
         else *(int *)at=t==CSS_V_KW||v->n<1?0:(int)fmin(v->n,1000);
         return;
     case CSS_TYPE_ALPHA:*number=(float)(v->n<0?0:v->n>1?1:v->n);return;
-    case CSS_TYPE_FONT_SIZE:{css_env_t k=*e;k.em=parent->font_size;k.line_height=css_line_height(parent);len=css_compute_len(v,&k);s->font_size=css_len(&len,parent->font_size);if(!(s->font_size>=0))s->font_size=0;if(s->font_size>2000)s->font_size=2000;if(v->unit==1)s->font_fixed=!v->kw;else if(v->unit!=2&&v->unit!=20)s->font_fixed=1;return;}
+    case CSS_TYPE_FONT_SIZE:{css_env_t k=*e;k.em=parent->font_size;k.line_height=css_line_height(parent);len=css_compute_len(v,&k);s->font_size=css_len(&len,parent->font_size);if(!(s->font_size>=0))s->font_size=0;if(s->font_size>2000)s->font_size=2000;if(v->unit==1){s->font_fixed=!v->kw;if(v->kw)s->font_mono=0;}else if(v->unit!=2&&v->unit!=20)s->font_fixed=1;return;}
     case CSS_TYPE_FAMILY:case CSS_TYPE_PAINT:case CSS_TYPE_IDENT:*(const void **)at=v->p;return;
     case CSS_TYPE_WEIGHT:{
         int w=parent->font_weight;

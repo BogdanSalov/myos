@@ -498,7 +498,7 @@ static void normalize(build_t *b,web_box_t *p){
 }
 web_tree_t *web_tree_build(css_styler_t *s,const lxb_dom_node_t *root,const web_host_t *host,float width,float height){
     web_tree_t *t=calloc(1,sizeof(*t));if(!t)return NULL;
-    t->host=host;t->styler=s;t->above=css_styler_context(s)->state.above;t->width=width;t->height=height;t->arena.limit=512u<<20;
+    t->host=host;t->styler=s;t->old=root->owner_document->compat_mode==LXB_DOM_DOCUMENT_CMODE_QUIRKS?2:root->owner_document->compat_mode==LXB_DOM_DOCUMENT_CMODE_LIMITED_QUIRKS;t->above=css_styler_context(s)->state.above;t->width=width;t->height=height;t->arena.limit=512u<<20;
     build_t b={.t=t,.s=s};css_style_t *page=WEB_NEW(&t->arena,css_style_t);
     if(page){*page=*css_styler_initial(s);page->em_parent=0;page->display=CSS_D_BLOCK;for(int i=0;i<4;i++)page->border_width[i]=0;page->outline_width=0;t->root=web_box_new(t,BOX_FLOW,page,NULL);}
     if(!t->root){web_tree_free(t);return NULL;}

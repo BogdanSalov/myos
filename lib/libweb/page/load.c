@@ -197,7 +197,7 @@ static unsigned kind(const web_sheet_t *s){return web_sheet_inside(s)?WEB_DIRTY_
 static void sheet_done(void *ctx,web_fetch_t *f,int event){
     web_sheet_t *s=ctx;web_page_t *p=f->page;if(event!=WEB_LOAD_DONE)return;
     s->fetch=NULL;char *type=web_fetch_header(f,"content-type"),*sri=s->node?web_attr(s->node,"integrity"):NULL;
-    int ok=f->status>=200&&f->status<300&&(!type||!*type||!strncasecmp(type,"text/css",8)||(p->quirks&&web_url_same_origin(p->url,f->url)))&&web_sri_verify(sri,f->body,f->size);
+    int ok=f->status>=200&&f->status<300&&(!type||!*type||!strncasecmp(type,"text/css",8)||(web_page_quirks(p)&&web_url_same_origin(p->url,f->url)))&&web_sri_verify(sri,f->body,f->size);
     if(ok){size_t n=0;char *t=web_decode_text(f->body,f->size,type,p->charset,&n);free(s->base);s->base=strdup(f->url);if(t)sheet_text(p,s,t,n);free(t);}
     else{s->failed=1;if(f->status)p->failed_loads++;web_page_log(p,"error","Cannot use the style sheet %.300s (%d %s)",f->url,f->status,f->error);}
     free(type);free(sri);web_sheet_t *top=s;while(top->owner)top=top->owner;
@@ -209,7 +209,7 @@ static void sheet_fetch(web_page_t *p,web_sheet_t *s,int blocks){
     web_load_request_t r={.url=s->url};s->fetch=web_page_fetch(p,&r,WEB_FOR_STYLE,sheet_done,s);if(s->fetch&&blocks)sheet_wait(p,s,1);
 }
 static void sheet_text(web_page_t *p,web_sheet_t *s,const char *text,size_t n){
-    css_sheet_t *k=css_sheet_parse(text,n,s->base);if(!k)return;
+    css_sheet_t *k=css_sheet_parse(text,n,s->base,web_page_quirks(p));if(!k)return;
     for(web_sheet_t *i=s->imports,*q;i;i=q){q=i->next;sheet_free(p,i);}
     s->imports=NULL;discard(p,s->sheet);s->sheet=k;web_sheet_t **end=&s->imports;int depth=0;for(web_sheet_t *o=s->owner;o;o=o->owner)depth++;
     char *keep=malloc(n+1);if(keep){memcpy(keep,text,n);keep[n]=0;}free(s->text);s->text=keep;s->length=n;
@@ -397,13 +397,17 @@ static void face_next(face_t *t){
         const char *u=t->urls[t->at];if(!strncmp(u,"local:",6)){if(web_fonts_load_local(p->fonts,t->face,u+6)){web_page_dirty(p,WEB_DIRTY_TREE);break;}continue;}
         web_load_request_t r={.url=u};if(web_page_may(p,WEB_FOR_FONT,u,NULL)&&web_page_fetch(p,&r,WEB_FOR_FONT,face_done,t))return;
     }
+    if(t->at>=t->count)web_fonts_load(p->fonts,t->face,NULL,0); /* failed */
     p->fonts_loading--;web_event(p,NULL,"-fonts",0);
+}
+static uint32_t face_hash(const css_font_face_t *f){
+    char key[1200];int k=snprintf(key,sizeof(key),"%s|%d|%d|%d|%s",f->family,f->weight_min,f->weight_max,f->italic,f->range?f->range:"");for(const css_font_source_t *s=f->sources;s&&k<(int)sizeof(key);s=s->next)k+=snprintf(key+k,sizeof(key)-(size_t)k,"|%.300s",s->url?s->url:s->local?s->local:"");
+    return web_hash(key,strlen(key));
 }
 void web_page_declare_fonts(web_page_t *p){ /* the @font-face rules in use, each once */
     if(!p->styler)return;
     for(const css_font_face_t *f=NULL;(f=css_styler_font(p->styler,f));){
-        char key[1200];int k=snprintf(key,sizeof(key),"%s|%d|%d|%d|%s",f->family,f->weight_min,f->weight_max,f->italic,f->range?f->range:"");for(const css_font_source_t *s=f->sources;s&&k<(int)sizeof(key);s=s->next)k+=snprintf(key+k,sizeof(key)-(size_t)k,"|%.300s",s->url?s->url:s->local?s->local:"");
-        uint32_t h=web_hash(key,strlen(key));size_t i=0;while(i<p->face_count&&p->faces[i].hash!=h)i++;
+        uint32_t h=face_hash(f);size_t i=0;while(i<p->face_count&&p->faces[i].hash!=h)i++;
         if(i<p->face_count)continue;
         if(WEB_GROW(p->faces,p->face_capacity,p->face_count+1))return;
         face_t *t=calloc(1,sizeof(*t));if(!t)return;
@@ -415,6 +419,10 @@ void web_page_declare_fonts(web_page_t *p){ /* the @font-face rules in use, each
         }
         t->face=web_fonts_declare(p->fonts,f->family,f->weight_min,f->weight_max,f->italic,f->range,t);p->faces[p->face_count++]=(struct web_face){h,t,t->face,0};
     }
+}
+const css_font_face_t *web_page_face(web_page_t *p,int face){
+    for(size_t i=0;i<p->face_count;i++)if(p->faces[i].face==face)for(const css_font_face_t *f=NULL;p->styler&&(f=css_styler_font(p->styler,f));)if(face_hash(f)==p->faces[i].hash)return f;
+    return NULL;
 }
 void web_page_want_fonts(web_page_t *p){int face;for(void *t;(t=web_fonts_wanted(p->fonts,&face));){p->fonts_loading++;face_next(t);}}
 void web_page_faces_free(web_page_t *p){for(size_t i=0;i<p->face_count;i++){face_t *t=p->faces[i].tag;for(int k=0;k<t->count;k++)free(t->urls[k]);free(t);}free(p->faces);p->faces=NULL;p->face_count=0;}

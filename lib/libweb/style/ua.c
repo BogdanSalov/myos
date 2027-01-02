@@ -1,5 +1,10 @@
 /* The style sheet of the browser itself. */
 #include "css.h"
+/* Added for pages without a doctype. */
+const char css_ua_quirks[]=
+"table{white-space:initial;line-height:initial;font-weight:initial;font-size:medium;font-style:initial;font-variant:initial;text-align:start}"
+"input:not([type=image i]),textarea{box-sizing:border-box}form{margin-block-end:1em}img[align=left i]{margin-right:3px}img[align=right i]{margin-left:3px}"
+"li{list-style-position:inside}li li,ul li,ol li,dir li,menu li{list-style-position:outside}";
 const char css_ua_sheet[]=
 "html,body,address,blockquote,center,dialog,div,dl,dt,dd,fieldset,figure,figcaption,footer,form,h1,h2,h3,h4,h5,h6,header,hgroup,hr,legend,listing,main,nav,ol,optgroup,option,p,plaintext,pre,search,section,summary,ul,article,aside,details,menu,dir,xmp,frameset,frame{display:block}"
 "@media(scripting:enabled){noscript{display:none!important}}"

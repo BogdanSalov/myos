@@ -50,20 +50,20 @@ static char *normal(const char **name,size_t *k,const char *v,size_t z){
 }
 FN(decls){ /* text -> [name, value, "important" or "", ...]; with a second argument: descriptors of an @-rule, whatever they are */
     (void)self;size_t k;const char *t=web_str(c,ARG(0),&k);if(!t)return JS_EXCEPTION;
-    JSValue r=JS_NewArray(c);uint32_t u=0;css_cur_t cur={t,t+k};
+    JSValue r=JS_NewArray(c);uint32_t u=0;css_cur_t cur={t,t+k};web_script_t *owner=JS_GetContextOpaque(c);web_page_t *p=owner?owner->page:NULL;int quirks=p&&web_page_quirks(p);
     while(cur.p<cur.end){
         css_tok_t name;css_cur_t v;int important;css_skip_ws(&cur);if(cur.p>=cur.end)break;
         const char *before=cur.p;if(!css_read_declaration(&cur,&name,&v,&important)){if(cur.p<=before)cur.p=before+1;while(cur.p<cur.end&&*cur.p!=';')cur.p++;if(cur.p<cur.end)cur.p++;continue;}
         char low[80];if(name.n>=sizeof(low))continue;
         int custom=name.n>2&&name.s[0]=='-'&&name.s[1]=='-';for(size_t i=0;i<name.n;i++)low[i]=(char)(!custom&&name.s[i]>='A'&&name.s[i]<='Z'?name.s[i]+32:name.s[i]);
-        const char *as=low;size_t z=name.n;char *o=n>1?css_word(low,z,"unicode-range")?strndup(v.p,(size_t)(v.end-v.p)):css_tidy(v.p,(size_t)(v.end-v.p),0,NULL):normal(&as,&z,v.p,(size_t)(v.end-v.p));if(!o)continue;
+        const char *as=low;size_t z=name.n;char *o=n>1?css_word(low,z,"unicode-range")?strndup(v.p,(size_t)(v.end-v.p)):css_tidy(v.p,(size_t)(v.end-v.p),0,NULL):normal(&as,&z,v.p,(size_t)(v.end-v.p)),*fixed;if(!o&&n<2&&quirks&&(fixed=css_quirk(low,name.n,v.p,(size_t)(v.end-v.p)))){o=normal(&as,&z,fixed,strlen(fixed));free(fixed);}if(!o)continue;
         PUSH(JS_NewStringLen(c,as,z));PUSH(JS_NewString(c,o));PUSH(JS_NewString(c,important?"important":""));free(o);
     }
     JS_FreeCString(c,t);return r;
 }
 FN(decl){ /* (name, value) -> the normal form or null */
     (void)self;size_t k,z;const char *t=web_str(c,ARG(0),&k),*v=t?web_str(c,ARG(1),&z):NULL;if(!v){JS_FreeCString(c,t);return JS_EXCEPTION;}
-    const char *as=t;char *o=normal(&as,&k,v,z);JS_FreeCString(c,t);JS_FreeCString(c,v);return web_take_str(c,o);
+    const char *as=t;char *o=normal(&as,&k,v,z),*fixed;web_script_t *owner=JS_GetContextOpaque(c);web_page_t *p=owner?owner->page:NULL;if(!o&&p&&web_page_quirks(p)&&(fixed=css_quirk(t,k,v,z))){o=normal(&as,&k,fixed,strlen(fixed));free(fixed);}JS_FreeCString(c,t);JS_FreeCString(c,v);return web_take_str(c,o);
 }
 FN(canonical){(void)self;size_t k;const char *t=web_str(c,ARG(0),&k),*q=t;if(!t)return JS_EXCEPTION;css_canonical(&q,&k,NULL,NULL);JSValue r=JS_NewStringLen(c,q,k);JS_FreeCString(c,t);return r;} /* the name of a property that other names mean too */
 FN(longhands){ /* of a shorthand; null: it is none */
@@ -290,15 +290,38 @@ FN(escape){ /* CSS.escape */
 }
 /* Fonts added by scripts: (family, weight text, italic, unicode-range or null, bytes) -> does FreeType take it */
 FN(font_add){
-    WEB_SCRIPT(c);size_t k;uint8_t *b=web_bytes(c,ARG(4),&k);char *family=web_js_dup(c,ARG(0)),*range=JS_IsString(ARG(3))?web_js_dup(c,a[3]):NULL;int lo=400,hi=400;const char *w=JS_ToCString(c,ARG(1));
+    WEB_SCRIPT(c);size_t k=0;char *local=JS_IsString(ARG(4))?web_js_dup(c,a[4]):NULL;uint8_t *b=local?NULL:web_bytes(c,ARG(4),&k);char *family=web_js_dup(c,ARG(0)),*range=JS_IsString(ARG(3))?web_js_dup(c,a[3]):NULL;int lo=400,hi=400;const char *w=JS_ToCString(c,ARG(1));
     if(w){if(!strcmp(w,"bold"))lo=hi=700;else if(sscanf(w,"%d %d",&lo,&hi)==1)hi=lo;}JS_FreeCString(c,w);
-    int ok=0;if(b&&k&&family&&p->fonts){int f=web_fonts_declare(p->fonts,family,lo,hi,JS_ToBool(c,ARG(2))>0,range,NULL);ok=f>=0&&web_fonts_load(p->fonts,f,b,k);}
-    free(family);free(range);if(ok)web_page_dirty(p,WEB_DIRTY_TREE);return JS_NewBool(c,ok);
+    int ok=0;if((local||(b&&k))&&family&&p->fonts){int f=web_fonts_declare(p->fonts,family,lo,hi,JS_ToBool(c,ARG(2))>0,range,NULL);ok=f>=0&&(local?web_fonts_load_local(p->fonts,f,local):web_fonts_load(p->fonts,f,b,k));}
+    free(family);free(range);free(local);if(ok)web_page_dirty(p,WEB_DIRTY_TREE);return JS_NewBool(c,ok);
 }
+/* () -> the numbers of the fonts of @font-face rules; (font, text) -> those this text uses, undefined: not a font */
+FN(font_faces){
+    WEB_SCRIPT(c);web_page_update(p);JSValue r=JS_NewArray(c);int face[64];unsigned count=0,k=0;
+    if(n){
+        web_arena_t arena={0};css_style_t style;size_t length;const char *font=JS_ToCString(c,a[0]),*t=JS_ToCStringLen(c,&length,ARG(1));int ok=font&&t&&web_font_style(p,&arena,font,&style);
+        if(ok)count=web_fonts_used(p->fonts,&style,t,length,face,64);
+        JS_FreeCString(c,font);JS_FreeCString(c,t);web_arena_free(&arena);if(!ok){JS_FreeValue(c,r);return JS_UNDEFINED;}
+        for(unsigned i=0;i<count;i++)JS_SetPropertyUint32(c,r,k++,JS_NewInt32(c,face[i]));
+    }else for(size_t i=0;i<p->face_count;i++)if(web_page_face(p,p->faces[i].face))JS_SetPropertyUint32(c,r,k++,JS_NewInt32(c,p->faces[i].face));
+    return r;
+}
+/* (number) -> family, style, weight, unicode-range, 0 not asked for 1 loading 2 loaded 3 failed */
+FN(font_face){
+    WEB_SCRIPT(c);int i=-1;JS_ToInt32(c,&i,ARG(0));web_face_info_t f;if(!web_fonts_info(p->fonts,i,&f))return JS_UNDEFINED;
+    const css_font_face_t *rule=web_page_face(p,i);char w[32];snprintf(w,sizeof(w),f.weight_min==f.weight_max?"%d":"%d %d",f.weight_min,f.weight_max);
+    JSValue r=JS_NewArray(c);JS_SetPropertyUint32(c,r,0,JS_NewString(c,f.family));JS_SetPropertyUint32(c,r,1,JS_NewString(c,f.italic?"italic":"normal"));JS_SetPropertyUint32(c,r,2,JS_NewString(c,strcmp(w,"400")?w:"normal"));
+    JS_SetPropertyUint32(c,r,3,JS_NewString(c,rule&&rule->range?rule->range:"U+0-10FFFF"));JS_SetPropertyUint32(c,r,4,JS_NewInt32(c,f.ready?2:f.failed?3:f.wanted));return r;
+}
+FN(font_local){ /* (name or bytes): can a FontFace use it */
+    WEB_SCRIPT(c);if(JS_IsString(ARG(0))){char *n=web_js_dup(c,a[0]);int ok=n&&web_fonts_try(p->fonts,n,NULL,0);free(n);return JS_NewBool(c,ok);}
+    size_t k=0;uint8_t *b=web_bytes(c,ARG(0),&k);return JS_NewBool(c,b&&web_fonts_try(p->fonts,NULL,b,k));
+}
+FN(font_want){WEB_SCRIPT(c);int i=-1;JS_ToInt32(c,&i,ARG(0));web_fonts_want(p->fonts,i);web_page_want_fonts(p);return JS_UNDEFINED;}
 FN(font_check){WEB_SCRIPT(c);return JS_NewInt32(c,p->fonts_loading);}
 static void ids(void){JS_NewClassID(&sheet_class);}
 static const JSCFunctionListEntry own[]={
     JS_CFUNC_DEF("decls",1,decls),JS_CFUNC_DEF("decl",2,decl),JS_CFUNC_DEF("mediaText",1,media_text),JS_CFUNC_DEF("longhands",1,longhands),JS_CFUNC_DEF("canonical",1,canonical),JS_CFUNC_DEF("kept",0,kept_names),JS_CFUNC_DEF("declValue",2,decl_value),JS_CFUNC_DEF("properties",0,property_names),JS_CFUNC_DEF("supports",1,supports),JS_CFUNC_DEF("computed",3,computed),
     JS_CFUNC_DEF("rules",1,rules),JS_CFUNC_DEF("sheetNew",0,sheet_new),JS_CFUNC_DEF("sheetInfo",1,sheet_info),JS_CFUNC_DEF("sheetWrite",4,sheet_write),JS_CFUNC_DEF("sheetAdd",2,sheet_add),JS_CFUNC_DEF("selectorOk",1,selector_ok),JS_CFUNC_DEF("ease",2,ease),JS_CFUNC_DEF("mix",4,mix),JS_CFUNC_DEF("override",3,override),JS_CFUNC_DEF("sheetNodes",0,sheet_nodes),JS_CFUNC_DEF("adopt",1,adopt),
-    JS_CFUNC_DEF("media",1,media),JS_CFUNC_DEF("color",1,color),JS_CFUNC_DEF("cssEscape",1,escape),JS_CFUNC_DEF("fontAdd",5,font_add),JS_CFUNC_DEF("fontsLoading",0,font_check)};
+    JS_CFUNC_DEF("media",1,media),JS_CFUNC_DEF("color",1,color),JS_CFUNC_DEF("cssEscape",1,escape),JS_CFUNC_DEF("fontAdd",5,font_add),JS_CFUNC_DEF("fontFaces",2,font_faces),JS_CFUNC_DEF("fontFace",1,font_face),JS_CFUNC_DEF("fontLocal",1,font_local),JS_CFUNC_DEF("fontWant",1,font_want),JS_CFUNC_DEF("fontsLoading",0,font_check)};
 void web_add_cssom(JSContext *c,JSValue to){static pthread_once_t once=PTHREAD_ONCE_INIT;pthread_once(&once,ids);WEB_LIST(c,to,own);}

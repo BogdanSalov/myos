@@ -224,7 +224,7 @@ enum { CSS_V_NONE, CSS_V_KW, CSS_V_LEN, CSS_V_NUM, CSS_V_COLOR, CSS_V_PTR, CSS_V
 /* PTR: a parsed structure; TEXT: one that depends on the element (em, currentColor), parsed again with its css_env_t. */
 typedef struct { uint8_t t,unit,kind; int kw; double n; css_color_t color; const void *p; size_t len; const char *base; } css_value_t;
 typedef struct { uint16_t prop; uint8_t important,logical; css_value_t v; } css_decl_t; /* prop>=CSS_LONGHANDS: custom (p is css_var_t) or shorthand with var() */
-typedef struct { css_decl_t *list; size_t count,capacity; web_arena_t *arena; const char *base; } css_decls_t;
+typedef struct { css_decl_t *list; size_t count,capacity; web_arena_t *arena; const char *base; int quirks; } css_decls_t; /* quirks: of a page without a doctype, numbers may be pixels */
 #define CSS_CUSTOM 0x7fff
 #define CSS_KEPT 0x7ffe /* p is a css_var_t, its hash the number for the functions below */
 /* kept.c: properties that change nothing here, see there */
@@ -241,6 +241,7 @@ const char *css_known_name(unsigned); /* longhands, shorthands, other names; NUL
 int css_property_inherited(int);
 /* Appends the longhands of `name: value`. 0 if the property or the value is unknown. */
 int css_parse_declaration(css_decls_t *,const char *name,size_t,const char *value,size_t,int important);
+char *css_quirk(const char *name,size_t,const char *value,size_t); /* the value as pages without a doctype may write it (width:100, color:ff0000) with what is missing; NULL: nothing is; free() */
 int css_parse_declarations(css_decls_t *,const char *,size_t); /* a style attribute */
 int css_read_declaration(css_cur_t *,css_tok_t *name,css_cur_t *value,int *important);
 /* A declaration with var(), again with the text that came out of css_resolve_vars(). */
@@ -337,7 +338,7 @@ typedef struct {
     unsigned cond_count,serial,states; /* states: some rule depends on :hover and the like */
     int containers;
 } css_sheet_t;
-css_sheet_t *css_sheet_parse(const char *text,size_t,const char *base); /* the text is copied */
+css_sheet_t *css_sheet_parse(const char *text,size_t,const char *base,int quirks); /* the text is copied */
 void css_sheet_free(css_sheet_t *);
 char *css_media_text(const char *,size_t,const css_media_t *); /* the query in its normal form; free() */
 int css_media_match(const char *,size_t,const css_media_t *);
@@ -355,6 +356,7 @@ typedef struct {
     /* Size of the nearest container of the element with that name (NULL: any); 0 if there is none. */
     int (*container)(void *,const lxb_dom_node_t *,const char *name,int axis,float *w,float *h); void *container_ctx;
     const char *base; /* of inline styles */
+    int quirks; /* the page has no doctype */
     /* Shadow trees (NULL without any): the root in an element, the slot an element stands in, the element of a root and the styler for what is inside. */
     const lxb_dom_node_t *(*shadow)(const lxb_dom_node_t *),*(*slot)(const lxb_dom_node_t *),*(*host)(const lxb_dom_node_t *); struct css_styler *(*inner)(const lxb_dom_node_t *root);
     /* Animations: changes a style before css_style_finish(). */
@@ -382,6 +384,6 @@ const css_keyframes_t *css_styler_keyframes(css_styler_t *,const char *name);
 const css_font_face_t *css_styler_font(css_styler_t *,const css_font_face_t *after); /* iterates */
 unsigned css_styler_states(const css_styler_t *);
 int css_styler_containers(const css_styler_t *);
-extern const char css_ua_sheet[];
+extern const char css_ua_sheet[],css_ua_quirks[];
 
 #endif

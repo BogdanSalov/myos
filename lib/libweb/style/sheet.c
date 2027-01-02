@@ -416,14 +416,14 @@ static void rules(parse_t *p,css_cur_t c,scope_t sc){
         if(sel)body(p,in,sel,sc);
     }
 }
-css_sheet_t *css_sheet_parse(const char *text,size_t n,const char *base){
+css_sheet_t *css_sheet_parse(const char *text,size_t n,const char *base,int quirks){
     static unsigned serial;
     css_sheet_t *s=calloc(1,sizeof(*s));if(!s)return NULL;
     s->serial=__atomic_add_fetch(&serial,1,__ATOMIC_RELAXED);
     if(n>=3&&!memcmp(text,"\xef\xbb\xbf",3)){text+=3;n-=3;}
     const char *copy=web_arena_strndup(&s->arena,text,n);if(!copy){free(s);return NULL;}
     parse_t p={.s=s,.base=base?web_arena_strndup(&s->arena,base,strlen(base)):NULL};
-    p.decls.arena=&s->arena;p.decls.base=p.base;p.imports=&s->imports;p.frames=&s->keyframes;p.fonts=&s->fonts;p.registered=&s->registered;
+    p.decls.arena=&s->arena;p.decls.base=p.base;p.decls.quirks=quirks;p.imports=&s->imports;p.frames=&s->keyframes;p.fonts=&s->fonts;p.registered=&s->registered;
     rules(&p,(css_cur_t){copy,copy+n},(scope_t){0});
     free(p.decls.list);return s;
 }

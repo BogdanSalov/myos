@@ -528,7 +528,7 @@ FN(offset_parent_of){WEB_SCRIPT(c);NODE_ARG(0,k);p=page_of(k);web_page_update(p)
 enum { BOX_OFFSET_TOP, BOX_OFFSET_LEFT, BOX_OFFSET_WIDTH, BOX_OFFSET_HEIGHT, BOX_CLIENT_TOP, BOX_CLIENT_LEFT, BOX_CLIENT_WIDTH, BOX_CLIENT_HEIGHT, BOX_SCROLL_TOP, BOX_SCROLL_LEFT, BOX_SCROLL_WIDTH, BOX_SCROLL_HEIGHT };
 static JSValue get_box(JSContext *c,JSValueConst self,int what){
     ELEMENT;web_page_update(p);if(!p->tree)return JS_NewInt32(c,0);
-    const web_box_t *b=web_tree_box(p->tree,me);int root=me==web_page_root(p)||(p->quirks&&me==web_page_body(p));
+    const web_box_t *b=web_tree_box(p->tree,me);int root=me==web_page_root(p)||(web_page_quirks(p)&&me==web_page_body(p));
     if(root)switch(what){case BOX_CLIENT_WIDTH:return NUM(roundf(p->width));case BOX_CLIENT_HEIGHT:return NUM(roundf(p->height));case BOX_SCROLL_TOP:return NUM(p->scroll_y);case BOX_SCROLL_LEFT:return NUM(p->scroll_x);case BOX_SCROLL_WIDTH:return NUM(roundf(p->extent_w));case BOX_SCROLL_HEIGHT:return NUM(roundf(p->extent_h));default:break;}
     if(what==BOX_SCROLL_TOP||what==BOX_SCROLL_LEFT){web_extra_t *e=web_extra_of(me);return NUM(!e?0:what==BOX_SCROLL_TOP?e->scroll_y:e->scroll_x);}
     if(!b)return JS_NewInt32(c,0);
@@ -551,7 +551,7 @@ static JSValue get_box(JSContext *c,JSValueConst self,int what){
     }
 }
 static void scroll_node(web_page_t *p,web_node_t *me,float x,float y){ /* NAN: stays */
-    web_page_update(p);int root=me==web_page_root(p)||me==(web_node_t *)p->document||(p->quirks&&me==web_page_body(p));
+    web_page_update(p);int root=me==web_page_root(p)||me==(web_node_t *)p->document||(web_page_quirks(p)&&me==web_page_body(p));
     if(root){x=isnan(x)?p->scroll_x:x;y=isnan(y)?p->scroll_y:y;web_snap(p,web_page_root(p),&x,&y,0);web_page_scroll(p,x,y);return;}
     web_extra_t *e=web_extra(me);const web_box_t *b=p->tree?web_tree_box(p->tree,me):NULL;if(e&&b&&(b->style->overflow_x||b->style->overflow_y)){x=isnan(x)?e->scroll_x:x;y=isnan(y)?e->scroll_y:y;web_snap(p,me,&x,&y,0);web_page_scroll_box(p,b,x,y);}
 }

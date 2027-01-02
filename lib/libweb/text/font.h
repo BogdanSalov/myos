@@ -15,6 +15,12 @@ int web_fonts_install(web_fonts_t *,const void *data,size_t size);
 int web_fonts_declare(web_fonts_t *,const char *family,int weight_min,int weight_max,int italic,const char *range,void *tag); /* returns its number, <0: no memory */
 int web_fonts_load(web_fonts_t *,int face,const void *data,size_t size); /* copies the bytes; 0: no font (it is not asked for again) */
 int web_fonts_load_local(web_fonts_t *,int face,const char *name); /* local(): a full or family name of an installed font */
+/* For document.fonts: what a web font was declared with; and the web fonts that `text` in this style uses, up to `max`. */
+typedef struct { const char *family; int weight_min,weight_max,italic,ready,failed,wanted; } web_face_info_t;
+int web_fonts_info(const web_fonts_t *,int face,web_face_info_t *);
+unsigned web_fonts_used(web_fonts_t *,const css_style_t *,const char *text,size_t,int *faces,unsigned max);
+void web_fonts_want(web_fonts_t *,int face);
+int web_fonts_try(web_fonts_t *,const char *local,const void *data,size_t size); /* would a font installed under this name, or (local NULL) these bytes, work */
 void *web_fonts_wanted(web_fonts_t *,int *face); /* the tag of a face text asked for, once for each; NULL: none */
 unsigned web_fonts_generation(const web_fonts_t *); /* changes when text may have another width */
 void web_fonts_kerning(web_fonts_t *,int on);
@@ -23,6 +29,7 @@ void web_fonts_kerning(web_fonts_t *,int on);
 float web_font_width(web_fonts_t *,const css_style_t *,const char *,size_t);
 void web_font_metrics(web_fonts_t *,const css_style_t *,float *ascent,float *descent,float *line,float *x_height);
 /* Thickness and place (below the baseline) of an underline, place of a strike-through above it. */
+void web_font_letters(web_fonts_t *,const css_style_t *,float *average,float *widest); /* of its letters, as form fields count with them */
 void web_font_lines(web_fonts_t *,const css_style_t *,float *under,float *thick,float *through);
 typedef struct { float space; uint8_t reversed; } web_run_t; /* space: added to each space; reversed: right to left */
 /* (x, y): the start of the baseline, in the space of the matrix. */

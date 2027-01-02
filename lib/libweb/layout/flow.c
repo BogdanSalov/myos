@@ -139,10 +139,10 @@ float web_shrink_width(web_tree_t *t,web_box_t *b,float avail){
     float min,max;web_intrinsic(t,b,&min,&max);return max_f(b->min_w,min_f(b->max_w,avail-b->margin[1]-b->margin[3]));
 }
 static void control_size(web_tree_t *t,web_box_t *b,float *w,float *h){ /* of the content box */
-    float a,d,line,x;const css_style_t *s=b->style;t->host->metrics(t->host->ctx,s,&a,&d,&line,&x);float lh=css_line_height(s);if(lh>0&&b->control!=CONTROL_TEXT)line=lh;
-    float zero=web_text_width(t,s,"0",1);int mono=web_text_width(t,s,"i",1)==zero;float avg=mono?zero:zero*0.797f; /* close to what fonts say about their average letter */size_t k;const char *v;
+    float a,d,line,x;const css_style_t *s=b->style;t->host->metrics(t->host->ctx,s,&a,&d,&line,&x);float lh=css_line_height(s);if(lh>0&&b->control==CONTROL_TEXTAREA)line=lh;
+    float avg=0,widest=0;if(b->control==CONTROL_TEXT||b->control==CONTROL_TEXTAREA)t->host->letters(t->host->ctx,s,&avg,&widest);size_t k;const char *v;
     switch(b->control){
-    case CONTROL_TEXT:{int n=20;v=css_attr(b->node,"size",&k);if(v&&atoi(v)>0)n=atoi(v);*w=ceilf(avg*(float)(n-1)+zero*(mono?2.84f:5.08f)); /* browsers: the average letters and one of the widest */ *h=ceilf(max_f(line,lh));break;}
+    case CONTROL_TEXT:{int n=20;v=css_attr(b->node,"size",&k);if(v&&atoi(v)>0)n=atoi(v);*w=ceilf(avg*(float)(n-1)+widest); *h=ceilf(max_f(line,lh));break;}
     case CONTROL_DATE:{
         float room=0;const char *q=b->text?b->text:"",*e;for(;*q;q=e+(*e!=0)){e=strchrnul(q,1);if(e>q)room+=web_text_width(t,s,q,(size_t)(e-q));room+=*e!=0;}
         *w=room+web_date_button(b->node,s);*h=max_f(line,s->font_size*(web_date_kind(b->node)==WEB_DATE_TIME?1.5f:1.3f));break;
@@ -153,7 +153,7 @@ static void control_size(web_tree_t *t,web_box_t *b,float *w,float *h){ /* of th
         *w=ceilf(avg*(float)cols)+15;*h=line*(float)rows;break; /* room for a scrollbar */
     }
     case CONTROL_SELECT:{
-        float widest=0; /* of all options, so that a choice does not move the page */
+        /* of all options, so that a choice does not move the page */
         for(const lxb_dom_node_t *o=b->node->first_child;o;){
             if(o->local_name==LXB_TAG_OPTION){
                 const lxb_dom_node_t *c=o->first_child;size_t n=0;const char *text=css_attr(o,"label",&n);lxb_char_t *own=NULL;
@@ -165,7 +165,7 @@ static void control_size(web_tree_t *t,web_box_t *b,float *w,float *h){ /* of th
             while(!o->next&&o->parent!=b->node)o=o->parent;
             o=o->next;
         }
-        *w=ceilf(max_f(widest,b->length?web_text_width(t,s,b->text,b->length):0))+(s->native?17:20); /* room for the arrow */ *h=ceilf(line);break;
+        *w=ceilf(max_f(widest,b->length?web_text_width(t,s,b->text,b->length):0))+(s->appearance==1?0:20); /* room for the arrow */ *h=ceilf(line)+(s->appearance==1?0:2);break;
     }
     case CONTROL_FILE:*w=ceilf(web_text_width(t,s,"Choose File  No file chosen",27))+16;*h=ceilf(line)+6;break;
     default:*w=*h=0;break;
@@ -263,7 +263,7 @@ static void strut(web_tree_t *t,web_box_t *b,float base){
     if(b->bfc||b->inner!=BOX_FLOW)return;
     const css_style_t *s=b->style;int zero=css_is_len(&s->height)?css_len(&s->height,0)==0:1;
     if(css_is_len(&s->min_height)&&css_len(&s->min_height,0)>0)zero=0;
-    if(s->ratio>0)zero=0;
+    if(s->ratio>0||(t->old==2&&css_has_pct(&s->height)))zero=0;
     if(b->list_item&&b->marker&&!b->first)zero=0;
     int open_top=b->padding[0]+b->border[0]==0,open_bottom=b->padding[2]+b->border[2]==0;
     if(b->lines_only)return;
@@ -311,6 +311,8 @@ static void fill(web_tree_t *t,web_box_t *b,web_space_t sp,web_floats_t *f,float
     if(h>=0&&sp.force_h<0)h=web_clamp_h(t,b,h,sp.avail_h);
     float ch=h>=0?max_f(h-box_vpad(b),0):from_ratio>=0?max_f(web_clamp_h(t,b,from_ratio,sp.avail_h)-box_vpad(b),0):-1,pos=0,neg=0,height=0;
     if(b->is_root)ch=t->height;
+    int body=t->old==2&&b->node&&b->node->local_name==LXB_TAG_BODY&&b->inner==BOX_FLOW; /* without a doctype it fills the window, and percents of a height go up to one that is known */
+    if(t->old==2&&ch<0&&b->inner==BOX_FLOW&&!b->out&&!is_float(b))ch=body?max_f(t->height-b->margin[0]-b->margin[2]-box_vpad(b),0):sp.avail_h;
     b->baseline=b->last_baseline=-1;b->end_pos=b->end_neg=0;join(&b->end_pos,&b->end_neg,b->margin[2]);
     switch(b->inner){
     case BOX_FLEX:web_layout_flex(t,b,cw,ch,sp);height=b->h-box_vpad(b);break;
@@ -330,6 +332,11 @@ static void fill(web_tree_t *t,web_box_t *b,web_space_t sp,web_floats_t *f,float
         if(b->list_item&&b->marker&&!b->first&&height==0){float a,d,line,x;t->host->metrics(t->host->ctx,s,&a,&d,&line,&x);float lh=css_line_height(s);height=lh>0?lh:line;b->baseline=content_y(b)+(height-(a+d))/2+a;}
     }}
     if(h<0){h=max_f(height,0)+box_vpad(b);if(from_ratio>=0)h=css_is_len(&s->min_height)||s->overflow_y!=CSS_OVERFLOW_VISIBLE?from_ratio:max_f(h,from_ratio);h=web_clamp_h(t,b,h,sp.avail_h);}
+    if(body&&h<t->height-b->margin[0]-b->margin[2]&&!css_is_len(&s->height)&&sp.force_h<0)h=t->height-b->margin[0]-b->margin[2];
+    if(b->control==CONTROL_LIST&&!css_is_len(&s->height)&&sp.force_h<0){ /* as many lines as the attribute says */
+        const web_box_t *o=b->first;while(o&&o->first&&o->first->inner!=BOX_TEXT&&o->node&&o->node->local_name!=LXB_TAG_OPTION)o=o->first;size_t k;const char *v=css_attr(b->node,"size",&k);int rows=v&&atoi(v)>0?atoi(v):4;
+        float a,d,line,x;t->host->metrics(t->host->ctx,s,&a,&d,&line,&x);h=web_clamp_h(t,b,(float)rows*(o?o->h:max_f(line,s->font_size*1.2f)+1)+box_vpad(b),sp.avail_h);
+    }
     b->h=max_f(h,box_vpad(b));
     if(b->control==CONTROL_BUTTON&&b->inner==BOX_FLOW&&b->h-box_vpad(b)>height+0.01f){ /* what a button says stands in the middle */
         float dy=(b->h-box_vpad(b)-height)/2;for(uint32_t i=0;i<b->frag_count;i++)b->frags[i].y+=dy;

@@ -82,10 +82,10 @@ static int compound(sel_t *s,css_cur_t *c,css_complex_t *x,css_simple_t **out){
             s->uses_parent=1;
             if(s->parent){n=simple(s,CSS_S_IS);if(n){n->list=(css_selector_t *)(uintptr_t)s->parent;x->specificity+=widest(s->parent);x->stateful|=(uint8_t)stateful(s->parent);}}
             else{n=simple(s,CSS_S_PSEUDO);if(n)n->pseudo=PC_SCOPE;}
-        }else if(t.t==CSS_T_HASH){n=simple(s,CSS_S_ID);if(!n)return 0;name(s,n,&t);x->specificity+=0x10000;}
+        }else if(t.t==CSS_T_HASH){n=simple(s,CSS_S_ID);if(!n)return 0;name(s,n,&t);n->hash=web_hash_lower(n->name,n->length);x->specificity+=0x10000;}
         else if(t.t==CSS_T_DELIM&&t.c=='.'){
             t=css_next(&k);if(t.t!=CSS_T_IDENT)return 0;
-            n=simple(s,CSS_S_CLASS);if(!n)return 0;name(s,n,&t);x->specificity+=0x100;
+            n=simple(s,CSS_S_CLASS);if(!n)return 0;name(s,n,&t);n->hash=web_hash_lower(n->name,n->length);x->specificity+=0x100;
         }else if(t.t==CSS_T_DELIM&&t.c=='['){
             n=simple(s,CSS_S_ATTR);if(!n||!attribute(s,css_block(&k,']'),n))return 0;
             x->specificity+=0x100;
@@ -342,13 +342,14 @@ static int has_match(const css_simple_t *s,const lxb_dom_node_t *n,css_state_t *
     }
     return 0;
 }
+static int quirky(const lxb_dom_node_t *n){return n->owner_document->compat_mode==LXB_DOM_DOCUMENT_CMODE_QUIRKS;} /* such pages don't care about the case of names */
 static int simple_match(const css_simple_t *s,const lxb_dom_node_t *n,css_state_t *st){
     size_t k=0;const char *v;
     switch(s->type){
     case CSS_S_ANY:return 1;
     case CSS_S_TAG:v=(const char *)lxb_dom_element_local_name((lxb_dom_element_t *)(uintptr_t)n,&k);return k==s->length&&!strncasecmp(v,s->name,k);
-    case CSS_S_ID:{const lxb_dom_attr_t *a=((const lxb_dom_element_t *)n)->attr_id;if(!a)return 0;v=(const char *)lxb_dom_attr_value((lxb_dom_attr_t *)(uintptr_t)a,&k);return v&&k==s->length&&!memcmp(v,s->name,k);}
-    case CSS_S_CLASS:{const lxb_dom_attr_t *a=((const lxb_dom_element_t *)n)->attr_class;if(!a)return 0;v=(const char *)lxb_dom_attr_value((lxb_dom_attr_t *)(uintptr_t)a,&k);return v&&word_in(v,k,s->name,s->length,0);}
+    case CSS_S_ID:{const lxb_dom_attr_t *a=((const lxb_dom_element_t *)n)->attr_id;if(!a)return 0;v=(const char *)lxb_dom_attr_value((lxb_dom_attr_t *)(uintptr_t)a,&k);return v&&k==s->length&&(!memcmp(v,s->name,k)||(quirky(n)&&!strncasecmp(v,s->name,k)));}
+    case CSS_S_CLASS:{const lxb_dom_attr_t *a=((const lxb_dom_element_t *)n)->attr_class;if(!a)return 0;v=(const char *)lxb_dom_attr_value((lxb_dom_attr_t *)(uintptr_t)a,&k);return v&&word_in(v,k,s->name,s->length,quirky(n));}
     case CSS_S_ATTR:return attr_match(s,n);
     case CSS_S_PSEUDO:return pseudo_match(s,n,st);
     case CSS_S_NTH:case CSS_S_NTH_LAST:case CSS_S_NTH_TYPE:case CSS_S_NTH_LAST_TYPE:return nth_match(s,n,st);

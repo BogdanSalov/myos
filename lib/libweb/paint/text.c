@@ -268,7 +268,7 @@ void web_draw_control(web_paint_t *p,const web_box_t *b){
     }
     case CONTROL_SELECT:{
         if(native){rounded(p,x,y,w,h,2,s->bg_color,0);rounded(p,x,y,w,h,2,frame,1);}
-        float a,d,l,xh,cx=x+content_x(b)+(s->direction?(s->native?13:16):4),cw=w-box_hpad(b)-(s->native?17:20);web_font_metrics(p->p->fonts,s,&a,&d,&l,&xh);web_clip_t keep=p->clip;if(web_frame_of(p).straight)p->clip=web_clip_rect(p->clip,(int)floor(cx*p->m.a+p->m.e),keep.y0,(int)ceil((cx+cw)*p->m.a+p->m.e),keep.y1);
+        int bare=s->appearance==1;float a,d,l,xh,cx=x+content_x(b)+(bare?0:s->direction?16:4),cw=w-box_hpad(b)-(bare?0:20);web_font_metrics(p->p->fonts,s,&a,&d,&l,&xh);web_clip_t keep=p->clip;if(web_frame_of(p).straight)p->clip=web_clip_rect(p->clip,(int)floor(cx*p->m.a+p->m.e),keep.y0,(int)ceil((cx+cw)*p->m.a+p->m.e),keep.y1);
         const char *t=c.text?c.text:b->text;size_t n=c.text?strlen(c.text):b->length;if(t)letters(p,s,t,n,cx,y+content_y(b)+roundf((h-box_vpad(b)-a-d)/2)+a,NULL,ink_of(s));
         p->clip=keep;if(s->appearance!=1){float ax=s->direction?x+9.5f:x+w-9.5f,ay=y+h/2,v[6]={ax-4,ay-2,ax,ay+2,ax+4,ay-2};stroke(p,v,3,2,ink_of(s));}
         break;

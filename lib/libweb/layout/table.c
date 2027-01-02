@@ -4,7 +4,7 @@
 #include <math.h>
 #include <string.h>
 
-typedef struct {float min,max,fixed,pct,w,x;} column_t;
+typedef struct {float min,max,own,fixed,pct,w,x;} column_t;
 typedef struct {web_box_t *b;float y,h;} row_t;
 typedef struct {web_tree_t *t;web_box_t *b;web_box_t **cells;unsigned count,cols,rows;column_t *col;row_t *row;float gap_x,gap_y;int fixed;} table_t;
 static web_space_t space(float w,float h,float fw,float fh,int measure){return (web_space_t){.avail_w=w,.avail_h=h,.force_w=fw,.force_h=fh,.shrink=1,.measure=(uint8_t)measure};}
@@ -103,16 +103,18 @@ static void columns(table_t *g){ /* minimum and maximum of each */
             float given=css_is_len(w)&&!css_has_pct(w)?web_size(g->t,c,w,0,0):-1;
             hi=given>=0?max_f(given,lo):max_f(hi,lo);
             if(span==1){
-                column_t *k=&g->col[c->col];k->min=max_f(k->min,lo);k->max=max_f(k->max,hi);
+                column_t *k=&g->col[c->col];k->min=max_f(k->min,lo);k->max=max_f(k->max,hi);k->own=k->max;
                 if(given>=0)k->fixed=max_f(k->fixed,max_f(given,lo));else if(css_is_len(w)&&css_has_pct(w))k->pct=max_f(k->pct,css_len(w,100));
                 continue;
             }
-            float have_lo=g->gap_x*(float)(span-1),have_hi=have_lo,weight=0,have_pct=0;unsigned open=0;
-            for(unsigned k=c->col;k<c->col+span;k++){have_lo+=g->col[k].min;have_hi+=g->col[k].max;if(g->col[k].fixed<0){weight+=g->col[k].max;open++;}if(g->col[k].pct>0)have_pct+=g->col[k].pct;}
+            float have_lo=g->gap_x*(float)(span-1),have_hi=have_lo,weight=0,have_pct=0;unsigned open=0;float slack=0;
+            for(unsigned k=c->col;k<c->col+span;k++){have_lo+=g->col[k].min;have_hi+=g->col[k].max;if(g->col[k].fixed<0){weight+=g->col[k].max;slack+=max_f(g->col[k].max-g->col[k].min,0);open++;}if(g->col[k].pct>0)have_pct+=g->col[k].pct;}
             if(css_is_len(w)&&css_has_pct(w)){float rest=css_len(w,100)-have_pct;unsigned n=0;for(unsigned k=c->col;k<c->col+span;k++)if(g->col[k].pct<0)n++;if(rest>0&&n)for(unsigned k=c->col;k<c->col+span;k++)if(g->col[k].pct<0)g->col[k].pct=rest/(float)n;}
             for(unsigned k=c->col;k<c->col+span;k++){
                 float part=open&&g->col[k].fixed>=0?0:weight>0?g->col[k].max/weight:1.0f/(float)(open?open:span);
-                if(lo>have_lo)g->col[k].min+=(lo-have_lo)*part;
+                if(lo>have_lo&&slack>0&&g->col[k].fixed<0){ /* first what the columns would like anyway */
+                    float more_lo=lo-have_lo,room=max_f(g->col[k].max-g->col[k].min,0);g->col[k].min+=more_lo<=slack?more_lo*room/slack:room+(more_lo-slack)*part;
+                }else if(lo>have_lo)g->col[k].min+=(lo-have_lo)*part;
                 if(hi>have_hi)g->col[k].max+=(hi-have_hi)*part;
             }
         }
@@ -123,7 +125,7 @@ static void columns(table_t *g){ /* minimum and maximum of each */
 void web_intrinsic_table(web_tree_t *t,web_box_t *b,float *min,float *max){
     table_t g;web_edges(b,0);if(!start(&g,t,b))return;
     g.fixed=b->style->table_layout&&css_is_len(&b->style->width);g.fixed=0;columns(&g);float lo=all_gaps(&g),hi=lo,pct=0,rest=0;
-    for(unsigned i=0;i<g.cols;i++){lo+=g.col[i].min;hi+=g.col[i].max;if(g.col[i].pct>0){pct+=g.col[i].pct;hi=max_f(hi,min_f(g.col[i].max*100/max_f(g.col[i].pct,1),20000));}else rest+=g.col[i].max;}
+    for(unsigned i=0;i<g.cols;i++){lo+=g.col[i].min;hi+=g.col[i].max;if(g.col[i].pct>0){pct+=g.col[i].pct;hi=max_f(hi,min_f(g.col[i].own*100/max_f(g.col[i].pct,1),20000));}else rest+=g.col[i].own;}
     if(pct>0&&pct<100)hi=max_f(hi,min_f(rest*100/(100-pct),20000)+all_gaps(&g));
     for(web_box_t *k=b->first;k;k=k->next)if(k->inner==BOX_CAPTION){float a,c;web_edges(k,0);web_intrinsic(t,k,&a,&c);lo=max_f(lo,a+k->margin[1]+k->margin[3]-box_hpad(b));hi=max_f(hi,lo);}
     *min=lo;*max=hi;

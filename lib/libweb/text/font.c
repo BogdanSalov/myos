@@ -138,7 +138,12 @@ int web_fonts_load(web_fonts_t *f,int i,const void *data,size_t size){
     a->owned=data&&size?malloc(size):NULL;if(!a->owned){a->failed=1;return 0;}
     memcpy(a->owned,data,size);a->data=a->owned;a->size=size;
     if(!describe(f,a)){free(a->owned);a->owned=NULL;a->failed=1;return 0;}
-    a->ready=1;f->generation++;return 1;
+    a->ready=1;a->failed=0;f->generation++;return 1;
+}
+int web_fonts_try(web_fonts_t *f,const char *name,const void *data,size_t size){
+    if(!name){FT_Face ft;if(!size||FT_New_Memory_Face(f->ft,data,(FT_Long)size,0,&ft))return 0;int ok=FT_IS_SCALABLE(ft)!=0;FT_Done_Face(ft);return ok;}
+    for(unsigned k=0;k<f->count;k++){const face_t *b=&f->faces[k];if(!b->web&&(!strcasecmp(b->family,name)||(b->full&&!strcasecmp(b->full,name))))return 1;}
+    return 0;
 }
 int web_fonts_load_local(web_fonts_t *f,int i,const char *name){
     if(i<0||(unsigned)i>=f->count||f->faces[i].ready)return 0;
@@ -246,6 +251,11 @@ static const entry_t *choose(web_fonts_t *f,set_t *s,uint32_t cp){
     return instance_of(f,s,&s->list[k-1])?&s->list[k-1]:NULL;
 }
 int web_font_has(web_fonts_t *f,const css_style_t *st,uint32_t cp){set_t *s=find_set(f,st);const entry_t *e=s?choose(f,s,cp):NULL;return e&&glyph_of(e->in,cp)!=0;}
+int web_fonts_info(const web_fonts_t *f,int i,web_face_info_t *o){
+    if(i<0||(unsigned)i>=f->count||!f->faces[i].web)return 0;
+    const face_t *a=&f->faces[i];*o=(web_face_info_t){a->family,a->weight_min,a->weight_max,a->italic,a->ready,a->failed,a->wanted};return 1;
+}
+void web_fonts_want(web_fonts_t *f,int i){if(i>=0&&(unsigned)i<f->count&&f->faces[i].web)f->faces[i].wanted=1;}
 /* ---- shaping ---- */
 static float advance_of(instance_t *i,uint32_t g){
     if(g>(uint32_t)i->ft->num_glyphs)g=0;
@@ -258,6 +268,15 @@ static uint32_t next_cp(const char *s,size_t n,size_t *at){
     if(k>n-*at){*at=n;return 0xfffd;}
     if(k>1){cp=c&(0x7fu>>k);for(size_t i=1;i<k;i++)cp=cp<<6|((unsigned char)s[*at+i]&63);}
     *at+=k;return cp;
+}
+unsigned web_fonts_used(web_fonts_t *f,const css_style_t *st,const char *t,size_t n,int *out,unsigned max){
+    set_t *s=find_set(f,st);unsigned count=0;if(!s)return 0;
+    for(unsigned i=0;i<s->count&&count<max;i++){
+        const face_t *a=&f->faces[s->list[i].face];if(!a->web)continue;
+        int hit=0;for(size_t at=0;at<n&&!hit;)hit=in_range(a,next_cp(t,n,&at));
+        if(hit)out[count++]=s->list[i].face;
+    }
+    return count;
 }
 static uint32_t upper(uint32_t c){if((c>='a'&&c<='z')||(c>=0xe0&&c<0xff&&c!=0xf7)||(c>=0x3b1&&c<=0x3c9&&c!=0x3c2)||(c>=0x430&&c<=0x44f))return c-32;if(c>=0x450&&c<=0x45f)return c-80;if((c>=0x100&&c<0x138&&c&1)||(c>=0x14a&&c<0x178&&c&1))return c-1;return c;}
 static uint32_t mirror(uint32_t c){static const char a[]="()[]{}<>";const char *p=c<128&&c?strchr(a,(int)c):NULL;if(p)return (uint32_t)(unsigned char)a[(p-a)^1];return c==0xab?0xbb:c==0xbb?0xab:c;}
@@ -334,9 +353,13 @@ void web_font_metrics(web_fonts_t *f,const css_style_t *s,float *ascent,float *d
     float up=(float)i->ft->ascender,down=-(float)i->ft->descender,gap=(float)(i->ft->height-i->ft->ascender+i->ft->descender);
     TT_OS2 *o=FT_Get_Sfnt_Table(i->ft,FT_SFNT_OS2);if(o&&o->version!=0xffff&&(o->fsSelection&128)&&(o->sTypoAscender||o->sTypoDescender)){up=o->sTypoAscender;down=-(float)o->sTypoDescender;gap=o->sTypoLineGap;}
     float k=z/i->upem,a=roundf(up*k),d=roundf(down*k);
-    if(d<down*k&&a>=1){d++;a--;} /* as Chromium on Linux does it for text that is not rounded to pixels */
     *ascent=a;*descent=d;*line=a+d+roundf(gap>0?gap*k:0);
     *xh=o&&o->version!=0xffff&&o->version>=2&&o->sxHeight>0?(float)o->sxHeight*k:z*0.5f;
+}
+void web_font_letters(web_fonts_t *f,const css_style_t *s,float *average,float *widest){
+    instance_t *i=first(f,s);float z=size_of(s),k=i?z/i->upem:0;*average=z/2;*widest=z*2;if(!i)return;
+    TT_OS2 *o=FT_Get_Sfnt_Table(i->ft,FT_SFNT_OS2);if(o&&o->version!=0xffff&&o->xAvgCharWidth>0)*average=(float)o->xAvgCharWidth*k;
+    *average=fmaxf(*average,roundf(*average));*widest=fmaxf(roundf((float)(i->ft->bbox.xMax-i->ft->bbox.xMin)*k),*average);
 }
 void web_font_lines(web_fonts_t *f,const css_style_t *s,float *under,float *thick,float *through){
     instance_t *i=first(f,s);float z=s->font_size;*thick=z/10>1?z/10:1;*under=*thick;*through=z*0.3f;if(!i)return;

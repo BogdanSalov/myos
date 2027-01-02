@@ -32,15 +32,18 @@ static void canvas_gone(JSRuntime *rt,JSValue v){canvas_t *x=JS_GetOpaque(v,canv
 static void canvas_mark(JSRuntime *rt,JSValueConst v,JS_MarkFunc *f){canvas_t *x=JS_GetOpaque(v,canvas_class);if(x)for(size_t i=0;i<x->depth;i++){JS_MarkValue(rt,x->stack[i].fill_with,f);JS_MarkValue(rt,x->stack[i].stroke_with,f);}}
 static void paint_gone(JSRuntime *rt,JSValue v){(void)rt;paint_t *k=JS_GetOpaque(v,paint_class);if(!k)return;if(k->image){web_image_free(k->image);free(k->image);}free(k->stops);free(k);}
 static void path_gone(JSRuntime *rt,JSValue v){(void)rt;outline_t *k=JS_GetOpaque(v,path_class);if(k){web_path_free(&k->p);free(k);}}
+int web_font_style(web_page_t *page,web_arena_t *a,const char *t,css_style_t *o){
+    css_style_t *initial=WEB_NEW(a,css_style_t);css_decls_t d={.arena=a};css_env_t e={.em=10,.rem=16,.vw=page->width,.vh=page->height,.line_height=12,.arena=a};if(!initial)return 0;
+    css_style_initial(initial);*o=*initial;o->font_size=10;int ok=css_parse_declaration(&d,"font",4,t,strlen(t),0)&&d.count>1;
+    for(size_t i=0;i<d.count&&ok;i++){if(d.list[i].v.t==CSS_V_INHERIT||d.list[i].v.t==CSS_V_VAR||d.list[i].prop>=CSS_LONGHANDS)ok=0;else css_apply(o,d.list[i].prop,&d.list[i].v,initial,initial,&e);}
+    free(d.list);return ok;
+}
 static const font_t *font_get(canvas_t *x,const char *t){ /* NULL: not valid */
     for(font_t *f=x->fonts;f;f=f->next)if(!strcmp(f->text,t))return f;
     font_t *f=calloc(1,sizeof(*f));if(!f)return NULL;
-    css_style_t *initial=WEB_NEW(&f->arena,css_style_t);css_decls_t d={.arena=&f->arena};css_env_t e={.em=10,.rem=16,.vw=x->page->width,.vh=x->page->height,.line_height=12,.arena=&f->arena};int ok=0;
-    if(initial){css_style_initial(initial);f->style=*initial;f->style.font_size=10;ok=css_parse_declaration(&d,"font",4,t,strlen(t),0)&&d.count>1;for(size_t i=0;i<d.count&&ok;i++){if(d.list[i].v.t==CSS_V_INHERIT||d.list[i].v.t==CSS_V_VAR||d.list[i].prop>=CSS_LONGHANDS)ok=0;else css_apply(&f->style,d.list[i].prop,&d.list[i].v,initial,initial,&e);}}
-    free(d.list);if(!ok||!(f->text=strdup(t))){web_arena_free(&f->arena);free(f);return NULL;}
+    if(!web_font_style(x->page,&f->arena,t,&f->style)||!(f->text=strdup(t))){web_arena_free(&f->arena);free(f);return NULL;}
     f->next=x->fonts;x->fonts=f;return f;
-}
-static void state_start(canvas_t *x){x->stack[0]=(state_t){.m=WEB_IDENTITY,.fill=0xff000000u,.stroke=0xff000000u,.fill_with=JS_UNDEFINED,.stroke_with=JS_UNDEFINED,.alpha=1,.width=1,.miter=10,.op=WEB_OP_OVER,.smooth=1,.font=font_get(x,"10px sans-serif")};x->depth=1;}
+}static void state_start(canvas_t *x){x->stack[0]=(state_t){.m=WEB_IDENTITY,.fill=0xff000000u,.stroke=0xff000000u,.fill_with=JS_UNDEFINED,.stroke_with=JS_UNDEFINED,.alpha=1,.width=1,.miter=10,.op=WEB_OP_OVER,.smooth=1,.font=font_get(x,"10px sans-serif")};x->depth=1;}
 static int resize(canvas_t *x,int w,int h){if(w<1)w=1;if(h<1)h=1;if(w>MOST_SIDE)w=MOST_SIDE;if(h>MOST_SIDE)h=MOST_SIDE;web_surface_free(x->to);return web_surface_init(x->to,w,h);}
 static canvas_t *canvas_make(web_page_t *p,web_surface_t *to,int w,int h){
     canvas_t *x=calloc(1,sizeof(*x));if(!x)return NULL;

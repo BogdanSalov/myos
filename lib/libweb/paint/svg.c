@@ -296,7 +296,7 @@ web_svg_t *web_svg_parse(const char *text,size_t n){
     if(s+4>=end||lxb_html_document_parse(d,(const lxb_char_t *)s,(size_t)(end-s))!=LXB_STATUS_OK){lxb_html_document_destroy(d);return NULL;}
     const lxb_dom_node_t *top=lxb_dom_interface_node(d),*svg=find_tag(top,LXB_TAG_SVG,NULL);css_context_t x={.media={.width=1000,.height=1000,.dppx=1}};css_styler_t *st=svg?css_styler_create(&x):NULL;web_arena_t own={0};web_svg_t *g=NULL;css_sheet_t **sheets=NULL;size_t count=0,cap=0;
     if(!st){lxb_html_document_destroy(d);return NULL;}
-    for(const lxb_dom_node_t *k=find_tag(top,LXB_TAG_STYLE,NULL);k;k=find_tag(top,LXB_TAG_STYLE,k)){size_t m=0;lxb_char_t *t=lxb_dom_node_text_content((lxb_dom_node_t *)(uintptr_t)k,&m);css_sheet_t *q=t?css_sheet_parse((const char *)t,m,NULL):NULL;if(q&&!WEB_GROW(sheets,cap,count+1)){sheets[count++]=q;css_styler_add(st,q,NULL,NULL);}else css_sheet_free(q);}
+    for(const lxb_dom_node_t *k=find_tag(top,LXB_TAG_STYLE,NULL);k;k=find_tag(top,LXB_TAG_STYLE,k)){size_t m=0;lxb_char_t *t=lxb_dom_node_text_content((lxb_dom_node_t *)(uintptr_t)k,&m);css_sheet_t *q=t?css_sheet_parse((const char *)t,m,NULL,0):NULL;if(q&&!WEB_GROW(sheets,cap,count+1)){sheets[count++]=q;css_styler_add(st,q,NULL,NULL);}else css_sheet_free(q);}
     css_styler_finish(st);size_t k=0;const char *in=css_attr(svg,"style",&k);css_style_t *base=css_styler_style(st,svg,0,css_styler_initial(st),in,k,&own);
     if(base){css_styler_enter(st,svg);g=web_svg_build(st,svg,base,&own,NULL);css_styler_leave(st,svg);}
     if(!g){css_styler_destroy(st);for(size_t i=0;i<count;i++)css_sheet_free(sheets[i]);free(sheets);lxb_html_document_destroy(d);web_arena_free(&own);return NULL;}

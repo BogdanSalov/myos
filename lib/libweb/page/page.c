@@ -230,6 +230,7 @@ web_page_t *web_page_create(web_view_t *v,web_page_t *up,web_node_t *frame,const
 web_page_t *web_page_by_serial(uint32_t id){for(web_page_t *k=pages;k;k=k->next_alive)if(k->serial==id)return k;return NULL;}
 int web_page_alive(const web_page_t *p){for(web_page_t *k=pages;k;k=k->next_alive)if(k==p)return 1;return 0;}
 static float width_of(void *x,const css_style_t *s,const char *t,size_t n){return web_font_width(((web_page_t *)x)->fonts,s,t,n);}
+static void letters_of(void *x,const css_style_t *s,float *a,float *w){web_font_letters(((web_page_t *)x)->fonts,s,a,w);}
 static void metrics_of(void *x,const css_style_t *s,float *a,float *d,float *l,float *h){web_font_metrics(((web_page_t *)x)->fonts,s,a,d,l,h);}
 static int size_of(web_picture_t *k,float *w,float *h,float *ratio){
     *ratio=0;if(!k||k->state!=1)return 0;
@@ -280,7 +281,7 @@ void web_page_open(web_page_t *p,const char *data,size_t n,const char *type,cons
     if(p->up&&web_url_is(p->url,"about")){free(p->base);p->base=strdup(p->up->base);if(p->up->csp.text)web_csp_add(&p->csp,p->up->csp.text,p->up->csp.length);}
     if(!p->up)web_view_committed(p->view,p);
     p->fonts=web_fonts_create();for(size_t i=0;i<p->engine->font_count;i++)web_fonts_install(p->fonts,p->engine->fonts[i].data,p->engine->fonts[i].size);
-    p->host=(web_host_t){.ctx=p,.width=width_of,.metrics=metrics_of,.natural=natural_node,.drawing=drawing_of,.control_text=web_field_shown,.top=web_top_place};p->painter=(web_painter_t){.ctx=p,.fonts=p->fonts,.image=image_of,.natural=natural_url,.scroll=scroll_of,.control=web_field_control};
+    p->host=(web_host_t){.ctx=p,.width=width_of,.metrics=metrics_of,.letters=letters_of,.natural=natural_node,.drawing=drawing_of,.control_text=web_field_shown,.top=web_top_place};p->painter=(web_painter_t){.ctx=p,.fonts=p->fonts,.image=image_of,.natural=natural_url,.scroll=scroll_of,.control=web_field_control};
     p->document=lxb_html_document_create();if(!p->document)return;
     p->document->dom_document.user=p;p->create=p->document->dom_document.create_interface;p->document->dom_document.create_interface=made;
     char *text=NULL;size_t size=0;const char *t=p->type?p->type:"";
@@ -372,7 +373,7 @@ static void add_sheet(css_styler_t *y,web_sheet_t *s,const css_cond_t *up,const 
 static void add_scoped(css_styler_t *y,web_sheet_t *s){add_sheet(y,s,NULL,NULL);}
 static void rescope(web_page_t *p){if(p->root_count){web_scopes_hooks(p,css_styler_context(p->styler));web_scopes_make(p,p->styler,add_scoped);}}
 static void restyle(web_page_t *p){
-    css_context_t c={.media=web_page_media(p),.base=p->base,.container=web_tree_container,.animate=web_anims_style,.animate_ctx=p};
+    css_context_t c={.quirks=web_page_quirks(p),.media=web_page_media(p),.base=p->base,.container=web_tree_container,.animate=web_anims_style,.animate_ctx=p};
     web_sheets_fresh(p);c.state.control=web_field_state;c.state.control_ctx=p;css_styler_destroy(p->styler);p->styler=css_styler_create(&c);if(!p->styler)return;
     for(web_sheet_t *s=p->sheets;s;s=s->next)if(!web_sheet_inside(s))add_sheet(p->styler,s,NULL,NULL);
     css_styler_finish(p->styler);web_scopes_free(p);rescope(p);web_page_declare_fonts(p);

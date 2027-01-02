@@ -9,6 +9,7 @@
 typedef struct {
     void *ctx;
     float (*width)(void *,const css_style_t *,const char *,size_t);
+    void (*letters)(void *,const css_style_t *,float *average,float *widest);
     void (*metrics)(void *,const css_style_t *,float *ascent,float *descent,float *line,float *x_height);
     /* Natural size of an image, canvas or video; 0 when it is not known (yet). */
     int (*natural)(void *,const lxb_dom_node_t *,const char *url,float *w,float *h);
@@ -69,7 +70,7 @@ struct web_box {
 typedef struct {
     web_arena_t arena; web_box_t *root; web_map_t boxes; /* node -> first box */
     const lxb_dom_node_t *(*above)(const lxb_dom_node_t *); /* css_state_t.above; the styler may be gone before the tree */
-    const web_host_t *host; css_styler_t *styler; float width,height; /* of the viewport */
+    const web_host_t *host; css_styler_t *styler; float width,height; /* of the viewport */ uint8_t old; /* the page has: 2 no doctype, 1 an old one; images in table cells have no gap below then */
     struct web_width_cache *widths; web_box_t **absolute; size_t absolute_count,absolute_capacity;
     int failed;
 } web_tree_t;
