@@ -172,3 +172,10 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
     "$amd/memory/gpuvm.c" "$amd/core/lifecycle.c" -o "$tmp/amd-mec"
 "$tmp/amd-mec" || { echo "AMD GPU compute queue test failed at line $?"; exit 1; }
 echo "AMD GPU mock compute queue tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-dma-domain-test.c "$amd/memory/dma_domain.c" -o "$tmp/amd-dma-domain"
+"$tmp/amd-dma-domain" || { echo "AMD GPU DMA domain test failed at line $?"; exit 1; }
+echo "AMD GPU DMA domain policy tests passed"

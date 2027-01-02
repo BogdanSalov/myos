@@ -10,8 +10,13 @@ experiment. Not validated on hardware yet, so it is opt-in.
    failed in order. If it is there already, the last start hung the machine: the GPU
    stays off until the file is removed or `amdgpu=force` is given. Without a
    writable `/config` the GPU isn't started.
-2. **Bring-up:** SMU (GFXOFF disallowed), DMA domain, GART, PSP, TMR, SDMA firmware,
-   the SDMA boot test. VRAM has to be inside the system aperture, which must end one
+2. **DMA domain** (`memory/dma_domain.c`): translated when the kernel runs the
+   IOMMU. If the IOMMU code found every unit idle and left it off (its startup
+   policy: IVMD ranges, firmware DMA protection), direct DMA like all other
+   devices. A unit that is active, failed or unknown stops the start, and so does
+   direct DMA with `iommu=strict`.
+   Then the bring-up: SMU (GFXOFF disallowed), GART, PSP, TMR, SDMA firmware, the
+   SDMA boot test. VRAM has to be inside the system aperture, which must end one
    256 KiB granule after it (`vmhub/gart_active.c`, the Renoir workaround of Linux).
 3. **Copy queue** (`sdma/queue.c`): the SDMA0 ring stays enabled. Jobs are
    asynchronous, complete in order and are known by the fence value. A timeout or a

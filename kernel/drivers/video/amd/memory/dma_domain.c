@@ -89,6 +89,19 @@ static enum amd_dma_domain observe(amd_gpu_t *g){
     return count?(g->dma_domain=AMD_DMA_IDENTITY):g->dma_domain;
 }
 
+/* The IOMMU code found every unit idle and left it alone, by its startup
+ * policy (IVMD ranges, firmware DMA protection) or for a missing feature.
+ * Nothing translates then, and all other devices use direct DMA as well. A
+ * unit that is active or failed half way is something else. */
+static int left_off(enum amd_dma_domain observed){
+    if(observed!=AMD_DMA_IDENTITY || iommu_dma_strict() || !iommu_unit_count())return 0;
+    for(unsigned i=0;i<iommu_unit_count();i++){
+        const iommu_unit_t *u=iommu_unit_get(i);
+        if(!u || u->kind!=IOMMU_AMD || (u->state!=IOMMU_DISCOVERED && u->state!=IOMMU_UNSUPPORTED))return 0;
+    }
+    return 1;
+}
+
 /* Bind only after observing all currently supported DMA engines idle.
  * The PCI/IOMMU layer also checks requester aliases, reserved memory,
  * isolation groups and bus-master quiescence. */
@@ -106,7 +119,9 @@ enum amd_dma_domain amd_dma_domain_probe(amd_gpu_t *g){
      * DMA. A described or live but unavailable remapper is not equivalent. */
     int absent=!iommu_unit_count() && !acpi_find("IVRS") && !acpi_find("DMAR") &&
         observed==AMD_DMA_IDENTITY;
-    if(iommu_translation_requested() && (!absent || iommu_dma_strict())){
+    int off=left_off(observed);
+    if(off)printk(KERN_INFO "amdgpu: the IOMMU is off (its policy line in the log tells why), direct DMA like all other devices\n");
+    if(iommu_translation_requested() && !off && (!absent || iommu_dma_strict())){
         if(!iommu_translation_available()){
             printk(KERN_WARNING "amdgpu: IOMMU blocker: no kernel-owned translation unit (units=%u observed=%u)\n",iommu_unit_count(),(unsigned)observed);
             for(unsigned i=0;i<iommu_unit_count();i++){

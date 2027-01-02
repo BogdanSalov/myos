@@ -267,7 +267,7 @@ void amd_gpu_firmware_init(void) {
                     if(transfer){
                         if(amd_sdma_queue_prepare(gpu)<0)
                             printk(KERN_WARNING "amdgpu: no memory for the copy queue\n");
-                        if(amd_transfer_prepare(gpu)<0)
+                        if(gpu->dma_domain==AMD_DMA_TRANSLATED && amd_transfer_prepare(gpu)<0)
                             printk(KERN_WARNING "amdgpu: Vulkan transfer pool unavailable\n");
                         if(daily && amd_screen_prepare(gpu)<0)
                             printk(KERN_WARNING "amdgpu: no buffer for the screen\n");
@@ -369,7 +369,9 @@ void amd_gpu_firmware_init(void) {
                     printk(KERN_INFO "amdgpu: copy queue: %s\n",amd_hw_status_name(q));
                     if(q==AMD_HW_READY && daily)(void)amd_screen_publish(gpu);
                     if(q==AMD_HW_READY && amd_transfer_publish(gpu,transfer_ordinal)==0)transfer_ordinal++;
-                    else printk(KERN_WARNING "amdgpu: Vulkan transfer unavailable (requires translated DMA and verified SDMA)\n");
+                    else if(gpu->dma_domain!=AMD_DMA_TRANSLATED)
+                        printk(KERN_INFO "amdgpu: no Vulkan transfers: programs get the GPU only behind the IOMMU\n");
+                    else printk(KERN_WARNING "amdgpu: Vulkan transfer unavailable (requires verified SDMA)\n");
                 }
                 /* GART activation and SDMA preparation require IH inactive.
                  * Arm it only after the synchronous engine tests have returned,
