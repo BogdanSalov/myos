@@ -7,16 +7,19 @@ From an address to pixels:
 | Part | What |
 |---|---|
 | `network/` | `loader` (curl multi, one thread for all tabs, cache, cookies), `url` |
-| `page/` | `view.c` the thread, its queue, history, requests to the program; `page.c` a document and what has to be done again (`WEB_DIRTY_*`); `load.c` files of the page; `parse.c` HTML with Lexbor, piece by piece; `input.c` mouse, keys, selection; `forms.c`; `shadow.c` shadow trees, dialogs and popovers |
-| `style/` | `syntax` tokens, `calc()`, `var()`; `values` and `color`; `props.c` the table of properties: parse, apply, serialize; `selector`; `sheet` rules, `@media`, `@layer`, `@container`; `styler` the cascade; `animate` and `mix` transitions and animations; `ua.c` the browser's own sheet |
+| `page/` | `view.c` the thread, its queue, history, requests to the program; `page.c` a document and what has to be done again (`WEB_DIRTY_*`); `load.c` files of the page; `parse.c` HTML with Lexbor, piece by piece; `input.c` mouse, keys, selection; `forms.c`, `dates.c` date fields; `shadow.c` shadow trees, dialogs and popovers; `media.c` films of a page; `moves.c` moving pictures; `snap.c` scroll snapping; `print.c` PDF |
+| `style/` | `syntax` tokens, `calc()`, `var()`; `values` and `color`; `props.c` the table of properties: parse, apply, serialize; `selector`; `sheet` rules, `@media`, `@layer`, `@container`; `styler` the cascade; `animate` and `mix` transitions and animations; `ua.c` the browser's own sheets (one more without a doctype); `kept.c` properties that scripts see but nothing draws |
 | `layout/` | `build` boxes from the document; `flow`, `inline`, `flex`, `grid`, `table`; `geometry` what scripts ask |
 | `text/` | `font.c`: which font draws a character, widths, glyphs (FreeType, HarfBuzz when built) |
 | `paint/` | `paint` display list from boxes, in order of `z-index`; `box`, `text`, `svg`, `filter` draw; `path`, `raster` the rasterizer |
-| `script/` | `core` QuickJS, events, jobs; `dom`, `cssom`, `canvas`, `net`, `keys` (WebCrypto), `storage` functions in C; `js/*.js` the web API itself |
+| `script/` | `core` QuickJS, events, jobs; `dom`, `cssom`, `canvas`, `net`, `keys` (WebCrypto), `storage`, `db` (IndexedDB, caches: files in the folder of the site), `ports` (messages, workers), `media`, `wasm`, `webgl` functions in C; `js/*.js` the web API itself |
+| `media/` | sound and pictures of films; built as `libwebmedia.so` after `make ffmpeg`. `media` what `page/media.c` calls, `demux` and `decode` FFmpeg, `tracks` packets in memory (also those of Media Source) |
+| `gl/` | WebGL on the processor: `state`, `draw`, `texture`; shaders: `lex`, `compile`, `run` (`GL_LANES` points at once) |
+| `wasm/` | `compile` checks a module and makes its own code, `run` executes it |
 | `security/` | `csp`: Content-Security-Policy and `integrity` |
 
 - A `web_page_t` is one document; frames are pages with `up`. Lexbor nodes are never freed before their document; `node->user` is the `web_extra_t` of the page.
-- **A new CSS property:** a field in `css_style_t` (`css.h`), a line in the tables of `props.c`; then layout or paint reads it.
+- **A new CSS property:** out of the table of `kept.c`; a field in `css_style_t` (`css.h`), a line in the tables of `props.c`; then layout or paint reads it.
 - **A new web API:** JavaScript in `script/js/`. `N` are the functions of C (`FN(name)` in `script/*.c` and the list at the end of that file), `H` the hooks C calls. The files are compiled together when libweb is built into a page (`.incbin`), so every name is shared: `base.js` first.
 - Styles live in the arena of a tree and go with it. What is remembered between trees compares `arena.serial`, not its address.
 - Patches of Lexbor and QuickJS: their `port.sh`.
