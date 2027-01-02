@@ -94,13 +94,15 @@ static int paint(void) {
                "<div style='left:100px;background:#f00;opacity:.5'></div><div style='left:150px;border:10px solid #0a0;box-sizing:border-box;border-radius:20px'></div>"
                "<div style='left:200px;background:#00f;clip-path:inset(0 20px 0 0)'></div><div style='left:250px;overflow:hidden'><div style='left:20px;background:#ff0'></div></div>"
                "<svg style='position:absolute;left:300px' width=40 height=40><circle cx=20 cy=20 r=20 fill='#0ff'/></svg>"
-               "<img style='position:absolute;left:350px;width:40px' src='data:image/gif;base64,R0lGODlhAQABAPAAAP8AAP///yH5BAAAAAAALAAAAAABAAEAAAICRAEAOw=='>"));
-    usleep(100000);
+               "<img style='position:absolute;left:350px;width:40px' src='data:image/gif;base64,R0lGODlhAQABAPAAAP8AAP///yH5BAAAAAAALAAAAAABAAEAAAICRAEAOw=='>"
+               "<div id=q style='left:400px;background:#00f;opacity:0;transition:opacity .1s linear'></div><script>setTimeout(()=>q.style.opacity=1,60)</script>"
+               "<div style='left:450px'><svg width=10 height=10 style='width:100%;height:100%'><symbol id=y viewBox='0 0 2 2'><rect width=2 height=2 fill='#0ff'/></symbol><use href='#y'/></svg></div>"));
+    usleep(300000);
     CHECK(web_view_wait(view, PATIENCE));
     static const struct { int x, y; uint32_t color; } at[] = {
         {20, 20, 0x123456}, {45, 20, 0xffffff}, {55, 20, 0xff0000}, {85, 20, 0x0000ff}, {120, 20, 0xff8080}, {170, 5, 0x00aa00},
         {170, 20, 0xffffff}, {151, 1, 0xffffff}, {205, 20, 0x0000ff}, {235, 20, 0xffffff}, {255, 20, 0xffffff}, {280, 20, 0xffff00},
-        {295, 20, 0xffffff}, {320, 20, 0x00ffff}, {302, 2, 0xffffff}, {370, 20, 0xff0000},
+        {295, 20, 0xffffff}, {320, 20, 0x00ffff}, {302, 2, 0xffffff}, {370, 20, 0xff0000}, {420, 20, 0x0000ff}, {485, 35, 0x00ffff},
     };
     int bad = 0;
     for(size_t i = 0; i < sizeof(at) / sizeof(at[0]); i++) {

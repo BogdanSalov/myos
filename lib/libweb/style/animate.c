@@ -14,7 +14,7 @@ typedef struct move { struct move *next; int prop; double start,duration,delay; 
 typedef struct play { struct play *next; char *name; double start,held; long turn; uint8_t began,ended,used; } play_t; /* held: the time at which it was paused, <0: it runs */
 typedef struct given { struct given *next; int key; char *text; } given_t;
 typedef struct one {
-    struct one *next; web_node_t *node; uint8_t pseudo,slow,runs; uint32_t seen; kept_t *was; move_t *moves; play_t *plays; given_t *given;
+    struct one *next; web_node_t *node; uint8_t pseudo,slow,runs,repainted; uint32_t seen; kept_t *was; move_t *moves; play_t *plays; given_t *given;
     css_style_t *live,base; const css_style_t *parent,*initial; css_env_t env; double wake; web_clip_t where; int8_t seen_at; /* live: in the layout that is there now; slow: more than the picture changes; wake: when it has to be looked at again; where, seen_at: what it covers, see web_scene_covers() */
 } one_t;
 typedef struct { web_node_t *node; const char *type; char *name; double seconds; uint8_t pseudo; } note_t;
@@ -196,16 +196,17 @@ static int on_page(const web_page_t *p,const web_clip_t *c){return c->x1>0&&c->y
 static void repaint(web_page_t *p){
     struct web_anim *w=p->animations;w->pending=0;int i=w->turn^1,again=!p->scene,all=!p->scene;web_look_t v=web_page_look(p);
     web_arena_free(&w->work[i]);memset(&w->work[i],0,sizeof(w->work[i]));
+    for(one_t *o=w->list;o;o=o->next)o->repainted=0;
     for(one_t *o=w->list;o;o=o->next)if(o->live&&(o->runs||o->given||o->plays||o->moves)){
         int many=0;const web_box_t *b=box_of(p,o,&many);o->seen_at=0;if(all)continue;
         if(many)all=1;else if(b)o->seen_at=(int8_t)web_scene_covers(p->scene,&v,b,&o->where);
     }
     for(one_t *o=w->list;o;o=o->next)if(o->live&&(o->runs||o->given||o->plays||o->moves)){
-        css_style_t *s=o->live,old=*s;*s=o->base;apply(p,o,s,&w->work[i]);css_style_finish(s,o->parent);s->outer=old.outer;if(o->slow)web_page_mark(p,o->node);
+        o->repainted=1;css_style_t *s=o->live,old=*s;*s=o->base;apply(p,o,s,&w->work[i]);css_style_finish(s,o->parent);s->outer=old.outer;if(o->slow)web_page_mark(p,o->node);
         int many=0;const web_box_t *b=all?NULL:box_of(p,o,&many);if(b&&b->node==o->node&&!again&&!web_scene_restyled(p->scene,b,&old))again=1;
     }
     w->turn=i;if(again){web_scene_free(p->scene);p->scene=p->tree?web_scene_create(p->tree,&p->painter):NULL;if(!p->scene)all=1;}
-    for(one_t *o=w->list;o&&!all;o=o->next)if(o->live&&(o->runs||o->given||o->plays||o->moves)){
+    for(one_t *o=w->list;o&&!all;o=o->next)if(o->repainted){ /* one that has just ended too: this is its last picture */
         int many=0;const web_box_t *b=box_of(p,o,&many);web_clip_t c;int k=b?web_scene_covers(p->scene,&v,b,&c):0,seen=0;
         if(k<0||o->seen_at<0){all=1;break;}
         if(o->seen_at&&on_page(p,&o->where)){web_page_part(p,&o->where);seen=1;}
