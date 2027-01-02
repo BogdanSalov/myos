@@ -285,7 +285,7 @@ struct css_simple {
 };
 /* parent is what & means, NULL at the top level. NULL result: the whole list is invalid. */
 css_selector_t *css_parse_selector(web_arena_t *,const char *,size_t,const css_selector_t *parent,int relative);
-enum { CSS_CONTROL_CHECKED, CSS_CONTROL_EMPTY, CSS_CONTROL_VALID, CSS_CONTROL_INDETERMINATE, CSS_CONTROL_POPOVER, CSS_CONTROL_MODAL };
+enum { CSS_CONTROL_CHECKED, CSS_CONTROL_EMPTY, CSS_CONTROL_VALID, CSS_CONTROL_INDETERMINATE, CSS_CONTROL_POPOVER, CSS_CONTROL_MODAL, CSS_CONTROL_FULLSCREEN };
 typedef struct {
     const lxb_dom_node_t *hover,*active,*focus,*target,*scope; int focus_visible; unsigned budget; /* steps of :has() left */
     /* The live state of a form control; -1 when only its attributes count. */

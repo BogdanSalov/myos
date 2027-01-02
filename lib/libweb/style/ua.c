@@ -37,6 +37,7 @@ const char css_ua_sheet[]=
 "progress,meter{display:inline-block;box-sizing:border-box;width:10em;height:1em;vertical-align:-.2em;background:#e6e6e6;border-radius:4px;overflow:hidden}meter{width:5em}"
 "option{display:block;padding:0 2px 1px;white-space:nowrap;min-height:1.2em}optgroup{font-weight:bold}optgroup>option{font-weight:normal;padding-inline-start:20px}"
 "dialog{position:absolute;inset-inline:0;width:fit-content;height:fit-content;margin:auto;border:solid;padding:1em;background:white;color:black}"
+":fullscreen:not(:root){position:fixed!important;inset:0!important;margin:0!important;box-sizing:border-box!important;min-width:0!important;max-width:none!important;min-height:0!important;max-height:none!important;width:100%!important;height:100%!important;transform:none!important;object-fit:contain}iframe:fullscreen{border:none!important;padding:0!important}:fullscreen::backdrop{background:#000!important}"
 "::backdrop{display:block;position:fixed;inset:0}:popover-open::backdrop{pointer-events:none!important}dialog::backdrop{background:rgba(0,0,0,.1)}dialog:modal{position:fixed;overflow:auto;inset-block:0;max-width:calc(100% - 6px - 2em);max-height:calc(100% - 6px - 2em)}"
 "[popover]{position:fixed;inset:0;width:fit-content;height:fit-content;margin:auto;border:solid;padding:.25em;overflow:auto;background:white;color:black}"
 "ruby{display:inline}rt{font-size:50%;display:inline}marquee{display:inline-block;overflow:hidden}"

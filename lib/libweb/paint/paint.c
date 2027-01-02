@@ -241,7 +241,7 @@ static void lines(web_paint_t *p,web_box_t *b,const web_layer_t *l){
 static int by_order(const void *a,const void *b){const web_box_t *p=*(web_box_t *const *)a,*q=*(web_box_t *const *)b;if(p->style->order!=q->style->order)return p->style->order<q->style->order?-1:1;return p->order<q->order?-1:p->order>q->order;}
 static void contents(web_paint_t *p,web_box_t *b){
     if(shown(b)){
-        if(b->inner==BOX_REPLACED){use(p,b->space);if(b->control)web_draw_control(p,b);else web_draw_picture(p,b);return;}
+        if(b->inner==BOX_REPLACED){use(p,b->space);if(b->control)web_draw_control(p,b);else web_draw_picture(p,b);if(!b->first)return;}
         if(b->control){use(p,b->space);web_draw_control(p,b);}
         if(b->marker){use(p,b->space);web_draw_marker(p,b);}
     }

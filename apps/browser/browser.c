@@ -126,6 +126,7 @@ static void show_address(void) {
 }
 
 /* The size and place of the window, when a page doesn't know them yet */
+static int full; /* the page has the whole screen */
 static void fit(browser_tab_t *t) {
     gui_rect_t b = view.widget.bounds;
     gui_window_metrics_t m = {.width = browser_window->canvas.width, .height = browser_window->canvas.height};
@@ -146,6 +147,24 @@ static void fit(browser_tab_t *t) {
         web_view_resize(t->page, b.w, b.h, t->zoom);
         gui_widget_invalidate(&view.widget);
     }
+}
+
+/* A film or a game wants the whole screen: nothing but the page is shown then */
+static void show_full(void) {
+    int on = browser_tab()->state.fullscreen;
+    if(on == full)
+        return;
+    full = on;
+    gui_set_fullscreen(browser_window, on);
+    gui_widget_t *around[] = {&top_panel.widget, &status_bar.widget, &tabs.widget, &back_button.widget, &forward_button.widget,
+                              &reload_button.widget, &address.widget, &menu_button.widget};
+    for(size_t i = 0; i < sizeof(around) / sizeof(around[0]); i++)
+        gui_widget_set_hidden(around[i], on);
+    gui_widget_place(&view.widget, (gui_place_t){GUI_START(0), GUI_START(on ? 0 : CONTENT), GUI_END(0), GUI_END(on ? 0 : -STATUS)});
+    gui_widgets_layout(&browser_widgets);
+    if(on)
+        gui_widget_focus(&browser_widgets, &view.widget);
+    gui_widget_invalidate(&browser_widgets.root);
 }
 
 /* ---- tabs ---- */
@@ -442,6 +461,8 @@ static int shortcut(gui_widget_t *w, const gui_event_t *e, unsigned phase, void 
         if(e->code == KC_LEFT) id = CMD_BACK;
         else if(e->code == KC_RIGHT) id = CMD_FORWARD;
     } else if(!ctrl && !alt) {
+        if(e->code == KC_ESC && full)
+            return 0; /* the page leaves the full screen */
         if(e->code == KC_F5) id = CMD_RELOAD;
         else if(e->code == KC_F3) id = shift ? CMD_FIND_BACK : CMD_FIND_NEXT;
         else if(e->code == KC_ESC && finding) id = CMD_FIND_CLOSE;
@@ -484,6 +505,7 @@ static void look(void) { /* at what the pages have to tell */
             show_status();
         }
     }
+    show_full();
     browser_view_damage(&view, &redraw);
     for(int i = 0; i < count && !done; i++)
         browser_ask(pages[i], &view);
@@ -500,6 +522,8 @@ static int dispatch(const gui_event_t *e) {
             return -1;
         gui_widgets_layout(&browser_widgets);
     }
+    if(e->type == GUI_STATE && full && !(e->value & GUI_STATE_FULLSCREEN)) /* the window was made small again */
+        web_view_do(browser_tab()->page, WEB_DO_LEAVE_FULLSCREEN);
     if(!gui_widgets_event(&browser_widgets, e)) {
         if(e->type == GUI_CLOSE)
             done = 1;

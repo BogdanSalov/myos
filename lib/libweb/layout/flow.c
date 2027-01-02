@@ -276,7 +276,12 @@ void web_layout_box(web_tree_t *t,web_box_t *b,web_space_t sp){
     if(b->current&&same_space(&b->placed,&sp))return;
     if(sp.measure)for(unsigned i=0;i<b->cached&&i<4;i++)if(same_space(&b->cache[i].space,&sp)){b->w=b->cache[i].w;b->h=b->cache[i].h;b->baseline=b->cache[i].baseline;b->current=0;return;}
     web_edges(b,sp.avail_w);
-    if(b->inner==BOX_REPLACED)web_replaced_size(t,b,sp,&b->w,&b->h);
+    if(b->inner==BOX_REPLACED){
+        web_replaced_size(t,b,sp,&b->w,&b->h);
+        if(!sp.measure)for(web_box_t *k=b->first;k;k=k->next){ /* what lies over a film: as big as it */
+            float w=max_f(b->w-box_hpad(b),0),h=max_f(b->h-box_vpad(b),0);web_layout_box(t,k,(web_space_t){.avail_w=w,.avail_h=h,.force_w=w,.force_h=h});k->x=content_x(b);k->y=content_y(b);
+        }
+    }
     else if(b->inner==BOX_TABLE)web_layout_table(t,b,sp);
     else{size_width(t,b,sp);fill(t,b,sp,NULL,0,0);}
     unsigned at=b->cached%4;b->cache[at].space=sp;b->cache[at].w=b->w;b->cache[at].h=b->h;b->cache[at].baseline=b->baseline;b->cached=(uint8_t)(b->cached<4?b->cached+1:4+(at+1)%4);

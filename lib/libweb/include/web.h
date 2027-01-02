@@ -51,7 +51,7 @@ void web_view_wheel(web_view_t *,int x,int y,float dx,float dy,unsigned mods); /
 void web_view_key(web_view_t *,int down,const char *key,const char *code,const char *text,unsigned mods,int repeat);
 void web_view_paste(web_view_t *,const char *text);
 void web_view_focus(web_view_t *,int focused);
-enum { WEB_DO_COPY, WEB_DO_CUT, WEB_DO_SELECT_ALL, WEB_DO_UNDO, WEB_DO_REDO };
+enum { WEB_DO_COPY, WEB_DO_CUT, WEB_DO_SELECT_ALL, WEB_DO_UNDO, WEB_DO_REDO, WEB_DO_LEAVE_FULLSCREEN };
 void web_view_do(web_view_t *,int command);
 void web_view_find(web_view_t *,const char *text,int backwards); /* the next place; NULL: no more */
 
@@ -59,7 +59,7 @@ void web_view_find(web_view_t *,const char *text,int backwards); /* the next pla
 typedef enum { WEB_CURSOR_DEFAULT, WEB_CURSOR_POINTER, WEB_CURSOR_TEXT, WEB_CURSOR_MOVE, WEB_CURSOR_WAIT, WEB_CURSOR_NO, WEB_CURSOR_RESIZE_X, WEB_CURSOR_RESIZE_Y, WEB_CURSOR_RESIZE_NWSE, WEB_CURSOR_RESIZE_NESW, WEB_CURSOR_CROSS, WEB_CURSOR_NONE } web_cursor_t;
 typedef struct {
     char url[2048],title[256],status[256]; /* status: a link under the mouse, or an error */
-    uint8_t loading,can_back,can_forward,secure,editing; web_cursor_t cursor; /* editing: keys go to a field */
+    uint8_t loading,can_back,can_forward,secure,editing,fullscreen; web_cursor_t cursor; /* editing: keys go to a field; fullscreen: an element wants the whole screen, until Escape or WEB_DO_LEAVE_FULLSCREEN */
     int http_status; unsigned frames,loads; /* frames: pictures drawn so far; loads: pages shown so far */
     unsigned script_errors,failed_loads;
 } web_state_t;

@@ -66,6 +66,7 @@ FN(info){
     else if(IS("started"))r=NUM((double)time(NULL)*1000-(web_clock()-(double)p->started));else if(IS("history"))r=JS_NewInt32(c,web_view_length(p->view));else if(IS("state"))r=web_js_str(c,p->up?NULL:web_view_entry_state(p->view));
     else if(IS("module"))r=BOOL(p->worker&&p->worker->module);else if(IS("status"))r=JS_NewInt32(c,p->status);else if(IS("opaque"))r=BOOL(p->opaque);else if(IS("secure")){char *o=web_page_origin(p);r=BOOL(p->local||(o&&(!strncmp(o,"https:",6)||!strncmp(o,"http://localhost",16)||!strncmp(o,"http://127.0.0.1",16))));free(o);}
     else if(IS("document"))r=web_wrap(c,(web_node_t *)p->document);else if(IS("frame"))r=p->up&&p->up->script?web_wrap(c,p->frame_node):JS_NULL;else if(IS("fullscreen"))r=web_wrap(c,p->fullscreen);
+    else if(IS("activated")){const web_page_t *k=p;while(k->up)k=k->up;r=BOOL(k->activated||p->activated);}
     else if(IS("painted"))r=BOOL(p->painted);else if(IS("processors"))r=JS_NewInt32(c,(int)sysconf(_SC_NPROCESSORS_ONLN));else if(IS("memory")){double g=(double)sysconf(_SC_PHYS_PAGES)*(double)sysconf(_SC_PAGESIZE)/1073741824,m=0.25;while(m<8&&m*1.5<g)m*=2;r=NUM(m);}
     else if(IS("zone")){const char *z=getenv("TZ");r=web_js_str(c,z&&*z?z:NULL);}
     else if(IS("screen")){const web_screen_t *w=web_view_screen_of(p->view);r=JS_NewArray(c);uint32_t u=0;PUSH(JS_NewInt32(c,w->x));PUSH(JS_NewInt32(c,w->y));PUSH(JS_NewInt32(c,w->width));PUSH(JS_NewInt32(c,w->height));PUSH(JS_NewInt32(c,w->screen_width));PUSH(JS_NewInt32(c,w->screen_height));PUSH(JS_NewInt32(c,w->available_width));PUSH(JS_NewInt32(c,w->available_height));}
@@ -272,7 +273,7 @@ FN(store_set){WEB_SCRIPT(c);TEXT(1,k);char *v=JS_IsNull(ARG(2))?NULL:web_js_dup(
 FN(store_key){WEB_SCRIPT(c);return web_take_str(c,web_store_key(p,whole(c,ARG(0)),whole(c,ARG(1))));}
 FN(store_length){WEB_SCRIPT(c);return JS_NewInt32(c,web_store_count(p,whole(c,ARG(0))));}
 FN(store_clear){WEB_SCRIPT(c);web_store_clear(p,whole(c,ARG(0)));return JS_UNDEFINED;}
-FN(fullscreen){WEB_SCRIPT(c);p->fullscreen=web_node_of(ARG(0));web_page_dirty(p,WEB_DIRTY_TREE);return JS_UNDEFINED;}
+FN(fullscreen){WEB_SCRIPT(c);web_fullscreen(p,web_node_of(ARG(0)));return JS_UNDEFINED;}
 FN(detach){(void)self;JS_DetachArrayBuffer(c,ARG(0));return JS_UNDEFINED;}
 FN(collect){(void)self;JS_RunGC(JS_GetRuntime(c));return JS_UNDEFINED;}
 static const JSCFunctionListEntry own[]={

@@ -335,7 +335,7 @@ void web_input_mouse(web_page_t *p,const web_input_event_t *event){
         return;
     }
     unsigned bit=e.button==0?1u:e.button==1?4u:2u;
-    if(e.type==WEB_MOUSE_DOWN){
+    if(e.type==WEB_MOUSE_DOWN){web_page_t *k=p;while(k->up)k=k->up;k->activated=1;
         if(e.button==0&&bar_press(p,n,x,y))return;
         double now=web_clock();i->clicks=now-i->clicked<450&&fabsf(x-i->click_x)<5&&fabsf(y-i->click_y)<5&&i->button==e.button?i->clicks%3+1:1;i->clicked=now;i->click_x=x;i->click_y=y;i->button=e.button;i->buttons|=bit;p->buttons=(int)i->buttons;
         p->active=n;i->pressed=n;if(p->hover_rules)web_page_dirty(p,WEB_DIRTY_TREE);
@@ -399,6 +399,7 @@ static web_page_t *focused_page(web_page_t *p){while(p->focus&&web_is(p->focus,L
 static int edits_page(const web_node_t *n){for(;n;n=up(n))if(web_has(n,"contenteditable"))return !web_attr_is(n,"contenteditable","false");return 0;}
 void web_input_key(web_page_t *p,const web_input_event_t *e){
     p=focused_page(p);web_node_t *n=p->focus?p->focus:web_page_body(p);if(!n)n=web_page_root(p);if(!n)return;
+    {web_page_t *k=p;while(k->up)k=k->up;k->activated=1;if(e->down&&!strcmp(e->key,"Escape")&&web_fullscreen_leave(k))return;}
     if(!e->down){web_event_key(p,n,"keyup",e);if(p->focus==n&&!strcmp(e->key," ")&&(web_is(n,LXB_TAG_BUTTON)||web_field_kind(n)==CONTROL_BUTTON||web_field_kind(n)==CONTROL_CHECKBOX||web_field_kind(n)==CONTROL_RADIO))web_click(p,n,1);return;}
     if(web_event_key(p,n,"keydown",e))return;
     int ctrl=(e->mods&(WEB_MOD_CTRL|WEB_MOD_META))!=0,shift=(e->mods&WEB_MOD_SHIFT)!=0;const char *k=e->key;
@@ -426,6 +427,7 @@ void web_input_text(web_page_t *p,const char *text){
     else if(edits_page(n))web_edit_text(p,n,text);
 }
 void web_input_do(web_page_t *p,int c){
+    if(c==WEB_DO_LEAVE_FULLSCREEN){web_fullscreen_leave(p);return;}
     p=focused_page(p);web_node_t *n=p->focus;int field=n&&web_field_editable(n);web_field_t *f=field?web_field(n):NULL;
     if(c==WEB_DO_SELECT_ALL){
         if(field){char *v=web_field_value(n);f->anchor=0;f->caret=(uint32_t)(v?strlen(v):0);free(v);web_page_dirty(p,WEB_DIRTY_PAINT);return;}
@@ -458,7 +460,7 @@ int web_page_find(web_page_t *p,const char *text,int back){
     select_to(p,found,(web_point_t){found.node,found.at+(uint32_t)n});web_page_reveal(p,found.node,2);return 1;
 }
 void web_page_state(web_page_t *p,web_state_t *o){
-    struct web_input *i=p->input;snprintf(o->status,sizeof(o->status),"%.255s",i->link);o->cursor=(web_cursor_t)i->cursor;web_page_t *f=focused_page(p);o->editing=f->focus&&(web_field_editable(f->focus)||edits_page(f->focus));
+    struct web_input *i=p->input;snprintf(o->status,sizeof(o->status),"%.255s",i->link);o->cursor=(web_cursor_t)i->cursor;o->fullscreen=p->fullscreen!=NULL;web_page_t *f=focused_page(p);o->editing=f->focus&&(web_field_editable(f->focus)||edits_page(f->focus));
 }
 void web_input_again(web_page_t *p){ /* after scrolling or a new layout something else may be under the mouse */
     struct web_input *i=p->input;if(!i->moved||!i->inside||i->buttons)return;

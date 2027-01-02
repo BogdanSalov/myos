@@ -246,7 +246,7 @@ static web_image_t *source(JSContext *c,web_page_t *p,JSValueConst v,web_image_t
     web_node_t *k=web_node_of(v);web_extra_t *e=web_extra_of(k);
     if(o){if(o->node&&!web_page_alive(o->page))return NULL;s=o->to;*bad=o->tainted;}
     else if(k&&web_is(k,LXB_TAG_CANVAS))s=e?e->canvas:NULL;
-    else if(k&&web_is(k,LXB_TAG_VIDEO)&&e&&e->video)s=web_video_frame(e->video);
+    else if(k&&web_is(k,LXB_TAG_VIDEO)){if(!e||!e->video)return NULL;s=web_video_whole(e->video);*bad=!web_video_readable(e->video);}
     else if(k){
         const char *url=web_img_url(p,k);web_picture_t *q=p->pictures;while(q&&url&&strcmp(q->url,url))q=q->next;
         if(!url||!q||q->state!=1)return NULL;

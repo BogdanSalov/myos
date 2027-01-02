@@ -102,6 +102,17 @@ void web_top_set(web_page_t *p,web_node_t *n,int how){
     if(how&&!WEB_GROW(p->tops,p->top_capacity,p->top_count+1)){p->tops[p->top_count++]=n;e->top=(uint8_t)how;}
     web_page_dirty(p,WEB_DIRTY_TREE);
 }
+void web_fullscreen(web_page_t *p,web_node_t *n){
+    web_node_t *old=p->fullscreen;web_extra_t *e=web_extra_of(old);if(old==n)return;
+    if(e){e->full=0;if(e->top==WEB_TOP_FULL)web_top_set(p,old,WEB_TOP_NO);}
+    p->fullscreen=n;e=n?web_extra(n):NULL;if(e){e->full=1;if(n!=web_page_root(p)&&!e->top)web_top_set(p,n,WEB_TOP_FULL);}
+    web_page_dirty(p,WEB_DIRTY_TREE|WEB_DIRTY_PAINT);web_view_changed(p->view);if(p->up)web_fullscreen(p->up,n?p->frame_node:NULL);
+}
+int web_fullscreen_leave(web_page_t *p){
+    if(!p->fullscreen)return 0;
+    web_node_t *n=p->fullscreen;for(web_page_t *f=p->frames;f;f=f->next_frame)if(f->frame_node==n&&web_fullscreen_leave(f)){web_event(p,n,"fullscreenchange",WEB_EVENT_BUBBLES);return 1;}
+    web_fullscreen(p,NULL);web_event(p,n,"fullscreenchange",WEB_EVENT_BUBBLES);return 1;
+}
 unsigned web_top_place(void *page,const web_node_t *n){
     const web_page_t *p=page;const web_extra_t *e=web_extra_of(n);if(!e||!e->top)return 0;
     for(size_t i=0;i<p->top_count;i++)if(p->tops[i]==n)return (unsigned)i+1;

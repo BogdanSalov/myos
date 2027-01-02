@@ -5,14 +5,14 @@
 #include <strings.h>
 
 enum { PC_HOVER, PC_ACTIVE, PC_FOCUS, PC_FOCUS_VISIBLE, PC_FOCUS_WITHIN, PC_TARGET, PC_LINK, PC_FIRST, PC_LAST, PC_ONLY, PC_FIRST_TYPE, PC_LAST_TYPE, PC_ONLY_TYPE, PC_EMPTY, PC_ROOT, PC_SCOPE,
-    PC_CHECKED, PC_DISABLED, PC_ENABLED, PC_REQUIRED, PC_OPTIONAL, PC_READ_ONLY, PC_READ_WRITE, PC_PLACEHOLDER, PC_VALID, PC_INVALID, PC_INDETERMINATE, PC_OPEN, PC_DEFINED, PC_TARGET_WITHIN, PC_ANCHOR, PC_LTR, PC_RTL, PC_POPOVER, PC_MODAL };
+    PC_CHECKED, PC_DISABLED, PC_ENABLED, PC_REQUIRED, PC_OPTIONAL, PC_READ_ONLY, PC_READ_WRITE, PC_PLACEHOLDER, PC_VALID, PC_INVALID, PC_INDETERMINATE, PC_OPEN, PC_DEFINED, PC_TARGET_WITHIN, PC_ANCHOR, PC_LTR, PC_RTL, PC_POPOVER, PC_MODAL, PC_FULLSCREEN };
 static const struct {const char *name;uint8_t id;} pseudo_classes[]={
     {"hover",PC_HOVER},{"active",PC_ACTIVE},{"focus",PC_FOCUS},{"focus-visible",PC_FOCUS_VISIBLE},{"-moz-focusring",PC_FOCUS_VISIBLE},{"focus-within",PC_FOCUS_WITHIN},{"target",PC_TARGET},{"target-within",PC_TARGET_WITHIN},
     {"link",PC_LINK},{"any-link",PC_LINK},{"-webkit-any-link",PC_LINK},{"first-child",PC_FIRST},{"last-child",PC_LAST},{"only-child",PC_ONLY},{"first-of-type",PC_FIRST_TYPE},{"last-of-type",PC_LAST_TYPE},{"only-of-type",PC_ONLY_TYPE},
     {"empty",PC_EMPTY},{"root",PC_ROOT},{"scope",PC_SCOPE},{"checked",PC_CHECKED},{"default",PC_CHECKED},{"disabled",PC_DISABLED},{"enabled",PC_ENABLED},{"required",PC_REQUIRED},{"optional",PC_OPTIONAL},{"read-only",PC_READ_ONLY},{"read-write",PC_READ_WRITE},
-    {"placeholder-shown",PC_PLACEHOLDER},{"valid",PC_VALID},{"in-range",PC_VALID},{"invalid",PC_INVALID},{"out-of-range",PC_INVALID},{"indeterminate",PC_INDETERMINATE},{"open",PC_OPEN},{"popover-open",PC_POPOVER},{"modal",PC_MODAL},{"defined",PC_DEFINED}};
+    {"placeholder-shown",PC_PLACEHOLDER},{"valid",PC_VALID},{"in-range",PC_VALID},{"invalid",PC_INVALID},{"out-of-range",PC_INVALID},{"indeterminate",PC_INDETERMINATE},{"open",PC_OPEN},{"popover-open",PC_POPOVER},{"modal",PC_MODAL},{"fullscreen",PC_FULLSCREEN},{"-webkit-full-screen",PC_FULLSCREEN},{"-moz-full-screen",PC_FULLSCREEN},{"defined",PC_DEFINED}};
 /* Known names that never match here. */
-static const char never[]="visited|fullscreen|-webkit-full-screen|autofill|-webkit-autofill|user-invalid|user-valid|-moz-ui-invalid|playing|paused|picture-in-picture|current|past|future|local-link|blank|active-view-transition|seeking|muted|buffering|stalled|xr-overlay|-webkit-drag|state|window-inactive|horizontal|vertical|increment|decrement|start|end|double-button|single-button|no-button|corner-present|-moz-placeholder";
+static const char never[]="visited|autofill|-webkit-autofill|user-invalid|user-valid|-moz-ui-invalid|playing|paused|picture-in-picture|current|past|future|local-link|blank|active-view-transition|seeking|muted|buffering|stalled|xr-overlay|-webkit-drag|state|window-inactive|horizontal|vertical|increment|decrement|start|end|double-button|single-button|no-button|corner-present|-moz-placeholder";
 
 typedef struct {web_arena_t *a;const css_selector_t *parent;unsigned depth;int uses_parent;} sel_t;
 static css_selector_t *list(sel_t *,css_cur_t *,int relative,int forgiving);
@@ -308,6 +308,7 @@ static int pseudo_match(const css_simple_t *s,const lxb_dom_node_t *n,css_state_
     case PC_OPEN:return (n->local_name==LXB_TAG_DETAILS||n->local_name==LXB_TAG_DIALOG)&&has(n,"open");
     case PC_POPOVER:return control(st,n,CSS_CONTROL_POPOVER)==1;
     case PC_MODAL:return control(st,n,CSS_CONTROL_MODAL)==1;
+    case PC_FULLSCREEN:return control(st,n,CSS_CONTROL_FULLSCREEN)==1;
     case PC_DEFINED:{size_t k;const char *q=(const char *)lxb_dom_element_local_name((lxb_dom_element_t *)(uintptr_t)n,&k);return !memchr(q,'-',k)||control(st,n,-1)==1;}
     case PC_LTR:case PC_RTL:
         for(const lxb_dom_node_t *k=n;k;k=k->parent)if(element(k)){size_t m;const char *v=css_attr(k,"dir",&m);if(v&&m==3)return !strcasecmp(v,s->pseudo==PC_RTL?"rtl":"ltr");}

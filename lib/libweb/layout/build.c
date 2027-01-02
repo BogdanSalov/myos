@@ -280,7 +280,7 @@ static void element(build_t *b,web_box_t *parent,const lxb_dom_node_t *n,const c
     web_box_append(parent,x);remember(b->t,n,x);
     int kind=replaced(b,x,n);
     for(const css_filter_t *f=s->filter;f;f=f->next)if(f->fn==CSS_F_URL)x->svg_filter=web_svg_filter_find(n,f->url,&b->t->arena);
-    if(kind==1){x->inner=BOX_REPLACED;x->bfc=1;if(n->local_name==LXB_TAG_SVG)x->svg=web_svg_build(b->s,n,s,&b->t->arena);goto out;}
+    if(kind==1){x->inner=BOX_REPLACED;x->bfc=1;if(n->local_name==LXB_TAG_SVG)x->svg=web_svg_build(b->s,n,s,&b->t->arena);if(n->local_name==LXB_TAG_VIDEO||n->local_name==LXB_TAG_AUDIO){const css_context_t *q=css_styler_context(b->s);if(q->shadow&&q->shadow(n))children(b,x,n,s);}goto out;} /* the buttons of a player */
     if(kind==2){size_t m;const char *alt=css_attr(n,n->local_name==LXB_TAG_IMG?"alt":"value",&m);if(x->is_inline&&s->display==CSS_D_INLINE)x->inner=BOX_INLINE;text_box(b,x,s,NULL,alt,m);x->bfc=(uint8_t)makes_bfc(x);goto out;}
     x->control=(uint8_t)control_of(n);
     if(x->control){
@@ -455,7 +455,8 @@ static void split(split_t *s,web_box_t *k){
 static int has_ink(const web_box_t *k){for(;k;k=k->next)if(k->inner==BOX_INLINE?has_ink(k->first)||k->style->border_width[1]+k->style->border_width[3]>0||k->style->padding[3].px>0||k->style->padding[1].px>0:!blank(k))return 1;return 0;}
 static void normalize(build_t *b,web_box_t *p){
     switch(p->inner){
-    case BOX_TEXT:case BOX_REPLACED:case BOX_BREAK:return;
+    case BOX_REPLACED:if(p->first)break;return;
+    case BOX_TEXT:case BOX_BREAK:return;
     case BOX_TABLE:wrap(b,p,not_table_child,BOX_ROW,CSS_D_ROW,0);drop_blank(p);break;
     case BOX_GROUP:wrap(b,p,not_group_child,BOX_ROW,CSS_D_ROW,0);drop_blank(p);break;
     case BOX_ROW:wrap(b,p,not_row_child,BOX_CELL,CSS_D_CELL,0);drop_blank(p);break;

@@ -109,6 +109,7 @@ static void failed(web_view_t *v,web_page_t *p,const char *url,const char *error
 static int shown(const char *type){ /* what a window can show; else it is a file to keep */
     static const char *const known[]={"text/","image/","application/xhtml","application/xml","application/json","application/javascript","application/ld+json","application/rss","application/atom"};
     if(!type||!*type)return 1;
+    if(!strncasecmp(type,"video/",6)||!strncasecmp(type,"audio/",6)){const web_media_api_t *m=web_media_player();return m&&m->can_play(type);}
     for(size_t i=0;i<sizeof(known)/sizeof(*known);i++)if(!strncasecmp(type,known[i],strlen(known[i])))return 1;
     return 0;
 }
@@ -213,13 +214,14 @@ static void frame(web_view_t *v,double now){
     double due=p->script?web_script_next(p->script):INFINITY;if(p->worker){p->dirty=0;if(due==0)web_script_frame(p->script,now);return;}
     if(v->visible&&due==0)web_script_frame(p->script,now);
     if(v->visible)web_anims_tick(p,now);
+    web_videos_tick(now+2);if(v->page!=p)return;
     if(!p->dirty&&!(p->script&&due==0)&&p->next_picture>now)return;
     web_page_update(p);web_anims_tell(p);if(v->page!=p)return;
     web_script_observe(p->script);if(v->page!=p)return;
     if(v->visible){
         if(p->work.width!=v->width||p->work.height!=v->height){web_surface_free(&p->work);if(!web_surface_init(&p->work,v->width,v->height))return;p->dirty|=WEB_DIRTY_PAINT;}
         if(web_page_draw(p,&p->work))publish(v,&p->work);
-    }else p->dirty&=~(unsigned)WEB_DIRTY_PAINT;
+    }else p->dirty&=~(unsigned)(WEB_DIRTY_PAINT|WEB_DIRTY_VIDEO);
 }
 static void *work(void *arg){
     web_view_t *v=arg;
@@ -230,6 +232,7 @@ static void *work(void *arg){
             double a=v->visible?web_anims_next(p):INFINITY;if(a<v->next_frame||p->dirty)a=v->next_frame;
             if(a<due)due=a;
             if(v->visible&&p->next_picture<due)due=p->next_picture;
+            double m=web_videos_next();if(m<v->next_frame)m=v->next_frame;if(m<due)due=m;
         }
         pthread_mutex_lock(&v->lock);
         if(!v->first&&!v->quit&&due>now){

@@ -55,7 +55,7 @@ css_selector_t *web_selector(web_script_t *,const char *,size_t); /* NULL: not v
 void web_add_dom(JSContext *,JSValue); void web_add_cssom(JSContext *,JSValue); void web_add_native(JSContext *,JSValue); void web_add_net(JSContext *,JSValue); void web_add_canvas(JSContext *,JSValue); void web_add_keys(JSContext *,JSValue);
 void web_add_ports(JSContext *,JSValue);
 void web_ports_free(web_script_t *); uint32_t web_port_make(web_script_t *); void web_port_tell(web_engine_t *,uint32_t id,const char *text); void web_port_end(web_engine_t *,uint32_t id); /* messages of C: H.port gets the text */
-int web_script_interrupted(JSRuntime *,void *heap); void web_wasm_init(web_heap_t *); void web_wasm_free(web_heap_t *); void web_add_wasm(JSContext *,JSValue);
+int web_script_interrupted(JSRuntime *,void *heap); void web_wasm_init(web_heap_t *); void web_wasm_free(web_heap_t *); void web_add_wasm(JSContext *,JSValue); void web_add_media(JSContext *,JSValue);
 void web_add_db(JSContext *,JSValue); void web_db_leave(web_script_t *); uint8_t *web_value_write(JSContext *,JSValueConst,size_t *n); /* numbers, text, lists and ArrayBuffers; malloc; NULL: an exception is set */ JSValue web_value_read(JSContext *,const uint8_t *,size_t);
 void web_net_free(web_script_t *); void web_blobs_free(web_script_t *); void web_afters_free(web_script_t *);
 /* storage.c; session: 1 for sessionStorage. Values are malloc; set: value NULL removes, 0: no room. */

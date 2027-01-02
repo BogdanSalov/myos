@@ -108,6 +108,7 @@ int web_field_state(void *page,const web_node_t *n,int what){
     if(what==CSS_CONTROL_CHECKED){if(web_is(n,LXB_TAG_OPTION)){web_node_t *s=m->parent;while(s&&!web_is(s,LXB_TAG_SELECT))s=s->parent;return s&&web_field_kind(s)==CONTROL_SELECT?web_select_option(s)==m:web_option_on(n);}int k=web_field_kind(n);return k==CONTROL_CHECKBOX||k==CONTROL_RADIO?web_field_checked(n):0;}
     if(what==CSS_CONTROL_EMPTY){if(!known(n)||!known(n)->value)return -1;return !*known(n)->value;}
     if(what==CSS_CONTROL_INDETERMINATE)return known(n)&&known(n)->mixed;
+    if(what==CSS_CONTROL_FULLSCREEN){const web_extra_t *e=web_extra_of(n);return e&&e->full;}
     if(what==CSS_CONTROL_POPOVER||what==CSS_CONTROL_MODAL){const web_extra_t *e=web_extra_of(n);return e&&e->top==(what==CSS_CONTROL_MODAL?WEB_TOP_MODAL:WEB_TOP_POPOVER);}
     if(what==CSS_CONTROL_VALID){char b[200];return web_field_problem(p,m,b,sizeof(b))==NULL;}
     return -1;

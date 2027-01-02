@@ -14,6 +14,7 @@
 #include "../paint/paint.h"
 #include "../network/loader.h"
 #include "../security/csp.h"
+#include "../media/media.h"
 #include <lexbor/dom/interfaces/character_data.h>
 #include <pthread.h>
 
@@ -48,14 +49,15 @@ typedef struct web_extra {
     css_styler_t *styler; web_sheet_t **adopted; uint32_t adopted_count; /* of a shadow root: for what is inside, adoptedStyleSheets */ web_sheet_t *own; /* for web_scopes_make() */ uint8_t top; /* WEB_TOP_*, its place is in page->tops */
     void *custom; uint8_t started,parsed,loaded,listens,opened; uint32_t order; /* started: a script that has run; listens: some listener on it */
     uint8_t picture,canvas_reset; /* canvas_reset: its size was set again, the context has to start anew */ char *picture_url; /* picture: the url has been chosen */
-    web_image_t shown; /* a canvas, frame or video as the painter sees it */ struct web_video *video;
+    web_image_t shown; /* a canvas, frame or video as the painter sees it */ struct web_video *video; uint8_t full,poster; /* full: it fills the screen */ /* of a video: its poster is still shown */
 } web_extra_t;
 web_extra_t *web_extra(web_node_t *);
 css_media_t web_page_media(const web_page_t *); /* makes it; NULL only without memory */
 /* Shadow trees: the root in an element, the element of a root, the slot a child of such an element stands in, the parent on the screen. */
 const web_node_t *web_shadow_of(const web_node_t *),*web_host_of(const web_node_t *),*web_slot_of(const web_node_t *),*web_above(const web_node_t *);
 web_node_t *web_shadow_attach(web_page_t *,web_node_t *); /* NULL: without memory */
-enum { WEB_TOP_NO, WEB_TOP_POPOVER, WEB_TOP_MODAL }; void web_top_set(web_page_t *,web_node_t *,int); /* above everything else */
+enum { WEB_TOP_NO, WEB_TOP_POPOVER, WEB_TOP_MODAL, WEB_TOP_FULL }; void web_top_set(web_page_t *,web_node_t *,int); /* above everything else */
+void web_fullscreen(web_page_t *,web_node_t *); int web_fullscreen_leave(web_page_t *); /* node NULL: no element any more; leave: as the user wants it, 1: there was one */
 unsigned web_top_place(void *page,const web_node_t *); int web_top_covers(const web_page_t *,const web_node_t *); int web_top_invoke(web_page_t *,web_node_t *button); int web_top_dismiss(web_page_t *,web_node_t *pressed); /* NULL: Escape */
 void web_shadow_templates(web_page_t *); void web_shadow_arrived(web_page_t *,web_node_t *root); /* what is in it, in page.c */
 void web_scopes_hooks(web_page_t *,css_context_t *); void web_scopes_make(web_page_t *,css_styler_t *outer,void (*add)(css_styler_t *,web_sheet_t *)); void web_scopes_free(web_page_t *); int web_sheet_inside(const web_sheet_t *);
@@ -92,11 +94,11 @@ void web_page_declare_fonts(web_page_t *); void web_page_want_fonts(web_page_t *
 const char *web_img_url(web_page_t *,web_node_t *); /* from src, srcset, sizes and <picture>; kept */
 
 /* ---- the page ---- */
-enum { WEB_DIRTY_PAINT=1, WEB_DIRTY_TREE=2, WEB_DIRTY_SHEETS=4, WEB_DIRTY_MEDIA=8, WEB_DIRTY_SCOPES=16 }; /* scopes: sheets of shadow trees */
+enum { WEB_DIRTY_PAINT=1, WEB_DIRTY_TREE=2, WEB_DIRTY_SHEETS=4, WEB_DIRTY_MEDIA=8, WEB_DIRTY_SCOPES=16, WEB_DIRTY_VIDEO=32 }; /* scopes: sheets of shadow trees; video: only the next picture of one */
 typedef struct { const web_node_t *node; uint32_t at; } web_point_t; /* a text node and a byte of it, or an element and a child */
 struct web_page {
     web_view_t *view; web_engine_t *engine; web_page_t *up,*frames,*next_frame; web_node_t *frame_node; /* of an iframe */
-    char *url,*base,*referrer,*type,*charset; int status; uint8_t local,closing,loaded,interactive,painted,quirks,scripts;
+    char *url,*base,*referrer,*type,*charset; int status; uint8_t local,closing,loaded,interactive,painted,quirks,scripts,activated;
     lxb_html_document_t *document; lxb_html_parser_t *fragments; struct web_parser *parser; web_csp_t csp;
     web_fetch_t *fetches; web_sheet_t *sheets; int waiting_sheets,waiting_other; /* others: what holds back the load event */
     web_picture_t *pictures; struct web_trash { struct web_trash *next; css_sheet_t *sheet; } *trash;
@@ -222,7 +224,12 @@ void web_anims_tick(web_page_t *,double now); double web_anims_next(const web_pa
 void web_anims_tell(web_page_t *); /* animationend and the like */
 void web_anims_override(web_page_t *,web_node_t *,int key,const char *declarations); /* over all other styles, in the order of the keys; NULL takes it away */
 /* ---- video ---- */
-int web_video_size(struct web_video *,float *w,float *h); web_surface_t *web_video_frame(struct web_video *);
+/* media.c; url NULL: a MediaSource; cors: -1 no, 0 as crossorigin=anonymous, 1 use-credentials */
+typedef struct web_video web_video_t;
+const web_media_api_t *web_media_player(void); /* NULL: built without FFmpeg */
+web_video_t *web_video_open(web_page_t *,web_node_t *,const char *url,int cors); void web_video_close(web_node_t *); web_media_t *web_video_player(web_video_t *,const web_media_api_t **);
+int web_video_size(web_video_t *,float *w,float *h); web_surface_t *web_video_frame(web_video_t *,int w,int h); web_surface_t *web_video_whole(web_video_t *); int web_video_readable(const web_video_t *); /* frame: as the screen needs it; whole: as the file has it */
+int web_video_loading(const web_video_t *); double web_video_loaded(web_video_t *); double web_videos_next(void); void web_videos_leave(web_page_t *); void web_videos_tick(double now); int web_videos_area(web_page_t *,web_rect_t *);
 
 /* ---- view.c, for the page ---- */
 web_engine_t *web_view_engine(web_view_t *);
