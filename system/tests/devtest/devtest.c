@@ -90,6 +90,12 @@ static void test_fb(void) {
     check("/dev/fb: unknown request: ENOTTY", ioctl(ro, 0x1234, NULL) == -1 && errno == ENOTTY);
     check("/dev/fb: read only open can't map for writing",
           mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, ro, 0) == MAP_FAILED && errno == EACCES);
+    fb_blit_info_t blit;
+    fb_blit_t rows = { info.height, 1 };
+    int has_blit = ioctl(ro, FBIO_GET_BLIT, &blit) == 0;
+    check("/dev/fb: copies by a device: not by everyone, or ENODEV",
+          (has_blit || errno == ENODEV) && ioctl(ro, FBIO_BLIT, &rows) == -1 &&
+          errno == (has_blit ? EPERM : ENODEV));
     int fd = open("/dev/fb", O_RDWR);
     check("/dev/fb: open for writing: the master", fd >= 0 && ioctl(fd, FBIO_IS_MASTER, NULL) == 1);
     // The master: the holder may open again (not the master), nobody else (EBUSY)

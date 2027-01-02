@@ -1,5 +1,35 @@
 # AMD GPU bootstrap
 
+## Daily use: `amdgpu=on` (Lucienne)
+
+The one mode meant for a running system; everything else below is a probe or an
+experiment. Not validated on hardware yet, so it is opt-in.
+
+1. **Guard** (`core/guard.c`): `/config/amdgpu/starting` is written to the disk
+   before the hardware is touched and removed after the start, also after one that
+   failed in order. If it is there already, the last start hung the machine: the GPU
+   stays off until the file is removed or `amdgpu=force` is given. Without a
+   writable `/config` the GPU isn't started.
+2. **Bring-up:** SMU (GFXOFF disallowed), DMA domain, GART, PSP, TMR, SDMA firmware,
+   the SDMA boot test. VRAM has to be inside the system aperture, which must end one
+   256 KiB granule after it (`vmhub/gart_active.c`, the Renoir workaround of Linux).
+3. **Copy queue** (`sdma/queue.c`): the SDMA0 ring stays enabled. Jobs are
+   asynchronous, complete in order and are known by the fence value. A timeout or a
+   DMA fault halts the engine and quarantines the GPU until the next boot.
+4. **Screen** (`core/screen.c`): a system memory buffer as large as the firmware
+   framebuffer (up to 16 MiB). The CPU writes a pattern to the last rows and the GPU
+   must read it there before it may write; then the whole picture goes there and back.
+   Only then `screen_blit_register` offers it to `/dev/fb` (`FBIO_BLIT`, `fb.h`) and
+   the compositor draws in it. On EIO the compositor copies with the CPU again. The
+   display engine is untouched: mode and refresh rate are the firmware's, no VBlank.
+5. **Vulkan transfers** ([vulkan.md](vulkan.md)) use the same queue, with translated
+   DMA only.
+
+Power off and restart stop the queue and bus mastering (`amd_gpu_shutdown`). State:
+`copy_queue`, `copy_jobs`, `copy_failures`, `screen_copies` in `diag drivers`.
+
+## Default: the probe
+
 This first kernel driver is a non-destructive probe, not a replacement for the
 firmware framebuffer. It runs after PCI enumeration, before userspace, and uses
 the existing PCI matching, MMIO and driver diagnostics infrastructure.
@@ -632,11 +662,9 @@ producer pointer; restart is not guaranteed on hardware retaining WPTR.
 GPUVM update_begin/end provide a queue-idle edit interval: unbind both
 hubs and invalidate, edit BO mappings offline, then rebind. No concurrent
 fault-replay or live PTE modification with running work is allowed.
-SDMA copy_bo performs repeated synchronous, validated GART BO transfers,
-splitting linear copies into bounded packets and restoring the halted
-queue after each batch. It uses a distinct fence sequence per batch;
-a failed batch may leave earlier batches copied. The existing boot
-pattern check remains separate. TMR setup can be reissued after an
+SDMA copy_bo is a synchronous, validated GART BO transfer on the copy
+queue (see daily use above). The boot pattern check remains separate and
+runs before the queue starts. TMR setup can be reissued after an
 acknowledged DESTROY_TMR; final teardown returns the local VRAM grant.
 
 IH now recognizes SOC15 VMC and UTCL2 source 0 faults, records the page

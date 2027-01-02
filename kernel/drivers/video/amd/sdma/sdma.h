@@ -3,6 +3,9 @@
 #include <types.h>
 #include "amd_memory.h"
 #define AMD_SDMA_RING_BYTES 4096U
+#define AMD_SDMA_QUEUE_RING 16384U
+#define AMD_SDMA_QUEUE_JOBS 8U /* a power of two; they fit in the ring */
+#define AMD_SDMA_QUEUE_REGS 7U
 #define AMD_SDMA_TEST_BYTES (4U*4096U)
 #define AMD_SDMA_COPY_MAX (4U*1024U*1024U)
 #define AMD_SDMA_TEST_WORD 0x5a17c0deU
@@ -34,6 +37,18 @@ typedef struct {
     int prepared, attempted, submitted, completed, restored;
     amd_sdma_ring_config_t config;
 } amd_sdma_test_t;
+/* The runtime queue (queue.c): the ring, then a page with the fence */
+typedef struct {
+    amd_bo_t bo;
+    amd_sdma_ring_t ring;
+    amd_sdma_ring_config_t config;
+    uint64_t va, jobs, bytes;
+    struct { uint32_t sequence; uint64_t end; } job[AMD_SDMA_QUEUE_JOBS];
+    unsigned head, tail, touched, failures;
+    uint32_t sequence, done, control; /* the last job started and finished */
+    uint32_t saved[AMD_SDMA_QUEUE_REGS], saved_f32;
+    int active;
+} amd_sdma_queue_t;
 int amd_sdma_ring_init(amd_sdma_ring_t *r,uint32_t *words,uint32_t capacity);
 int amd_sdma_ring_push(amd_sdma_ring_t *r,const uint32_t *words,uint32_t count);
 int amd_sdma_ring_retire(amd_sdma_ring_t *r,uint64_t read_bytes);

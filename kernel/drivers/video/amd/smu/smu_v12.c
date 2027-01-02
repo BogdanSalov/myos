@@ -107,7 +107,7 @@ enum amd_hw_status amd_smu_query_clocks(amd_gpu_t *g){
 enum amd_hw_status amd_smu_set_gfxoff(amd_gpu_t *g,int allow){
     if(!smu_ready(g))return AMD_HW_UNAVAILABLE;
     if(g->mec_queue.active || g->mec_queue.inflight ||
-       g->client_vm.ctx || (g->sdma_test.attempted && !g->sdma_test.restored))
+       g->client_vm.ctx || g->sdma_queue.active || (g->sdma_test.attempted && !g->sdma_test.restored))
         return AMD_HW_BUSY;
     if(allow && !g->smu.forced_awake)return AMD_HW_UNAVAILABLE;
     if(!allow && g->smu.forced_awake)return AMD_HW_READY;

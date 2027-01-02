@@ -120,6 +120,8 @@ typedef struct {
     amd_smu_t smu;
     amd_sdma_hw_t sdma_hw;
     amd_sdma_test_t sdma_test;
+    amd_sdma_queue_t sdma_queue;
+    struct { amd_bo_t back; uint64_t back_va, scanout; uint32_t last; int ready; } screen;
     amd_bo_t transfer_pool;
     uint32_t transfer_sizes[MX_GPU_BO_COUNT];
     int transfer_ready;
@@ -256,7 +258,18 @@ enum amd_hw_status amd_graphics_submit(amd_gpu_t *gpu,const uint32_t *words,
 enum amd_hw_status amd_graphics_stop(amd_gpu_t *gpu);
 void amd_gfx_release(amd_gpu_t *gpu);
 enum amd_hw_status amd_sdma_run_test(amd_gpu_t *gpu);
-enum amd_hw_status amd_sdma_execute(amd_gpu_t *gpu,int verify_boot_pattern);
+/* The runtime copy queue (sdma/queue.c), safe to call from any thread */
+int amd_sdma_queue_prepare(amd_gpu_t *gpu);
+void amd_sdma_queue_release(amd_gpu_t *gpu);
+enum amd_hw_status amd_sdma_queue_start(amd_gpu_t *gpu);
+enum amd_hw_status amd_sdma_queue_copy(amd_gpu_t *gpu,uint64_t src,uint64_t dst,uint64_t bytes,uint32_t *sequence);
+enum amd_hw_status amd_sdma_queue_wait(amd_gpu_t *gpu,uint32_t sequence);
+enum amd_hw_status amd_sdma_queue_stop(amd_gpu_t *gpu);
+int amd_screen_prepare(amd_gpu_t *gpu);
+void amd_screen_release(amd_gpu_t *gpu);
+int amd_screen_publish(amd_gpu_t *gpu);
+int amd_guard_begin(int force);
+void amd_guard_end(void);
 enum amd_hw_status amd_sdma_copy_bo(amd_gpu_t *gpu,const amd_bo_t *src,uint64_t src_offset,
                     const amd_bo_t *dst,uint64_t dst_offset,uint64_t bytes);
 int amd_sdma_prepare(amd_gpu_t *gpu);

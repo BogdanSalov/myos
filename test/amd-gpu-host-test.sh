@@ -120,6 +120,15 @@ echo "AMD GPU mock SDMA execution tests passed"
 
 ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-sdma-queue-test.c "$amd/sdma/queue.c" "$amd/sdma/ring.c" "$amd/sdma/packets.c" \
+    "$amd/sdma/ring_config.c" "$amd/core/lifecycle.c" -o "$tmp/amd-sdma-queue"
+"$tmp/amd-sdma-queue" || { echo "AMD GPU copy queue test failed at line $?"; exit 1; }
+echo "AMD GPU mock copy queue tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
     test/amd-gpu-smu-test.c "$amd/hdp/hdp_v4.c" "$amd/smu/smu_v12.c" -o "$tmp/amd-smu"
 "$tmp/amd-smu" || { echo "AMD GPU HDP/SMU test failed at line $?"; exit 1; }

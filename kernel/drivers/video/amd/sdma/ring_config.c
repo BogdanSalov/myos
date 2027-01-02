@@ -9,7 +9,7 @@ int amd_sdma_ring_config(uint64_t va,uint64_t wb,uint32_t bytes,uint64_t write_d
     if(!out)return -1;
     *out=(amd_sdma_ring_config_t){0};
     if(!va || !wb || (va&255U) || (wb&7U) || bytes<256 ||
-       bytes>AMD_SDMA_RING_BYTES || (bytes&(bytes-1)) ||
+       bytes>AMD_SDMA_QUEUE_RING || (bytes&(bytes-1)) ||
        va>AMD_GFX9_MC_MASK || bytes-1>AMD_GFX9_MC_MASK-va ||
        wb>AMD_GFX9_MC_MASK-7 || !write_dw || write_dw>=bytes/4 ||
        (write_dw&63U) || (wb<va+bytes && va<wb+8))return -1;

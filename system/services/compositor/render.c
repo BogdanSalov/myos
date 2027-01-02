@@ -341,6 +341,7 @@ static struct {
 static int software_begin(const render_frame_t *f) {
     resources_init();
     job.frame=f;
+    output_begin();
     target_output(screen.back);
     return 0;
 }
@@ -426,7 +427,7 @@ static int software_direct(const render_frame_t *f) {
     target_output(screen.back);
     return 1;
 }
-static int software_submit(render_ticket_t *ticket) { *ticket=0; return 0; }
+static int software_submit(render_ticket_t *ticket) { output_end(); *ticket=0; return 0; }
 static int software_wait(render_ticket_t ticket) {
     (void)ticket; job.frame=NULL; return 0;
 }
@@ -434,6 +435,7 @@ static void software_abort(void) {
     if(job.scratch) rr_release(&resources,job.scratch);
     if(job.readback) rr_release(&resources,job.readback);
     job.scratch=job.readback=0; job.frame=NULL;
+    output_end();
     software_end_region();
 }
 
@@ -447,7 +449,8 @@ static int software_init(const render_output_info_t *mode) {
     if(!(mode->capabilities & OUTPUT_CPU_COPY)) { errno=ENOTSUP; return -1; }
     resources_init();
     rr_desc_t d={screen.fb.width,screen.fb.height,screen.fb.pitch,screen.fb.bytes_per_pixel};
-    back_resource=rr_acquire(&resources,d,0);
+    back_resource=screen.shared ?
+        rr_import(&resources,d,screen.shared,(size_t)d.pitch*d.height) : rr_acquire(&resources,d,0);
     const rr_image_t *back=rr_get(&resources,back_resource);
     if(!back) {
         rr_trim(&resources);
@@ -457,10 +460,12 @@ static int software_init(const render_output_info_t *mode) {
     screen.back=back->data;
     render_title_canvas(malloc((size_t)SCREEN_W * TITLE_H * 4));
     if(mode->optimized) {
+        output_begin();
         memset(screen.back, 0, back->bytes);
         uint8_t *target = output_direct_target();
         if(target) memset(target, 0, screen.fb.size);
         else output_present(screen.back, (gui_rect_t){0, 0, SCREEN_W, SCREEN_H}, 1);
+        output_end();
         printf("compositor: framebuffer warmup renderer=optimized\n");
     } else {
         printf("compositor: framebuffer warmup skipped renderer=baseline\n");

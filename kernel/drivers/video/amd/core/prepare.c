@@ -35,6 +35,8 @@ void amd_release_resources(amd_gpu_t *gpu) {
         return; /* hardware state unknown; do not release referenced buffers */
     if(gpu->gfx_test.vm.frozen)return;
     amd_transfer_release(gpu);
+    amd_screen_release(gpu);
+    amd_sdma_queue_release(gpu);
     if(gpu->hw_unsafe)return;
     amd_graphics_release(gpu);
     if(gpu->hw_unsafe)return;

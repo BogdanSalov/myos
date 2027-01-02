@@ -2,6 +2,7 @@
  * /dev/fb: the framebuffer for programs (kernel/include/shared/fb.h)
  *
  *  ioctl FBIOGET_INFO   size and pixel format
+ *  ioctl FBIO_BLIT      rows from a buffer to the screen, by a device (screen_blit_register)
  *  mmap                 the framebuffer itself, write combining (MAP_SHARED)
  *  read / write         the pixels at an offset
  *
@@ -37,6 +38,24 @@
 
 static spinlock_t fb_lock = SPINLOCK_INIT("fb");
 static vfile_t *fb_master = NULL;       // the open that may draw (NULL: the early console)
+
+static screen_blit_t blit;
+static int has_blit;                    // set once, after blit
+#define BLIT_MAP_OFFSET (1ULL << 40)    // far behind any framebuffer
+
+int screen_blit_register(const screen_blit_t *b) {
+    if(has_blit || b->size < screen.buffer_size)
+        return -1;
+    blit = *b;
+    __atomic_store_n(&has_blit, 1, __ATOMIC_RELEASE);
+    return 0;
+}
+
+// The next one to draw must not be overwritten by a copy of the last one
+static void blit_finish() {
+    if(__atomic_load_n(&has_blit, __ATOMIC_ACQUIRE))
+        (void) blit.wait(blit.owner);
+}
 
 static uint64_t fb_map_size() {
     return (screen.buffer_size + PAGE_SIZE - 1) & ~(uint64_t) (PAGE_SIZE - 1);
@@ -80,8 +99,10 @@ static void fb_close(vfile_t *f) {
     if(was_master)
         fb_master = NULL;
     spin_unlock_irqrestore(&fb_lock, flags);
-    if(was_master)
+    if(was_master) {
+        blit_finish();
         master_changed(1, 0);
+    }
 }
 
 static int64_t fb_read(vfile_t *f, void *buf, uint64_t off, uint64_t n) {
@@ -149,6 +170,7 @@ static int fb_ioctl(vfile_t *f, uint64_t req, void *arg) {
             int had = fb_master != NULL;
             fb_master = f;
             spin_unlock_irqrestore(&fb_lock, flags);
+            blit_finish();
             master_changed(had, 1);
             return 0;
         }
@@ -160,9 +182,33 @@ static int fb_ioctl(vfile_t *f, uint64_t req, void *arg) {
             }
             fb_master = NULL;
             spin_unlock_irqrestore(&fb_lock, flags);
+            blit_finish();
             master_changed(1, 0);
             return 0;
         }
+        case FBIO_GET_BLIT: {
+            if(!__atomic_load_n(&has_blit, __ATOMIC_ACQUIRE))
+                return -ENODEV;
+            fb_blit_info_t info = { .map_offset = BLIT_MAP_OFFSET, .size = blit.size };
+            return copy_to_user(arg, &info, sizeof(info));
+        }
+        case FBIO_BLIT: {
+            fb_blit_t rows;
+            if(!__atomic_load_n(&has_blit, __ATOMIC_ACQUIRE))
+                return -ENODEV;
+            if(f != fb_master)
+                return -EPERM;
+            if(copy_from_user(&rows, arg, sizeof(rows)) < 0)
+                return -EFAULT;
+            if(rows.height == 0 || rows.y >= screen.yres || rows.height > screen.yres - rows.y)
+                return -EINVAL;
+            return blit.copy(blit.owner, (uint64_t) rows.y * screen.pitch,
+                             (uint64_t) rows.height * screen.pitch) < 0 ? -EIO : 0;
+        }
+        case FBIO_BLIT_WAIT:
+            if(!__atomic_load_n(&has_blit, __ATOMIC_ACQUIRE))
+                return -ENODEV;
+            return blit.wait(blit.owner) < 0 ? -EIO : 0;
         case FBIO_IS_MASTER:
             return f == fb_master ? 1 : 0;
     }
@@ -173,6 +219,14 @@ static int fb_mmap(vfile_t *f, uint64_t off, uint64_t len, uint64_t *phys, int *
     if(!(f->mode & VFS_WRITE))
         return -EACCES;
     uint64_t size = fb_map_size();
+    if(off >= BLIT_MAP_OFFSET && __atomic_load_n(&has_blit, __ATOMIC_ACQUIRE)) {
+        off -= BLIT_MAP_OFFSET;
+        if(off >= blit.size || len > blit.size - off)
+            return -EINVAL;
+        *phys = blit.phys + off;
+        *wc = 0;
+        return 0;
+    }
     if(off >= size || len > size - off)
         return -EINVAL;
     *phys = screen.phys + off;
