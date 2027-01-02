@@ -72,6 +72,9 @@ int amd_pm4_triangle(amd_pm4_t *p,const amd_gpuvm_t *vm,uint64_t vs,uint64_t ps,
     CT(0x1c3,4);CT(0x1c4,0);CT(0x1c5,9);
     /* VGT primitive type: triangle list; no index or vertex buffer. */
     UC(0x242,4);UC(0x24b,0);
+    /* VGT_MAX/MIN_VTX_INDX, INDX_OFFSET: the reset maximum is 0, which
+     * clamps all three vertices to the first one. */
+    UC(0x248,0xffffffffU);UC(0x249,0);UC(0x24a,0);
     const uint32_t instances[]={1},draw[]={3,2};
     if(emit(p,0x2f,instances,1)<0 || emit(p,0x2d,draw,2)<0 ||
        amd_pm4_release64(p,fence,1)<0 || amd_pm4_pad(p,8)<0)goto fail;

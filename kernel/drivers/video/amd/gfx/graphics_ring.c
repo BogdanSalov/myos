@@ -79,7 +79,8 @@ enum amd_hw_status amd_graphics_start(amd_gpu_t *g){
     uint64_t wb=va+AMD_GPU_PAGE;
     const uint32_t values[]={0,0,9U|(7U<<8),(uint32_t)wb,(uint32_t)(wb>>32),
         (uint32_t)(wb+8),(uint32_t)((wb+8)>>32),(uint32_t)(va>>8),
-        (uint32_t)(va>>40),q->saved[9]&~(1U<<30),7,1,0};
+        (uint32_t)(va>>40),q->saved[9]&~(1U<<30),7,1,
+        q->saved[12]}; /* polling period and idle count stay at their defaults */
     q->blocker=5;
     q->saved_me=me;q->attempted=1;dma_wmb();
     for(unsigned i=0;i<sizeof(regs)/sizeof(regs[0]);i++){
@@ -105,8 +106,12 @@ enum amd_hw_status amd_graphics_submit(amd_gpu_t *g,const uint32_t *words,
        r!=q->wptr || w!=q->wptr || hi)return uncertain(g);
     uint32_t *ring=(uint32_t*)q->ring.cpu+q->wptr;
     if(words!=ring)for(unsigned i=0;i<count;i++)ring[i]=words[i];
-    *fence=0;q->wptr+=count;dma_wmb();
-    if(amd_soc15_write(g,GC,WPTR,q->wptr)<0)return uncertain(g);
+    *fence=0;q->wptr+=count;
+    /* The CP may poll this copy instead of the register. */
+    *(volatile uint64_t*)((uint8_t*)q->ring.cpu+AMD_GPU_PAGE+8)=q->wptr;
+    dma_wmb();
+    if(amd_soc15_write(g,GC,WPTR,q->wptr)<0 ||
+       amd_soc15_write(g,GC,WPTR_HI,0)<0)return uncertain(g);
     amd_timeout_t wait=amd_timeout_start(2000000000ULL,20000000U);
     unsigned poll=0;
     while(amd_timeout_next(&wait)){

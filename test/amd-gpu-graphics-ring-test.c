@@ -31,7 +31,7 @@ static void reset(amd_gpu_t *g){
     g->client_vm.ctx=&g->graphics_context;g->client_vm.active=1;
     for(unsigned i=0;i<3;i++)g->gfx_firmware.item[i]=(amd_gfx_fw_component_t){.type=i+1,.loaded=1};
     for(unsigned i=0;i<0x1100;i++)mmio[i]=0;
-    mmio[ME]=0x15000000U;writes=fail_at=no_ack=0;now=sequence=fence=0;
+    mmio[ME]=0x15000000U;mmio[0x1c2]=0x400100U;writes=fail_at=no_ack=0;now=sequence=fence=0;
 }
 int main(void){
     static amd_gpu_t g;
@@ -48,6 +48,8 @@ int main(void){
     CHECK(amd_graphics_submit(&g,words,8,&fence,7)==AMD_HW_READY && g.graphics.wptr==8);
     sequence=9;
     CHECK(amd_graphics_submit(&g,words,8,&fence,9)==AMD_HW_READY && g.graphics.wptr==16);
+    /* Polling defaults survive; the polled copy of WPTR follows. */
+    CHECK(mmio[0x1c2]==0x400100U && ring[1024+2]==16);
     CHECK(amd_graphics_stop(&g)==AMD_HW_READY && !g.graphics.active && g.graphics.attempted);
     CHECK(mmio[ME]==0x15000000U && g.graphics.ring.cpu==ring);
     reset(&g);

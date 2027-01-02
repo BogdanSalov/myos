@@ -28,8 +28,9 @@ enum amd_hw_status amd_sdma_execute(amd_gpu_t *g,int verify_boot_pattern) {
     uint32_t saved[7],f32,status;
     if(rd(g,AMD_SDMA_F32,&f32)<0 || !(f32&1U) ||
        rd(g,AMD_SDMA_STATUS,&status)<0 || !(status&1U))return AMD_HW_BUSY;
-    uint32_t idle_regs[]={AMD_SDMA_IB_CNTL,AMD_SDMA_PAGE_CNTL,AMD_SDMA_RLC0_CNTL,AMD_SDMA_RLC1_CNTL};
-    for(unsigned i=0;i<4;i++){
+    /* SDMA 4.1 has no page queue: its registers read as all ones. */
+    uint32_t idle_regs[]={AMD_SDMA_IB_CNTL,AMD_SDMA_RLC0_CNTL,AMD_SDMA_RLC1_CNTL};
+    for(unsigned i=0;i<3;i++){
         uint32_t v;
         if(rd(g,idle_regs[i],&v)<0 || (v&1U))return AMD_HW_BUSY;
     }

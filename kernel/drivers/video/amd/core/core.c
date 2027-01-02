@@ -148,11 +148,12 @@ void amd_gpu_firmware_init(void) {
         if(strcmp(arg, "sdma-run") == 0) { sdma_prepare = 1; gart_start = 1; psp_start = 1; psp_load = 1; sdma_run = 1; }
     }
     /* Maximum is an ordered bring-up, not a combination of destructive tests.
+     * No attestation query: the PSP firmware of an APU does not support it.
      * Keep GART/PSP/TMR live; IH must not start before GART and offline BOs. */
     if(maximum) {
         prepare = force_awake = 1;
         smu_query = smu_clocks = gfx_prepare = gfx_load = compute = 1;
-        sdma_prepare = gart_start = psp_start = psp_query = psp_load = tmr_setup = sdma_run = 1;
+        sdma_prepare = gart_start = psp_start = psp_load = tmr_setup = sdma_run = 1;
         ih_start = gart_check = tmr_cycle = 0;
         mode = AMD_HW_SNAPSHOT;
         if(!cmdline_get("amdgpu_doorbell", arg, sizeof(arg))) use_doorbell = 1;

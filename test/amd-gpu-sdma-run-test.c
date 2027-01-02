@@ -29,6 +29,7 @@ static void reset(amd_gpu_t *g){
            .base_lo=0x1000000,.rptr_addr_lo=0x3008,.rptr_addr_hi=1,.wptr_lo=256}}};
     for(unsigned i=0;i<0x200;i++)regs[i]=0;
     for(unsigned i=0;i<sizeof(ram)/4;i++)ram[i]=0;
+    regs[0xe0]=0xffffffffU; /* no page queue on SDMA 4.1 */
     regs[AMD_SDMA_F32]=1;regs[AMD_SDMA_STATUS]=1;
     writes=fail_at=timeout=wrong_data=0;now=0;
 }

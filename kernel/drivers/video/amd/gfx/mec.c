@@ -21,6 +21,10 @@
 #define EOP_RPTR 0x126dU
 #define QUEUE_SEL 4U
 #define DB_APER 0xc0U
+#define DB_LOWER 0x105cU /* CP_MEC_DOORBELL_RANGE, byte offsets */
+#define DB_UPPER 0x105dU
+#define PQ_STATUS 0x10b8U
+#define DOORBELL_ENABLE 2U
 static uint32_t selection(const amd_mec_queue_t *q){return QUEUE_SEL|q->pipe|(q->queue<<8);}
 int amd_mec_configure(amd_gpu_t *g,unsigned pipe,unsigned queue,int doorbell){
     if(!g || g->hw_unsafe || pipe>=4 || queue>=8 || g->mec_queue.attempted ||
@@ -41,9 +45,28 @@ typedef char register_count_check[sizeof(regs)/sizeof(regs[0])==AMD_MEC_SAVED?1:
 static int rd(amd_gpu_t *g,uint32_t r,uint32_t *v){
     return amd_soc15_read(g,GC,r,v)<0 || *v==0xffffffffU?-1:0;
 }
+/* Bits that the CP owns: status and self-clearing triggers. They never
+ * read back as written (EOP_RPTR is 0x40000000 after reset), so an exact
+ * comparison would refuse every start on real hardware. */
+static uint32_t status_bits(uint32_t r){
+    switch(r){
+    case EOP_RPTR:return 0xf0000000U; /* fetcher triggers, pending, empty */
+    case POLL:return 0x40000000U;     /* POLL_ACTIVE */
+    case DEQUEUE:return 0x10U;        /* IQ_REQ_PEND */
+    case PQ_STATUS:return 1U;         /* DOORBELL_UPDATED */
+    case 0x1267U:return 0x1000U;      /* MQD_CONTROL.PROCESSING_MQD */
+    case 0x1249U:return 0x80000001U;  /* PERSISTENT_STATE: DISP_ACTIVE, PRELOAD_REQ */
+    case 0x124cU:return 0x80000000U;  /* QUANTUM_ACTIVE */
+    case 0x1254U:return 0xa0000000U;  /* DOORBELL_HIT, SCHD_HIT */
+    case 0x1256U:return 0x8000U;      /* PQ_EMPTY */
+    case 0x125aU:return 0x80000000U;  /* PROCESSING_IB */
+    case 0x126cU:return 0x80002100U;  /* PEND_SIG_SEM, PROCESSING_EOP(IB) */
+    default:return 0;
+    }
+}
 static int put(amd_gpu_t *g,uint32_t r,uint32_t v){
     uint32_t x;
-    return amd_soc15_write(g,GC,r,v)<0 || rd(g,r,&x)<0 || x!=v?-1:0;
+    return amd_soc15_write(g,GC,r,v)<0 || rd(g,r,&x)<0 || ((x^v)&~status_bits(r))?-1:0;
 }
 static int aperture(amd_gpu_t *g,uint32_t value){
     uint32_t v;
@@ -64,6 +87,12 @@ static int restore_inactive(amd_gpu_t *g,amd_mec_queue_t *q){
         q->programmed=i;
     }
     if(put(g,POLL,q->saved_poll)<0)return -1;
+    if(q->doorbells_changed){
+        if(put(g,PQ_STATUS,q->saved_doorbell[2])<0 ||
+           put(g,DB_LOWER,q->saved_doorbell[0])<0 ||
+           put(g,DB_UPPER,q->saved_doorbell[1])<0)return -1;
+        q->doorbells_changed=0;
+    }
     if(q->aperture_changed){
         if(aperture(g,q->saved_aperture)<0)return -1;
         q->aperture_changed=0;
@@ -100,12 +129,13 @@ enum amd_hw_status amd_mec_start(amd_gpu_t *g){
     if(rd(g,ACTIVE,&v)<0 || (v&1U))goto refuse;
     for(unsigned i=0;i<AMD_MEC_SAVED;i++)if(rd(g,regs[i],&q->saved[i])<0)goto refuse;
     /* Refuse pending or stale queue work even if ACTIVE is clear. */
-    if(rd(g,DEQUEUE,&v)<0 || v || q->saved[20] || q->saved[21] || q->saved[22])goto refuse;
+    if(rd(g,DEQUEUE,&v)<0 || (v&~status_bits(DEQUEUE)) || q->saved[20] || q->saved[21] || q->saved[22])goto refuse;
     uint64_t va;
     if(amd_bo_gpu_address(g,&q->backing,0,4*AMD_GPU_PAGE,&va)<0 || va!=q->va)goto refuse;
     q->attempted=1;q->wptr=0;
     uint32_t *m=q->backing.cpu;
-    /* Clear only ring, EOP and WB pages; MQD stays intact. */
+    /* The CP may have written queue state back to the MQD on dequeue. */
+    amd_mec_mqd_init(q);
     for(unsigned i=AMD_GPU_PAGE/4;i<4*AMD_GPU_PAGE/4;i++)m[i]=0;
     if(q->doorbell_requested){
         if(!q->doorbell_mmio || !g->nbio.valid ||
@@ -115,6 +145,11 @@ enum amd_hw_status amd_mec_start(amd_gpu_t *g){
             q->aperture_changed=1;
             if(aperture(g,q->saved_aperture|1U)<0)goto rollback;
         }
+        if(rd(g,DB_LOWER,&q->saved_doorbell[0])<0 || rd(g,DB_UPPER,&q->saved_doorbell[1])<0 ||
+           rd(g,PQ_STATUS,&q->saved_doorbell[2])<0)goto rollback;
+        q->doorbells_changed=1;
+        if(put(g,DB_LOWER,q->doorbell_index<<2)<0 ||
+           put(g,DB_UPPER,(q->doorbell_index<<2)+4U)<0)goto rollback;
     }
     uint32_t db=q->doorbell_requested?(0x40000000U|(q->doorbell_index<<2)):0;
     m[143]=db;
@@ -130,6 +165,8 @@ enum amd_hw_status amd_mec_start(amd_gpu_t *g){
      * release MEC1 halt only. Never reset graphics or enable MEC2. */
     if(amd_soc15_write(g,GC,EOP_RPTR,0x80000000U)<0 ||
        amd_soc15_write(g,GC,ACTIVE,1)<0 || rd(g,ACTIVE,&v)<0 || !(v&1U) ||
+       /* Without the global enable the CP ignores every queue doorbell. */
+       (q->doorbell_requested && put(g,PQ_STATUS,q->saved_doorbell[2]|DOORBELL_ENABLE)<0) ||
        put(g,MEC,mec&~MEC_HALT)<0 || put(g,SELECT,selector)<0)goto fail;
     q->active=1;return AMD_HW_READY;
 rollback:

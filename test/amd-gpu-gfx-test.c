@@ -144,6 +144,11 @@ int main(void){
     CHECK(amd_pm4_triangle(&draw,&drawvm,0x100000,0x101000,0x200000,0x300000)<0 && !draw.used);
     CHECK(amd_pm4_init(&draw,draw_words,1024)==0);
     CHECK(amd_pm4_triangle(&draw,&drawvm,0x100000,0x101000,0x200000,0x300000)==0 && !(draw.used&7));
+    /* The vertex index limit is 0 after reset; SET_UCONFIG_REG raises it. */
+    int limit=0;
+    for(unsigned i=0;i+2<draw.used;i++)
+        limit|=draw.words[i]==0xc0017900U && draw.words[i+1]==0x248 && draw.words[i+2]==0xffffffffU;
+    CHECK(limit);
     unsigned draw_count=0,fence_count=0;
     for(unsigned i=0;i<draw.used;){
         uint32_t header=draw.words[i++];

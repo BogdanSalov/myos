@@ -138,6 +138,7 @@ echo "AMD GPU GFX/GPUVM tests passed"
 
 ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
     test/amd-gpu-tmr-owner-test.c "$amd/tmr/ownership.c" "$amd/memory/vram.c" \
     "$amd/memory/vram_exclusions.c" "$amd/memory/range.c" "$amd/bios/atom.c" \
@@ -153,3 +154,12 @@ ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
     test/amd-gpu-graphics-ring-test.c "$amd/gfx/graphics_ring.c" "$amd/core/lifecycle.c" -o "$tmp/amd-graphics-ring"
 "$tmp/amd-graphics-ring" || { echo "AMD GPU graphics ring test failed at line $?"; exit 1; }
 echo "AMD GPU mock graphics ring activation and fence tests passed"
+
+${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin \
+    -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -I"$amd" -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/amd-gpu-mec-test.c "$amd/gfx/mec.c" "$amd/gfx/mqd.c" "$amd/gfx/pm4.c" "$amd/gfx/compute.c" \
+    "$amd/memory/gpuvm.c" "$amd/core/lifecycle.c" -o "$tmp/amd-mec"
+"$tmp/amd-mec" || { echo "AMD GPU compute queue test failed at line $?"; exit 1; }
+echo "AMD GPU mock compute queue tests passed"

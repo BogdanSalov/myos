@@ -376,7 +376,8 @@ static int install_reserved(iommu_domain_t *d,const iommu_route_t *r) {
  * The supplied frames must already be allocated and held by the caller. */
 int iommu_domain_map_aligned(iommu_domain_t *d, const uint64_t *frames, size_t pages,
                      uint64_t mask, unsigned prot, uint64_t alignment, uint64_t *iova) {
-    if(!iommu_domain_healthy(d) || !frames || !iova || !pages || pages > IOVA_LIMIT / PAGE_SIZE ||
+    if(d && !iommu_domain_healthy(d)) return -EIO;
+    if(!d || !frames || !iova || !pages || pages > IOVA_LIMIT / PAGE_SIZE ||
        alignment<PAGE_SIZE || alignment>IOVA_LIMIT || (alignment&(alignment-1)) ||
        !prot || (prot & ~(IOMMU_READ | IOMMU_WRITE)))
         return -EINVAL;

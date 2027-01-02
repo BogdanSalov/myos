@@ -199,7 +199,8 @@ interrupts remain enabled; IOAPIC/HPET are not converted. A coherent 256-entry
 IR table uses exact requester ID checks and single-vector remappable MSI
 messages. Selective interrupt-entry-cache invalidation is fenced and shares
 the DMA QI producer lock. Retired handles are not recycled during this boot;
-uncertain hardware state keeps the table pinned. This is not strict interrupt
+uncertain hardware state keeps the table pinned. If remapping cannot start
+but is confirmed off, devices keep ordinary MSIs. This is not strict interrupt
 isolation or x2APIC support.
 
 PCI MSI/MSI-X now installs a source-validated IRTE before publishing the

@@ -381,23 +381,29 @@ int iommu_vtd_ir_start(unsigned unit) {
     if(!v->ir) return -ENOMEM;
     dma_wmb();
     wr64(v->regs,VTD_IRTA,v->ir_pa|7); /* 2^(7+1) entries, EIME=0 */
-    wr32(v->regs,VTD_GCMD,v->cmd|VTD_CFI|VTD_SIRTP);
+    /* The specification wants one command per write, each acknowledged
+     * before the next. Compatibility format goes on before remapping:
+     * IOAPIC and HPET still use it. */
+    wr32(v->regs,VTD_GCMD,v->cmd|VTD_SIRTP);
     if(wait32(v->regs,VTD_GSTS,VTD_SIRTP,VTD_SIRTP)) goto fail;
     if(iec(v,-1)) goto fail;
+    wr32(v->regs,VTD_GCMD,v->cmd|VTD_CFI);
+    if(wait32(v->regs,VTD_GSTS,VTD_CFI,VTD_CFI)) goto fail;
     v->cmd|=VTD_CFI|VTD_IRE;
     wr32(v->regs,VTD_GCMD,v->cmd);
-    if(wait32(v->regs,VTD_GSTS,VTD_CFI|VTD_IRE,VTD_CFI|VTD_IRE)) goto fail;
+    if(wait32(v->regs,VTD_GSTS,VTD_IRE,VTD_IRE)) goto fail;
     v->ir_active=1;
     return 0;
 fail:
     v->cmd&=~VTD_IRE;
     wr32(v->regs,VTD_GCMD,v->cmd);
-    v->ir_failed=1;
     if(wait32(v->regs,VTD_GSTS,VTD_IRE,0)) {
+        v->ir_failed=1;
         printk(KERN_ERR "iommu: VT-d interrupt remapping disable unconfirmed unit=%u\n",unit);
         return -EIO;
     }
-    /* IRTA has been published: never reclaim the table on uncertainty. */
+    /* Remapping is off for sure: devices keep ordinary MSIs. Only
+     * the published table stays allocated. */
     return -ENOSYS;
 }
 
@@ -482,9 +488,13 @@ int iommu_vtd_ir_release(unsigned unit,unsigned index) {
     return err;
 }
 
-/* Primary fault records are W1C. Poll only remappers owned by this kernel
+static spinlock_t fault_lock=SPINLOCK_INIT("VT-d faults");
+
+/* Called by the worker and by drivers that wait for their DMA.
+ * Primary fault records are W1C. Poll only remappers owned by this kernel
  * and only records within the mapped MMIO page. Limit log work per tick. */
 void iommu_vtd_poll(void) {
+    uint64_t f = spin_lock_irqsave(&fault_lock);
     for(unsigned i = 0; i < IOMMU_MAX_UNITS; i++) {
         vtd_unit_t *v = &vtd[i];
         if(!v->active) continue;
@@ -500,9 +510,10 @@ void iommu_vtd_poll(void) {
             uint64_t hi = rd64(v->regs, pos + 8);
             if(!(hi >> 63)) continue;
             uint64_t lo = rd64(v->regs, pos);
-            iommu_fault_record(i, (uint16_t)hi, (unsigned)((hi >> 24) & 255), lo & ~0xfffULL);
+            unsigned reason = (hi >> 32) & 255; /* FR: bits 103:96 of the record */
+            iommu_fault_record(i, (uint16_t)hi, reason, lo & ~0xfffULL);
             printk(KERN_WARNING "iommu: VT-d fault unit=%u rid=%04x reason=%02x addr=0x%lx raw=0x%lx\n",
-                   i, (unsigned)(hi & 0xffff), (unsigned)((hi >> 24) & 255), lo & ~0xfffULL, hi);
+                   i, (unsigned)(hi & 0xffff), reason, lo & ~0xfffULL, hi);
             wr32(v->regs, pos + 12, 1u << 31);
         }
         if(status & 1) {
@@ -511,4 +522,5 @@ void iommu_vtd_poll(void) {
             wr32(v->regs, VTD_FSTS, 1);
         }
     }
+    spin_unlock_irqrestore(&fault_lock, f);
 }

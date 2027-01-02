@@ -254,7 +254,9 @@ void iommu_amd_poll(void) {
             unsigned type = w1 >> 28;
             if(type == 5 || type == 6 || type == 7)
                 __atomic_store_n(&a->command_failed,1,__ATOMIC_RELEASE);
-            iommu_fault_record(i, (uint16_t)w0, type, ((uint64_t)w3 << 32) | w2);
+            /* Command errors carry no device ID: don't blame requester 0. */
+            if(type != 5 && type != 6)
+                iommu_fault_record(i, (uint16_t)w0, type, ((uint64_t)w3 << 32) | w2);
             printk(KERN_WARNING "iommu: AMD event unit=%u type=%u rid=%04x domain=%04x addr=0x%lx raw=%08x %08x\n",
                    i, w1 >> 28, w0 & 0xffff, w1 & 0xffff, ((uint64_t)w3 << 32) | w2, w0, w1);
         }
