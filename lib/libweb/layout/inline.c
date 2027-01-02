@@ -46,13 +46,15 @@ static int may_break(unsigned before,unsigned a,unsigned b,const css_style_t *s)
     if(a==0x200b||a==0xad)return 1;
     if(b==0x200b)return 0;
     if(s->word_break==1)return !closes(b)||1;
-    if((a=='-'||a==0x2010||a==0x2012||a==0x2013)&&!closes(b)&&b!='-')return a!='-'||!digit(b)||(before<0x80&&(digit(before)||letter(before))); /* not in -5 */
-    if(a==0x2014||b==0x2014)return 1;
-    if(a=='/'&&letter(b))return 1;
-    if(a=='?'&&letter(b))return 1;
-    if(a=='|'&&(letter(b)||digit(b)))return 1;
+    if(a<0x80&&b<0x80){ /* what browsers do with ASCII: after a hyphen and a question mark, and before brackets */
+        if(a=='-')return digit(b)?before<0x80&&(digit(before)||letter(before)):!closes(b); /* not in -5 */
+        if(a=='?')return !closes(b)&&b!='"'&&b!='\'';
+        return (b=='('||b=='<'||b=='['||b=='{')&&!letter(a)&&!digit(a)&&!opens(a)&&a!='<'&&a!='/'&&a!='$'&&a!='\''&&a!='@'&&a!='^'&&a!='_'&&a!='`';
+    }
+    if(a==0x2010||a==0x2012||a==0x2013||a==0x2026)return !closes(b);
+    if(a==0x2014||b==0x2014)return !closes(b)&&!opens(a);
     if(s->word_break==2)return 0;
-    if(ideograph(a)||ideograph(b)){if(closes(b)||opens(a))return 0;if(!ideograph(b)&&b<0x80&&!letter(b)&&!digit(b)&&!opens(b))return 0;return 1;}
+    if(ideograph(a)||ideograph(b)){if(closes(b)||opens(a))return 0;return 1;}
     return 0;
 }
 static seg_t *add(cut_t *c,web_box_t *b,int type,uint32_t start,uint32_t length){

@@ -238,7 +238,7 @@ static void finish_style(css_style_t *s,const css_style_t *parent){
     if(s->float_>=3)s->float_=(uint8_t)((s->float_==3)==(parent->direction==0)?1:2);
     if(s->clear>=4)s->clear=(uint8_t)((s->clear==4)==(parent->direction==0)?1:2);
     if(s->position==CSS_ABSOLUTE||s->position==CSS_FIXED)s->float_=0;
-    int up=parent->display==CSS_D_CONTENTS?parent->outer:parent->display,item=up==CSS_D_FLEX||up==CSS_D_INLINE_FLEX||up==CSS_D_GRID||up==CSS_D_INLINE_GRID||up==CSS_D_WEBKIT_BOX||up==CSS_D_WEBKIT_INLINE_BOX;s->outer=(uint8_t)up;
+    int up=parent->display==CSS_D_CONTENTS?parent->outer:parent->display,item=up==CSS_D_FLEX||up==CSS_D_INLINE_FLEX||up==CSS_D_GRID||up==CSS_D_INLINE_GRID||((up==CSS_D_WEBKIT_BOX||up==CSS_D_WEBKIT_INLINE_BOX)&&!parent->line_clamp);s->outer=(uint8_t)up;
     s->was_inline=s->display==CSS_D_INLINE||s->display==CSS_D_INLINE_BLOCK||s->display==CSS_D_INLINE_FLEX||s->display==CSS_D_INLINE_GRID||s->display==CSS_D_INLINE_TABLE;
     if(s->float_||s->position==CSS_ABSOLUTE||s->position==CSS_FIXED||item)switch(s->display){ /* blockified */
     case CSS_D_INLINE:case CSS_D_INLINE_BLOCK:case CSS_D_ROW:case CSS_D_ROW_GROUP:case CSS_D_HEADER_GROUP:case CSS_D_FOOTER_GROUP:case CSS_D_CELL:case CSS_D_COLUMN:case CSS_D_COLUMN_GROUP:case CSS_D_CAPTION:s->display=CSS_D_BLOCK;break;

@@ -28,6 +28,7 @@ void web_intrinsic_flex(web_tree_t *t,web_box_t *b,float *min,float *max){
             /* A fixed basis counts, but not below the content. */
             float basis=web_size(t,k,&k->style->flex_basis,0,0);if(k->style->flex_grow>0)c=max_f(c,basis);else if(k->style->flex_shrink==0)a=c=basis;else c=max_f(basis,a);
         }
+        if(!column&&k->style->flex_shrink==0&&k->style->flex_grow==0)a=max_f(a,c); /* cannot get smaller */
         float m=k->margin[1]+k->margin[3];a+=m;c+=m;
         if(column||s->flex_wrap)lo=max_f(lo,a);else lo+=a;
         if(column)hi=max_f(hi,c);else sum+=c;
@@ -198,8 +199,8 @@ void web_layout_flex(web_tree_t *t,web_box_t *b,float cw,float ch,web_space_t sp
             else if(a==CSS_A_END||a==CSS_A_SELF_END||a==CSS_A_RIGHT||(a==CSS_A_FLEX_END)!=(flip&&(a==CSS_A_FLEX_END||a==CSS_A_FLEX_START||a==CSS_A_STRETCH)))off+=rest;
             else if(a==CSS_A_BASELINE&&!column)off+=q->ascent-k->ascent;
             if(column&&s->direction&&a!=CSS_A_CENTER)off=q->cross-k->cross-off;
-            at+=before;float mpos=reverse?main-at-k->main:at,cpos=flip?cross_size-q->y-q->cross+off:q->y+off;
-            x->x=ox+(column?cpos:mpos);x->y=oy+(column?mpos:cpos);at+=k->main+after+main_gap+step;
+            float lead_in=reverse?after:before,lead_out=reverse?before:after;at+=lead_in;float mpos=reverse?main-at-k->main:at,cpos=flip?cross_size-q->y-q->cross+off:q->y+off;
+            x->x=ox+(column?cpos:mpos);x->y=oy+(column?mpos:cpos);at+=k->main+lead_out+main_gap+step;
             if(c->position==CSS_RELATIVE){
                 if(c->inset[3].t!=CSS_AUTO)x->x+=css_len(&c->inset[3],cw);else if(c->inset[1].t!=CSS_AUTO)x->x-=css_len(&c->inset[1],cw);
                 if(c->inset[0].t!=CSS_AUTO)x->y+=css_len(&c->inset[0],max_f(ch,0));else if(c->inset[2].t!=CSS_AUTO)x->y-=css_len(&c->inset[2],max_f(ch,0));
