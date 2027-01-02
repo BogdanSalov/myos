@@ -44,6 +44,8 @@ def systest(programs, cpus, name):
 def all_tests(cpus):
     tests = {name: systest(programs, cpus, name) for name, programs in SYSTEST_PARTS.items()}
     tests.update({
+        "iommu":     Test("sh test/run-test.sh {img} %d" % cpus, 17, min(cpus, 2), "autotest systest=devtest;fstest",
+                          {"TEST_NAME": "iommu", "QEMU_IOMMU": "amd-iommu"}),
         "desktop":   Test("sh test/desktop-e2e-test.sh {img}", 7, 2, "desktop-test"),
         "gui":       Test("sh test/gui-e2e-test.sh {img} optimized", 10, 2, "guitest-optimized"),
         "gui-base":  Test("sh test/gui-e2e-test.sh {img} baseline", 11, 2, "guitest-baseline"),

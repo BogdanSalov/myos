@@ -511,9 +511,10 @@ void iommu_vtd_poll(void) {
             if(!(hi >> 63)) continue;
             uint64_t lo = rd64(v->regs, pos);
             unsigned reason = (hi >> 32) & 255; /* FR: bits 103:96 of the record */
-            iommu_fault_record(i, (uint16_t)hi, reason, lo & ~0xfffULL);
-            printk(KERN_WARNING "iommu: VT-d fault unit=%u rid=%04x reason=%02x addr=0x%lx raw=0x%lx\n",
-                   i, (unsigned)(hi & 0xffff), reason, lo & ~0xfffULL, hi);
+            /* 5, 6: a write or a read without permission; the others are about the tables */
+            if(iommu_fault_record(i, (uint16_t)hi, reason, lo & ~0xfffULL, reason != 5 && reason != 6))
+                printk(KERN_WARNING "iommu: VT-d fault unit=%u rid=%04x reason=%02x addr=0x%lx raw=0x%lx\n",
+                       i, (unsigned)(hi & 0xffff), reason, lo & ~0xfffULL, hi);
             wr32(v->regs, pos + 12, 1u << 31);
         }
         if(status & 1) {

@@ -18,7 +18,7 @@ static int healthy(void *owner){
      * faults. Poll synchronously at publication/completion boundaries. */
     if(g->dma_domain==AMD_DMA_TRANSLATED)iommu_poll_events();
     if(g->dma_domain==AMD_DMA_TRANSLATED &&
-       (!g->dev->dma_domain || !iommu_domain_healthy(g->dev->dma_domain))){
+       (!g->dev->dma_domain || !iommu_domain_healthy(g->dev->dma_domain) || iommu_domain_faulted(g->dev->dma_domain))){
         printk(KERN_ERR "amdgpu: translated DMA domain faulted; stopping submissions\n");
         amd_quarantine(g);return 0;
     }

@@ -3,6 +3,7 @@
  * On invalidation failure, keep every exposed frame and table pinned. */
 #include <drivers/iommu.h>
 #include <drivers/acpi.h>
+#include <drivers/pci.h>
 #include <boot_info.h>
 #include <mm/mm.h>
 #include <mm/kheap.h>
@@ -16,6 +17,13 @@
 #define VTD_LARGE (1ULL << 7)
 #define AMD_R (1ULL << 61)
 #define AMD_W (1ULL << 62)
+/* Force coherent: a device that asks for no snooping (GPU, sound) would read
+ * around the caches, and nothing here flushes them for DMA. */
+#define AMD_FC (1ULL << 60)
+#define MSI_WINDOW 0xfee00000ULL
+#define MSI_WINDOW_END 0xfef00000ULL
+#define IOVA_FIRST 0x100000ULL
+#define RESERVED_PAGES_MAX 262144u /* 1 GiB per domain */
 
 typedef struct mapping {
     uint64_t iova, size;
@@ -48,18 +56,26 @@ static unsigned did_limit(const iommu_unit_t *u) {
 static int remapper_failed[IOMMU_MAX_UNITS];
 /* Lock-free event-side fault history, indexed by hardware requester.
  * Never walk mutable domain lists from an event IRQ/spinlock context.
- * Boot-lifetime sticky bits: a failed requester cannot be silently reused. */
-static uint64_t requester_faults[IOMMU_MAX_UNITS][65536/64];
-static int requester_failed(unsigned unit,uint16_t rid) {
-    return !!(__atomic_load_n(&requester_faults[unit][rid>>6],__ATOMIC_ACQUIRE)&(1ULL<<(rid&63)));
+ * A refused access did nothing; the driver of the device sees its own error,
+ * and a stray prefetch must not take the disk of the system away. Only tables
+ * the hardware can't use end a domain. Both are forgotten when a new domain
+ * is attached. */
+typedef uint64_t requester_bits_t[IOMMU_MAX_UNITS][65536/64];
+static requester_bits_t requester_faults, requester_broken;
+static int requester_bit(requester_bits_t bits,unsigned unit,uint16_t rid) {
+    return !!(__atomic_load_n(&bits[unit][rid>>6],__ATOMIC_ACQUIRE)&(1ULL<<(rid&63)));
+}
+static void requester_forget(unsigned unit,uint16_t rid) {
+    __atomic_fetch_and(&requester_faults[unit][rid>>6],~(1ULL<<(rid&63)),__ATOMIC_RELEASE);
+    __atomic_fetch_and(&requester_broken[unit][rid>>6],~(1ULL<<(rid&63)),__ATOMIC_RELEASE);
 }
 static iommu_stats_t counters[IOMMU_MAX_UNITS];
 int iommu_vtd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did, int change);
-int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did, int change);
+int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did, unsigned flags, int change);
 int iommu_amd_status(unsigned index);
 
 static int update(iommu_domain_t *d, uint64_t root, int change) {
-    int err = d->kind == IOMMU_AMD ? iommu_amd_context(d->route.unit, d->route.requester, root, d->did, change) :
+    int err = d->kind == IOMMU_AMD ? iommu_amd_context(d->route.unit, d->route.requester, root, d->did, d->route.firmware_flags, change) :
                                  iommu_vtd_context(d->route.unit, d->route.requester, root, d->did, change);
     __atomic_add_fetch(&counters[d->route.unit].invalidations, 1, __ATOMIC_RELAXED);
     if(err) __atomic_add_fetch(&counters[d->route.unit].failures, 1, __ATOMIC_RELAXED);
@@ -75,12 +91,17 @@ void iommu_domain_quarantine(iommu_domain_t *d) {
 int iommu_domain_healthy(const iommu_domain_t *d) {
     return d && !d->poisoned && (!d->bound ||
         (!__atomic_load_n(&remapper_failed[d->route.unit],__ATOMIC_ACQUIRE) &&
-         !requester_failed(d->route.unit,d->route.requester) &&
+         !requester_bit(requester_broken,d->route.unit,d->route.requester) &&
          (d->kind==IOMMU_INTEL ? iommu_vtd_qi_status(d->route.unit)>=0 :
                                  iommu_amd_status(d->route.unit)>=0)));
 }
 
-static int install_reserved(iommu_domain_t *d,const iommu_route_t *r);
+int iommu_domain_faulted(const iommu_domain_t *d) {
+    return d && d->bound && (requester_bit(requester_faults,d->route.unit,d->route.requester) ||
+                             requester_bit(requester_broken,d->route.unit,d->route.requester));
+}
+
+static int install_reserved(iommu_domain_t *d,const iommu_route_t *r,int trusted);
 
 static int sync_domain(iommu_domain_t *d) {
     if(!iommu_domain_healthy(d)) return -EIO;
@@ -95,7 +116,7 @@ static int sync_domain(iommu_domain_t *d) {
     return err;
 }
 
-int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *r) {
+static int bind(iommu_domain_t *d, const iommu_route_t *r, int trusted) {
     if(!d || !r || d->bound || d->poisoned || d->maps || !iommu_translation_unit_available(r->unit))
         return -EINVAL;
     const iommu_unit_t *u = iommu_unit_get(r->unit);
@@ -105,11 +126,12 @@ int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *r) {
      * leaves. AMD legacy host translation supports the default page size
      * of each level (NextLevel=0); restrict it to 2 MiB and 1 GiB. */
     d->large_levels = u->kind==IOMMU_INTEL ? (unsigned)((u->cap>>34)&3)<<2 : (1u<<2)|(1u<<3);
-    int prepared = install_reserved(d,r);
+    int prepared = install_reserved(d,r,trusted);
     if(prepared) return prepared;
+    /* What the log still has is about the time before this domain */
+    iommu_poll_events();
     mutex_lock(&remap_lock);
     if(__atomic_load_n(&remapper_failed[r->unit], __ATOMIC_ACQUIRE) ||
-       requester_failed(r->unit,r->requester) ||
        (u->kind==IOMMU_AMD && iommu_amd_status(r->unit)<0)) {
         mutex_unlock(&remap_lock); return -EIO;
     }
@@ -130,12 +152,34 @@ int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *r) {
     d->bound = 1;
     d->owner_next=*slot;
     *slot=d;
+    requester_forget(r->unit,r->requester);
     int err = update(d, d->root, 1);
     if(!err && !iommu_domain_healthy(d))err=-EIO;
     if(err) {
         __atomic_store_n(&remapper_failed[d->route.unit], 1, __ATOMIC_RELEASE);
         iommu_domain_quarantine(d); /* may have published root */
     }
+    mutex_unlock(&remap_lock);
+    return err;
+}
+
+int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *r) { return bind(d,r,0); }
+int iommu_domain_bind_trusted(iommu_domain_t *d, const iommu_route_t *r) { return bind(d,r,1); }
+
+static void disown(iommu_domain_t *d) {
+    iommu_domain_t **slot=&owners[d->route.unit];
+    while(*slot && *slot!=d) slot=&(*slot)->owner_next;
+    if(*slot) *slot=d->owner_next;
+    d->owner_next=NULL; d->bound=0; d->did=0;
+}
+
+int iommu_domain_abandon(iommu_domain_t *d) {
+    if(!d || !d->bound) return -EINVAL;
+    mutex_lock(&remap_lock);
+    int err = __atomic_load_n(&remapper_failed[d->route.unit], __ATOMIC_ACQUIRE) ? -EIO : update(d, 0, 1);
+    if(err) __atomic_store_n(&remapper_failed[d->route.unit], 1, __ATOMIC_RELEASE);
+    else disown(d);
+    d->poisoned = 1;
     mutex_unlock(&remap_lock);
     return err;
 }
@@ -148,12 +192,8 @@ int iommu_domain_unbind(iommu_domain_t *d) {
     if(err) {
         __atomic_store_n(&remapper_failed[d->route.unit], 1, __ATOMIC_RELEASE);
         iommu_domain_quarantine(d);
-    } else {
-        iommu_domain_t **slot=&owners[d->route.unit];
-        while(*slot && *slot!=d) slot=&(*slot)->owner_next;
-        if(*slot) *slot=d->owner_next;
-        d->owner_next=NULL; d->bound=0; d->did=0;
-    }
+    } else
+        disown(d);
     mutex_unlock(&remap_lock);
     return err;
 }
@@ -311,62 +351,116 @@ static int range_ok(uint64_t start, uint64_t len, uint64_t limit) {
            start >= PAGE_SIZE && start < limit && len <= limit - start;
 }
 
-/* Firmware grants are scoped by DMAR/IVRS and independently corroborated
- * by the boot memory inventory. Never pin or free these pages through PMM.
- * Keep them mapped for the entire lifetime of the hardware context. */
-static int install_reserved(iommu_domain_t *d,const iommu_route_t *r) {
-    const iommu_unit_t *u=iommu_unit_get(r->unit);
-    iommu_reserved_t ranges[16];
-    int n=iommu_pci_reserved(u->segment,r->requester>>8,(r->requester>>3)&31,
-                            r->requester&7,ranges,16);
-    if(n<0) return n;
-    if(!n) return 0;
-    if(!iommu_reserved_requested() || n>16) return -ENOSYS;
-    for(int i=0;i<n;i++) {
-        iommu_reserved_t *a=&ranges[i];
-        if(a->kind!=d->kind || a->last<a->base || a->last==~0ULL ||
-           (a->flags & ~(IOMMU_RESERVED_UNITY|IOMMU_RESERVED_READ|IOMMU_RESERVED_WRITE)) ||
-           !(a->flags&IOMMU_RESERVED_UNITY) ||
-           !(a->flags&(IOMMU_RESERVED_READ|IOMMU_RESERVED_WRITE))) return -EINVAL;
-        uint64_t size=a->last-a->base+1;
-        if(!range_ok(a->base,size,IOVA_LIMIT) ||
-           (a->base<0xfef00000ULL && a->last>=0xfee00000ULL) ||
-           a->evidence!=BOOT_DMA_RESERVED ||
-           !boot_memory_covers(a->base,size,0,0,BOOT_MEMORY_ALLOCATOR|BOOT_MEMORY_LOADER_RESERVED))
-            return -EPERM; /* only EFI Reserved, never ACPI NVS/runtime */
-        /* Also exclude the known ACPI table extents even if firmware mislabeled them. */
-        for(int j=0;j<acpi_table_count();j++) {
-            acpi_table_t *t=acpi_table(j);
-            if(t && t->length && t->phys<=a->last &&
-               (t->phys>=a->base || a->base-t->phys<t->length)) return -EPERM;
+/* Where ordinary addresses below 4 GiB end: an address in a memory window of a
+ * PCI bridge never reaches the IOMMU when a device behind that bridge uses it,
+ * and 0xfee00000 is an interrupt. The first megabyte is left out for the same
+ * reason (IOVA_FIRST): a bridge with the VGA card claims 0xa0000-0xbffff. */
+static uint64_t iova_low_end(void) {
+    static uint64_t cached;
+    uint64_t end=__atomic_load_n(&cached,__ATOMIC_RELAXED);
+    if(end) return end;
+    end=MSI_WINDOW;
+    for(int i=0;i<pci_count();i++) {
+        const pci_dev_t *p=pci_get(i);
+        for(int j=0;j<6;j++)
+            if((p->bar[j].type==PCI_BAR_MEM32 || p->bar[j].type==PCI_BAR_MEM64) &&
+               p->bar[j].addr>=1ULL<<24 && p->bar[j].addr<end) end=p->bar[j].addr;
+        if(p->header_type!=1) continue;
+        for(int reg=0x20;reg<=0x24;reg+=4) { /* memory, prefetchable memory */
+            uint32_t v=pci_config_read32(p->segment,p->bus,p->dev,p->func,reg);
+            if(reg==0x24 && (v&15)==1 && pci_config_read32(p->segment,p->bus,p->dev,p->func,0x28))
+                continue; /* above 4 GiB */
+            uint64_t base=(uint64_t)(v&0xfff0)<<16, last=(v&0xfff00000)|0xfffff;
+            if(base && base<=last && base<end) end=base;
         }
-        if(size/PAGE_SIZE>65536-d->reserved_pages) return -EFBIG;
-        mapping_t **pos=&d->maps;
-        while(*pos && (*pos)->iova<a->base) {
-            if((*pos)->iova+(*pos)->size>a->base) return -EINVAL;
-            pos=&(*pos)->next;
+    }
+    end&=~((uint64_t)PAGE_SIZE-1);
+    __atomic_store_n(&cached,end,__ATOMIC_RELAXED);
+    return end;
+}
+
+/* Exactly these addresses, for the whole life of the hardware context. PMM
+ * doesn't own them: never pin or free them through it. Pages that an earlier
+ * range has mapped are left as they are. */
+static int map_identity(iommu_domain_t *d,uint64_t base,uint64_t end,unsigned prot) {
+    uint64_t flags=d->kind==IOMMU_AMD ?
+        1ULL|AMD_FC|((prot&IOMMU_READ)?AMD_R:0)|((prot&IOMMU_WRITE)?AMD_W:0) : prot;
+    mapping_t **pos=&d->maps;
+    while(base<end) {
+        while(*pos && (*pos)->iova+(*pos)->size<=base) pos=&(*pos)->next;
+        if(*pos && (*pos)->iova<=base) {
+            base=(*pos)->iova+(*pos)->size;
+            continue;
         }
-        if(*pos && (*pos)->iova<=a->last) return -EINVAL;
+        uint64_t size=(*pos && (*pos)->iova<end ? (*pos)->iova : end)-base, done=0;
+        if(size/PAGE_SIZE>RESERVED_PAGES_MAX-d->reserved_pages) return -EFBIG;
         mapping_t *m=kmalloc(sizeof(*m));
         if(!m) return -ENOMEM;
-        unsigned prot=((a->flags&IOMMU_RESERVED_READ)?IOMMU_READ:0) |
-                      ((a->flags&IOMMU_RESERVED_WRITE)?IOMMU_WRITE:0);
-        uint64_t flags=d->kind==IOMMU_AMD ?
-            1ULL|((prot&IOMMU_READ)?AMD_R:0)|((prot&IOMMU_WRITE)?AMD_W:0) : prot;
-        uint64_t done=0;
         for(;done<size;done+=PAGE_SIZE) {
-            uint64_t *e=entry_at(d,a->base+done,1,1);
+            uint64_t *e=entry_at(d,base+done,1,1);
             if(!e || *e) break;
-            *e=(a->base+done)|flags;
+            *e=(base+done)|flags;
         }
         if(done!=size) {
-            clear_pages(d,a->base,done,1);
+            clear_pages(d,base,done,1);
             kfree(m);
             return -ENOMEM;
         }
-        *m=(mapping_t){.iova=a->base,.size=size,.permanent=1,.next=*pos};
+        *m=(mapping_t){.iova=base,.size=size,.permanent=1,.next=*pos};
         *pos=m;
         d->reserved_pages+=size/PAGE_SIZE;
+        base+=size;
+    }
+    return 0;
+}
+
+/* The memory ranges DMAR/IVRS name for this requester: firmware (a USB keyboard
+ * emulated by SMM, a management controller) makes the device use them.
+ * For a driver in user space the boot memory inventory must confirm each of
+ * them. A driver of the kernel (trusted) gets them all, as the firmware wrote
+ * them: without a domain its device would reach all of the memory. */
+static int install_reserved(iommu_domain_t *d,const iommu_route_t *r,int trusted) {
+    const iommu_unit_t *u=iommu_unit_get(r->unit);
+    iommu_reserved_t ranges[IOMMU_RESERVED_MAX];
+    int n=iommu_pci_reserved(u->segment,r->requester>>8,(r->requester>>3)&31,
+                            r->requester&7,ranges,IOMMU_RESERVED_MAX);
+    if(n<0) return n;
+    if(!n) return 0;
+    if(!iommu_reserved_requested() || n>(int)IOMMU_RESERVED_MAX) return -ENOSYS;
+    for(int i=0;i<n;i++) {
+        iommu_reserved_t *a=&ranges[i];
+        if(a->kind!=d->kind || a->last<a->base || a->last>=IOVA_LIMIT) return -EINVAL;
+        /* An exclusion range is one the unit would not translate at all: the
+         * same as a mapping of it to itself, with every access allowed. */
+        unsigned prot=a->flags&IOMMU_RESERVED_EXCLUSION ? IOMMU_READ|IOMMU_WRITE :
+            ((a->flags&IOMMU_RESERVED_READ)?IOMMU_READ:0) |
+            ((a->flags&IOMMU_RESERVED_WRITE)?IOMMU_WRITE:0);
+        if(!(a->flags&(IOMMU_RESERVED_UNITY|IOMMU_RESERVED_EXCLUSION)) || !prot) {
+            if(trusted) continue;
+            return -EINVAL;
+        }
+        uint64_t size=a->last-a->base+1;
+        if(!trusted) {
+            if((a->flags&IOMMU_RESERVED_EXCLUSION) || !range_ok(a->base,size,IOVA_LIMIT) ||
+               (a->base<MSI_WINDOW_END && a->last>=MSI_WINDOW) || a->evidence!=BOOT_DMA_RESERVED ||
+               !boot_memory_covers(a->base,size,0,0,BOOT_MEMORY_ALLOCATOR|BOOT_MEMORY_LOADER_RESERVED))
+                return -EPERM; /* only EFI Reserved, never ACPI NVS/runtime */
+            /* Also exclude the known ACPI table extents even if firmware mislabeled them. */
+            for(int j=0;j<acpi_table_count();j++) {
+                acpi_table_t *t=acpi_table(j);
+                if(t && t->length && t->phys<=a->last &&
+                   (t->phys>=a->base || a->base-t->phys<t->length)) return -EPERM;
+            }
+        }
+        uint64_t base=a->base&~((uint64_t)PAGE_SIZE-1), end=(a->last|(PAGE_SIZE-1))+1;
+        int err=0;
+        /* Interrupts have their own way through the unit */
+        if(base<MSI_WINDOW_END && end>MSI_WINDOW) {
+            if(base<MSI_WINDOW) err=map_identity(d,base,MSI_WINDOW,prot);
+            base=MSI_WINDOW_END;
+        }
+        if(!err) err=map_identity(d,base,end,prot);
+        if(err) return err;
     }
     return 0;
 }
@@ -384,13 +478,12 @@ int iommu_domain_map_aligned(iommu_domain_t *d, const uint64_t *frames, size_t p
     uint64_t len = (uint64_t)pages * PAGE_SIZE;
     uint64_t limit = mask >= IOVA_LIMIT - 1 ? IOVA_LIMIT :
                      (mask + 1) & ~((uint64_t)PAGE_SIZE - 1);
-    uint64_t start = PAGE_SIZE;
+    uint64_t start = IOVA_FIRST, low_end = iova_low_end();
     mapping_t **pos = &d->maps;
     for(;;) {
         start=(start+alignment-1)&~(alignment-1);
-        /* Never hand out the APIC/MSI address window as an ordinary IOVA. */
-        if(start < 0xfef00000ULL && (start >= 0xfee00000ULL || len > 0xfee00000ULL - start))
-            start = (0xfef00000ULL+alignment-1)&~(alignment-1);
+        if(start < 1ULL<<32 && (start >= low_end || len > low_end - start))
+            start = ((1ULL<<32)+alignment-1)&~(alignment-1);
         if(!*pos) break;
         mapping_t *m = *pos;
         if(start <= m->iova && len <= m->iova - start)
@@ -404,7 +497,7 @@ int iommu_domain_map_aligned(iommu_domain_t *d, const uint64_t *frames, size_t p
     if(!m)
         return -ENOMEM;
     uint64_t flags = d->kind == IOMMU_AMD ?
-        1ULL | ((prot & IOMMU_READ) ? AMD_R : 0) |
+        1ULL | AMD_FC | ((prot & IOMMU_READ) ? AMD_R : 0) |
                ((prot & IOMMU_WRITE) ? AMD_W : 0) :
         ((prot & IOMMU_READ) ? 1ULL : 0) | ((prot & IOMMU_WRITE) ? 2ULL : 0);
     size_t done = 0;
@@ -525,20 +618,20 @@ int iommu_domain_lookup(iommu_domain_t *d, uint64_t iova, uint64_t *phys,
 
 /* Called by the polling worker. Keep the snapshot small and avoid taking a
  * sleeping lock from AMD's IRQ-safe event-log reader. */
-void iommu_fault_record(unsigned unit, uint16_t rid, unsigned reason, uint64_t address) {
-    if(unit >= IOMMU_MAX_UNITS) return;
+int iommu_fault_record(unsigned unit, uint16_t rid, unsigned reason, uint64_t address, int fatal) {
+    if(unit >= IOMMU_MAX_UNITS) return 0;
     iommu_stats_t *s = &counters[unit];
-    __atomic_fetch_or(&requester_faults[unit][rid>>6],1ULL<<(rid&63),__ATOMIC_RELEASE);
+    __atomic_fetch_or(&(fatal?requester_broken:requester_faults)[unit][rid>>6],1ULL<<(rid&63),__ATOMIC_RELEASE);
     __atomic_store_n(&s->last_requester, rid, __ATOMIC_RELAXED);
     __atomic_store_n(&s->last_reason, reason, __ATOMIC_RELAXED);
     __atomic_store_n(&s->last_address, address, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&s->faults, 1, __ATOMIC_RELEASE);
+    uint64_t n = __atomic_add_fetch(&s->faults, 1, __ATOMIC_RELEASE);
+    return fatal || n <= 64 || !(n & (n - 1));
 }
 void iommu_fault_overflow(unsigned unit) {
-    if(unit < IOMMU_MAX_UNITS){
-        __atomic_store_n(&remapper_failed[unit],1,__ATOMIC_RELEASE);
+    /* Lost reports, not lost translations */
+    if(unit < IOMMU_MAX_UNITS)
         __atomic_add_fetch(&counters[unit].overflows, 1, __ATOMIC_RELAXED);
-    }
 }
 int iommu_stats(unsigned unit, iommu_stats_t *out) {
     if(!out || !iommu_unit_get(unit)) return -EINVAL;

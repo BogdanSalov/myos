@@ -84,6 +84,8 @@ static int intel_match(const uint8_t *p, unsigned len, const pci_dev_t *d) {
 static int amd_match(const uint8_t *p, unsigned len, uint16_t id, uint16_t *alias, uint8_t *policy, int *named) {
     unsigned off = p[0] == 0x10 ? 24 : 40;
     int match = 0, range = 0, aliased = 0;
+    /* A later entry completes an earlier one (a range, then one function of it):
+     * its settings are added, its alias replaces the other. */
     uint16_t first = 0, target = 0;
     *alias = id;
     *policy = 0;
@@ -102,8 +104,8 @@ static int amd_match(const uint8_t *p, unsigned len, uint16_t id, uint16_t *alia
         case 0: case 0x40: case 0x48: /* padding, special device */
             break;
         case 1:
-            if(!match) { match = 1; *policy = flags; }
-            else if(match == 1 && *policy != flags) return -EINVAL;
+            if(!match) match = 1;
+            *policy |= flags;
             break;
         case 2: case 0x46:
             hit = id == dev;
@@ -135,9 +137,8 @@ static int amd_match(const uint8_t *p, unsigned len, uint16_t id, uint16_t *alia
             return -ENOSYS;
         }
         if(hit) {
-            if(match == 2 && (*alias != a || *policy != flags))
-                return -EINVAL;
-            match = 2; *alias = a; *policy = flags;
+            match = 2; *policy |= flags;
+            if(a != id) *alias = a;
         }
         off += n;
     }
@@ -260,8 +261,7 @@ int iommu_pci_reserved(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
             } else {
                 if(type < 0x20 || type > 0x22) continue;
                 if(len < 32) return -EINVAL;
-                /* IVMD has no PCI segment field. Treat it conservatively
-                 * as applying across segments, including requester aliases. */
+                if(u16(p+8) != segment) continue; /* reserved, zero, in old tables */
                 uint16_t id = rid(d), first = u16(p+4), end = u16(p+6);
                 iommu_route_t r;
                 int known = !iommu_pci_route(segment,bus,dev,fn,&r);

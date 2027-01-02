@@ -36,6 +36,7 @@ typedef struct {
     pci_bar_t bar[6];
     struct iommu_domain *dma_domain; /* kernel-driver-owned, immutable after probe */
     int dma_prepared;
+    int dma_refused;        // it didn't start with translated DMA: direct until the next boot
     const char *driver;     // name of the driver that took it, NULL if none
     volatile uint32_t *msix_table;      // mapped by the first pci_enable_msix
 } pci_dev_t;
@@ -109,6 +110,7 @@ int pci_msi_retarget(uint8_t vector, uint8_t apic);
 int pci_irq_count(pci_dev_t *d);
 int pci_irq_attach(pci_dev_t *d, int index, uint8_t vector);    // 0 or -1
 void pci_irq_detach(pci_dev_t *d, uint8_t vector);
+void pci_irq_detach_all(pci_dev_t *d);
 // Bus mastering off and the requests on their way done. May sleep
 void pci_stop_dma(pci_dev_t *d);
 int pci_stop_dma_checked(pci_dev_t *d);
@@ -121,6 +123,7 @@ int pci_iommu_attach_kernel_gpu(pci_dev_t *d, struct iommu_domain **out);
 /* Called once, after stopping the controller, before allocating DMA buffers.
  * Unsupported hardware retains direct DMA. Uncertain contexts are quarantined. */
 int pci_dma_prepare(pci_dev_t *d);
+int pci_dma_fall_back(pci_dev_t *d);     // pci_hwdev.c: after a failed probe, 0: try again
 void *pci_dma_alloc(pci_dev_t *d,size_t size,uint64_t mask,uint64_t *bus);
 int pci_dma_free(pci_dev_t *d,void *cpu,size_t size,uint64_t bus);
 int pci_can_reset(pci_dev_t *d);

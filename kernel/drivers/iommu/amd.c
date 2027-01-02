@@ -1,8 +1,10 @@
-/* AMD IOMMU legacy bootstrap. Only opt-in, all requesters bypass translation.
+/* AMD IOMMU: start, device table, commands and events. A started unit lets
+ * every requester through until a domain is attached to it.
  * AMD publication 48882, sections 2.2.2 and 2.4, MMIO register definitions.
  */
 #include <drivers/iommu.h>
 #include <drivers/dma_mem.h>
+#include <drivers/pci.h>
 #include <arch/x86_64/clock.h>
 #include <mm/paging.h>
 #include <shared/string.h>
@@ -41,7 +43,8 @@ typedef struct {
     dma_addr_t table_pa, cmd_pa, evt_pa, sem_pa;
     uint32_t tail;
     uint64_t seq;
-    int active, overflow_reported;
+    uint64_t overflows;
+    int active, log_failed;
     int command_failed;
 } amd_unit_t;
 
@@ -68,6 +71,8 @@ static int wait_status(amd_unit_t *a, uint64_t mask, uint64_t value) {
 static int submit(amd_unit_t *a, const uint32_t words[4]) {
     uint32_t next = (a->tail + 16) % RING_LEN;
     uint64_t head = read_reg(a, CMD_HEAD);
+    if(head == RING_LEN)
+        head = 0; /* QEMU shows the end of the ring before it wraps */
     if(__atomic_load_n(&a->command_failed,__ATOMIC_ACQUIRE) ||
        head >= RING_LEN || (head & 15) || next == head)
         return -1;
@@ -141,7 +146,11 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
         return;
     }
     u->cap = control;
-    if(u->type != 0x10)
+    /* Block types 11h and 40h exist only for units with the extended feature
+     * register; with 10h the capability of the PCI function tells. */
+    if(u->type != 0x10 || (u->capability >= 0x40 &&
+       (pci_config_read32(u->segment, u->requester >> 8, (u->requester >> 3) & 31,
+                          u->requester & 7, u->capability) & (1u << 27))))
         u->ecap = read_reg(a, EFR);
     /* A disabled remapper can retain firmware PPR policy (including the
      * reset-default Block StopMark bit). Do not mistake it for active DMA. */
@@ -157,7 +166,7 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
     if(!enable)
         return;
     printk(KERN_INFO "iommu: AMD-Vi inactive ctrl=0x%lx status=0x%lx; acquiring legacy remapper\n",control,status);
-    if(u->type == 0x10 || u->host_disabled || u->ecap==~0ULL || !(u->ecap & IA) ||
+    if(u->host_disabled || u->ecap==~0ULL || !(u->ecap & IA) ||
        (u->ecap & (1ULL << 63))) {
         printk(KERN_INFO "iommu: AMD-Vi unsupported type=0x%x HATDIS=%u EFR=0x%lx\n",
                (unsigned)u->type,(unsigned)u->host_disabled,u->ecap);
@@ -167,15 +176,17 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
     }
     /* Coherent is a software-controlled setting, not a capability bit.
      * Enable it on an inactive unit before publishing any DMA tables. */
-    if(!(control&COHERENT)){
-        write_reg(a,CONTROL,control|COHERENT);
-        if(read_reg(a,CONTROL)!=(control|COHERENT)){
+    uint64_t start=amd_iommu_start_control(control,u->flags);
+    if(control!=start){
+        write_reg(a,CONTROL,start);
+        uint64_t got=read_reg(a,CONTROL);
+        if(!(got&COHERENT)){
             write_reg(a,CONTROL,control);
             u->state=IOMMU_FAILED;
             printk(KERN_WARNING "iommu: AMD-Vi coherent enable failed\n");
             return;
         }
-        printk(KERN_INFO "iommu: AMD-Vi enabled coherent table walks\n");
+        start=got; /* a unit may not have all of the HyperTransport settings */
     }
     a->table = dma_alloc_coherent(DTE_LEN, 0xffffffffULL, &a->table_pa);
     a->cmd = dma_alloc_coherent(RING_LEN, 0xffffffffULL, &a->cmd_pa);
@@ -200,10 +211,10 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
     write_reg(a, EVT_HEAD, 0);
     write_reg(a, EVT_TAIL, 0);
     write_reg(a, STATUS, 7); /* clear stale W1C completion/event flags */
-    uint64_t configured=control|COHERENT|CMD_EN|EVT_EN|EN;
+    uint64_t configured=start|CMD_EN|EVT_EN|EN;
     write_reg(a,CONTROL,configured);
     const char *stage=NULL;
-    if(read_reg(a,CONTROL)!=configured)stage="CONTROL readback";
+    if((read_reg(a,CONTROL)&configured)!=configured)stage="CONTROL readback";
     else if(wait_status(a,RUN_MASK,RUN_MASK))stage="command/event run";
     else if(read_reg(a,STATUS)&AMD_IOMMU_OTHER_RUN)stage="unexpected log active";
     else if(invalidate_all(a))stage="initial invalidate-all";
@@ -223,24 +234,36 @@ void iommu_amd_probe(iommu_unit_t *u, unsigned index, int enable) {
     printk(KERN_INFO "iommu: AMD-Vi legacy remapper ready ctrl=0x%lx status=0x%lx\n",read_reg(a,CONTROL),read_reg(a,STATUS));
 }
 
-/* Thread context only. Bounded batch, raw event fields for all event types.
- * Overflow is reported, not silently cleared while hardware is writing. */
+/* A full log stops taking events, translation goes on. Start it again as the
+ * specification wants it: off, wait, clear the overflow, on. */
+static int restart_log(amd_unit_t *a) {
+    uint64_t control = read_reg(a, CONTROL);
+    write_reg(a, CONTROL, control & ~EVT_EN);
+    if(wait_status(a, 1ULL << 3, 0))
+        return -1;
+    write_reg(a, EVT_HEAD, 0);
+    write_reg(a, EVT_TAIL, 0);
+    write_reg(a, STATUS, 1);
+    write_reg(a, CONTROL, control | EVT_EN);
+    return wait_status(a, 1ULL << 3, 1ULL << 3);
+}
+
+/* Called by the worker and by drivers that wait for their DMA. At most one
+ * full log per call; raw event fields for all event types. */
 void iommu_amd_poll(void) {
     uint64_t f = spin_lock_irqsave(&event_lock);
     for(unsigned i = 0; i < IOMMU_MAX_UNITS; i++) {
         amd_unit_t *a = &instances[i];
-        if(!a->active)
+        if(!a->active || a->log_failed)
             continue;
         uint64_t head = read_reg(a, EVT_HEAD), tail = read_reg(a, EVT_TAIL);
         if(head >= RING_LEN || tail >= RING_LEN || ((head | tail) & 15)) {
-            if(!a->overflow_reported){
-                a->overflow_reported=1;
-                iommu_fault_overflow(i);
-                printk(KERN_ERR "iommu: invalid AMD event pointers unit=%u head=0x%lx tail=0x%lx\n",i,head,tail);
-            }
+            a->log_failed=1;
+            iommu_fault_overflow(i);
+            printk(KERN_ERR "iommu: invalid AMD event pointers unit=%u head=0x%lx tail=0x%lx\n",i,head,tail);
             continue;
         }
-        for(unsigned n = 0; head != tail && n < 16; n++) {
+        for(unsigned n = 0; head != tail && n < RING_LEN / 16; n++) {
             volatile uint32_t *p = (volatile uint32_t *)((uint8_t *)a->evt + head);
             dma_rmb();
             uint32_t w1 = p[1];
@@ -255,15 +278,22 @@ void iommu_amd_poll(void) {
             if(type == 5 || type == 6 || type == 7)
                 __atomic_store_n(&a->command_failed,1,__ATOMIC_RELEASE);
             /* Command errors carry no device ID: don't blame requester 0. */
-            if(type != 5 && type != 6)
-                iommu_fault_record(i, (uint16_t)w0, type, ((uint64_t)w3 << 32) | w2);
-            printk(KERN_WARNING "iommu: AMD event unit=%u type=%u rid=%04x domain=%04x addr=0x%lx raw=%08x %08x\n",
-                   i, w1 >> 28, w0 & 0xffff, w1 & 0xffff, ((uint64_t)w3 << 32) | w2, w0, w1);
+            /* 1, 3, 4: the hardware can't use the tables of this requester; 2, 8:
+             * it refused an access. */
+            if(type == 5 || type == 6 ||
+               iommu_fault_record(i, (uint16_t)w0, type, ((uint64_t)w3 << 32) | w2,
+                                  type == 1 || type == 3 || type == 4))
+                printk(KERN_WARNING "iommu: AMD event unit=%u type=%u rid=%04x domain=%04x addr=0x%lx raw=%08x %08x\n",
+                       i, w1 >> 28, w0 & 0xffff, w1 & 0xffff, ((uint64_t)w3 << 32) | w2, w0, w1);
         }
-        if((read_reg(a, STATUS) & 1) && !a->overflow_reported) {
-            a->overflow_reported = 1;
+        if(read_reg(a, STATUS) & 1) {
             iommu_fault_overflow(i);
-            printk(KERN_WARNING "iommu: AMD event log overflow unit=%u\n", i);
+            if(!a->overflows++)
+                printk(KERN_WARNING "iommu: AMD event log overflow unit=%u, events were lost\n", i);
+            if(restart_log(a)) {
+                a->log_failed = 1;
+                printk(KERN_ERR "iommu: AMD event log unit=%u doesn't start again\n", i);
+            }
         }
     }
     spin_unlock_irqrestore(&event_lock, f);
@@ -279,7 +309,7 @@ int iommu_amd_status(unsigned index) {
 /* Legacy DTE host translation; no device TLB, guest translation or interrupt
  * remapping. V is published last, and the old domain is flushed before reuse.
  * All modifications to a live requester require it to be quiescent. */
-int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did, int change) {
+int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did, unsigned flags, int change) {
     amd_unit_t *a = &instances[index];
     if(!a->active || __atomic_load_n(&a->command_failed,__ATOMIC_ACQUIRE))
         return -EIO;
@@ -290,8 +320,11 @@ int iommu_amd_context(unsigned index, uint16_t rid, uint64_t root, unsigned did,
         dma_wmb();
         if(invalidate_all(a))
             return -EIO;
-        e[1] = root ? did : 0;
-        e[2] = e[3] = 0;
+        uint64_t policy1, policy2;
+        amd_iommu_device_policy(flags, &policy1, &policy2);
+        e[1] = root ? did | policy1 : 0;
+        e[2] = root ? policy2 : 0;
+        e[3] = 0;
         dma_wmb();
         e[0] = root ? root | (4ULL << 9) | (3ULL << 61) | 3 :
             (iommu_dma_strict() ? 3ULL : 0ULL);

@@ -18,6 +18,7 @@ typedef struct iommu_unit {
     uint64_t base;
     uint16_t segment, requester; /* requester is the AMD IOMMU function, not a client */
     uint8_t type, flags;
+    uint16_t capability;         /* AMD: config offset of the IOMMU capability */
     uint8_t host_disabled;
     uint64_t cap, ecap;          /* Intel CAP/ECAP, AMD EFR if available */
 } iommu_unit_t;
@@ -69,6 +70,7 @@ int iommu_irq_requester_reserved(uint16_t segment, uint16_t requester);
 #define IOMMU_RESERVED_READ 2u
 #define IOMMU_RESERVED_WRITE 4u
 #define IOMMU_RESERVED_EXCLUSION 8u
+#define IOMMU_RESERVED_MAX 32u /* ranges of one requester */
 typedef struct iommu_reserved {
     uint64_t base, last;
     unsigned flags, kind;
@@ -86,6 +88,13 @@ int iommu_pci_reserved(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
 #define IOMMU_GROUP_FW_POLICY 32u
 #define IOMMU_GROUP_MEMORY_CONFLICT 64u
 #define IOMMU_GROUP_MEMORY_UNVERIFIED 128u
+#define IOMMU_GROUP_LEGACY_PCI 256u /* no PCIe capability, but directly on a root bus */
+#define IOMMU_GROUP_IRQ_SOURCE 512u /* requester shared with an IOAPIC/HPET, or that is unknown */
+/* What a driver of the kernel may ignore: it is trusted, and a domain gives
+ * its device less than the direct DMA it would get otherwise. */
+#define IOMMU_GROUP_TRUSTED (IOMMU_GROUP_NO_ACS | IOMMU_GROUP_RESERVED | IOMMU_GROUP_FW_POLICY | \
+    IOMMU_GROUP_MEMORY_CONFLICT | IOMMU_GROUP_MEMORY_UNVERIFIED | IOMMU_GROUP_LEGACY_PCI | \
+    IOMMU_GROUP_IRQ_SOURCE)
 typedef struct iommu_group_info {
     unsigned id, members, flags, member_flags;
     iommu_route_t route;
@@ -115,8 +124,17 @@ int iommu_reserved_requested(void);
 int iommu_translation_available(void);
 int iommu_translation_unit_available(unsigned index);
 int iommu_domain_bind(iommu_domain_t *d, const iommu_route_t *route);
+/* For a driver of the kernel: every memory range the firmware names for this
+ * requester is mapped, also one the boot memory map doesn't confirm. */
+int iommu_domain_bind_trusted(iommu_domain_t *d, const iommu_route_t *route);
+/* Returns a stopped requester to direct DMA. The domain and all its pages
+ * stay allocated: nobody can prove that the device has forgotten them. */
+int iommu_domain_abandon(iommu_domain_t *d);
 int iommu_domain_unbind(iommu_domain_t *d);
 int iommu_domain_healthy(const iommu_domain_t *d);
+/* The remapper refused an access of this requester since it was bound. The
+ * access did nothing, so the domain itself is still healthy. */
+int iommu_domain_faulted(const iommu_domain_t *d);
 void iommu_domain_quarantine(iommu_domain_t *d);
 
 /* Runtime diagnostics use existing MX_INFO_DRIVER_STATE properties. */
@@ -128,7 +146,9 @@ typedef struct iommu_stats {
     unsigned last_reason;
     uint64_t last_address;
 } iommu_stats_t;
-void iommu_fault_record(unsigned unit, uint16_t rid, unsigned reason, uint64_t address);
+/* fatal: not a refused access but tables the hardware can't use. Returns
+ * whether to log it: a device in a loop must not fill the kernel log. */
+int iommu_fault_record(unsigned unit, uint16_t rid, unsigned reason, uint64_t address, int fatal);
 void iommu_fault_overflow(unsigned unit);
 int iommu_stats(unsigned unit, iommu_stats_t *out);
 struct info_buf;

@@ -53,7 +53,8 @@ static int release_pages(dma_pin_t *p) {
         return -EIO;
     }
     if(pages && dev->domain) {
-        if(!dev->dma_stopped || !iommu_domain_healthy(dev->domain)) {
+        // While the device works too: after the unmap it can't reach the pages any more
+        if(!iommu_domain_healthy(dev->domain)) {
             if(dev->closed) iommu_domain_quarantine(dev->domain);
             mutex_unlock(&dev->lock);
             return dev->closed ? -EIO : -EBUSY;
@@ -432,7 +433,7 @@ static int map_translated(hwdev_t *dev, memobj_t *o, h_dma_pin_args_t *a, uint64
         frames[i] = memobj_pinned_page(o, a->offset / PAGE_SIZE + i);
     int err = iommu_domain_map(dev->domain, frames, n, a->max_addr, prot, iova);
     kfree(frames);
-    if(err) return err;
+    if(err) return err == -ENOSPC ? -EFBIG : err; /* nothing free that the device reaches */
     h_dma_seg_t seg = {.addr = *iova, .len = a->len};
     return copy_to_user((void *)a->segs, &seg, sizeof(seg)) < 0 ? -EFAULT : 0;
 }
@@ -448,8 +449,8 @@ uint64_t sys_dma_pin(uint64_t h, uint64_t uargs) {
     int r = lock_dev(h, &dev);
     if(r < 0)
         return (uint64_t) (int64_t) r;
-    if(dev->domain && (!dev->dma_stopped || !iommu_domain_healthy(dev->domain)))
-        return unlock_dev(dev, -EBUSY);
+    if(dev->domain && !iommu_domain_healthy(dev->domain))
+        return unlock_dev(dev, -EIO);
     uint64_t iova = 0;
     uint32_t need = ((a.options & H_DMA_READ) ? H_RIGHT_READ : 0) | ((a.options & H_DMA_WRITE) ? H_RIGHT_WRITE : 0);
     kobject_t *vmo;
