@@ -88,6 +88,8 @@ typedef struct web_picture {
     web_fetch_t *fetch; web_node_t **waiting; size_t waiting_count,waiting_capacity; uint8_t state,readable; /* state: 0 asked, 1 there, 2 failed; readable: a canvas with it may be read */
     struct web_moves *moves; /* frames of an animated picture */
 } web_picture_t;
+/* moves.c: pictures with several frames */
+struct web_moves *web_moves_start(const uint8_t *,size_t,web_image_t *); void web_moves_free(struct web_moves *); void web_moves_seen(struct web_moves *,const web_node_t *); double web_moves_next(const web_page_t *); void web_moves_tick(web_page_t *,double now); int web_moves_area(web_page_t *,web_rect_t *,int any);
 web_picture_t *web_page_picture(web_page_t *,const char *url,web_node_t *waits); /* starts a load when it is new */
 void web_pictures_ready(void *page); void web_img_start(web_page_t *,web_node_t *); void web_img_near(web_page_t *,web_node_t *); /* an image with loading=lazy comes into view */
 void web_page_declare_fonts(web_page_t *); void web_page_want_fonts(web_page_t *); void web_page_faces_free(web_page_t *); void web_page_loads_free(web_page_t *);

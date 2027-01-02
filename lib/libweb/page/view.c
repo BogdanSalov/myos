@@ -214,6 +214,7 @@ static void frame(web_view_t *v,double now){
     double due=p->script?web_script_next(p->script):INFINITY;if(p->worker){p->dirty=0;if(due==0)web_script_frame(p->script,now);return;}
     if(v->visible&&due==0)web_script_frame(p->script,now);
     if(v->visible)web_anims_tick(p,now);
+    if(v->visible)web_moves_tick(p,now);
     web_videos_tick(now+2);if(v->page!=p)return;
     if(!p->dirty&&!(p->script&&due==0)&&p->next_picture>now)return;
     web_page_update(p);web_anims_tell(p);if(v->page!=p)return;
@@ -229,7 +230,7 @@ static void *work(void *arg){
         double now=web_clock(),due=v->timer;web_page_t *p=v->page;
         if(p){
             if(p->script){double s=web_script_next(p->script);if(s==0)s=v->visible?v->next_frame:now+1000;if(s<due)due=s;}
-            double a=v->visible?web_anims_next(p):INFINITY;if(a<v->next_frame||p->dirty)a=v->next_frame;
+            double a=v->visible?fmin(web_anims_next(p),web_moves_next(p)):INFINITY;if(a<v->next_frame||p->dirty)a=v->next_frame;
             if(a<due)due=a;
             if(v->visible&&p->next_picture<due)due=p->next_picture;
             double m=web_videos_next();if(m<v->next_frame)m=v->next_frame;if(m<due)due=m;

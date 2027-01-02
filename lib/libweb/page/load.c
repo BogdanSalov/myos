@@ -294,7 +294,11 @@ static void decoded(web_page_t *p,web_picture_t *k,const char *data,size_t n,con
     int ok=0;size_t i=0;while(i<n&&(unsigned char)data[i]<=' ')i++;
     if((type&&strcasestr(type,"svg"))||(i<n&&data[i]=='<')){size_t m=0;char *t=web_decode_text(data,n,type,NULL,&m);k->svg=t?web_svg_parse(t,m):NULL;ok=k->svg!=NULL;free(t);}
     else{
-        gd_rgba_t g={0};if(!gd_rgba_decode_limit(data,n,40u*1000u*1000u,&g)&&g.rgba){k->image=web_image_from_rgba(g.rgba,(int)g.width,(int)g.height);ok=k->image!=NULL;}gd_rgba_free(&g);
+        const uint8_t *d=(const uint8_t *)data;gd_rgba_t g={0};
+        if(n>30&&!memcmp(data+8,"WEBPVP8X",8)&&d[20]&2){ /* an animated WebP: libgd doesn't read them */
+            uint32_t w=(d[24]|(uint32_t)d[25]<<8|(uint32_t)d[26]<<16)+1,h=(d[27]|(uint32_t)d[28]<<8|(uint32_t)d[29]<<16)+1;uint8_t *none=(uint64_t)w*h<=16u*1000u*1000u?calloc(w,(size_t)h*4):NULL;
+            k->image=none?web_image_from_rgba(none,(int)w,(int)h):NULL;free(none);if(k->image)k->moves=web_moves_start(d,n,k->image);ok=k->moves!=NULL;
+        }else if(!gd_rgba_decode_limit(data,n,40u*1000u*1000u,&g)&&g.rgba){k->image=web_image_from_rgba(g.rgba,(int)g.width,(int)g.height);ok=k->image!=NULL;if(ok)k->moves=web_moves_start((const uint8_t *)data,n,k->image);}gd_rgba_free(&g);
     }
     k->state=ok?1:2;if(ok)web_page_dirty(p,WEB_DIRTY_TREE);
     release(p,k,ok);
@@ -375,7 +379,7 @@ void web_page_loads_free(web_page_t *p){
     while(p->fetches)web_fetch_cancel(p->fetches);
     for(web_sheet_t *s=p->sheets,*n;s;s=n){n=s->next;s->blocking=0;if(!s->adopted)sheet_free(p,s);}
     p->sheets=NULL;for(struct web_trash *t=p->trash,*n;t;t=n){n=t->next;css_sheet_free(t->sheet);free(t);}
-    p->trash=NULL;for(web_picture_t *k=p->pictures,*n;k;k=n){n=k->next;web_svg_free(k->svg);if(k->image){web_image_free(k->image);free(k->image);}if(k->drawn){web_image_free(k->drawn);free(k->drawn);}free(k->waiting);free(k->url);free(k);}
+    p->trash=NULL;for(web_picture_t *k=p->pictures,*n;k;k=n){n=k->next;web_svg_free(k->svg);web_moves_free(k->moves);if(k->image){web_image_free(k->image);free(k->image);}if(k->drawn){web_image_free(k->drawn);free(k->drawn);}free(k->waiting);free(k->url);free(k);}
     p->pictures=NULL;
 }
 

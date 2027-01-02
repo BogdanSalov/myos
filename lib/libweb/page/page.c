@@ -261,7 +261,7 @@ static web_image_t *image_of(void *x,const web_node_t *n,const char *url,int w,i
     }else if(e&&n->local_name==LXB_TAG_VIDEO&&e->video&&!(e->poster&&e->picture_url)){web_surface_t *s=web_video_frame(e->video,w,h);if(s)return surface_image(&e->shown,s);}
     if(!url&&e&&e->picture_url){web_img_near(p,(web_node_t *)(uintptr_t)n);k=p->pictures;while(k&&strcmp(k->url,e->picture_url))k=k->next;}
     if(!k||k->state!=1)return NULL;
-    if(k->image)return k->image;
+    if(k->image){if(k->moves)web_moves_seen(k->moves,url?NULL:n);return k->image;}
     if(w<1||h<1)return NULL;
     if(w>4096)w=4096;
     if(h>4096)h=4096;
@@ -408,7 +408,7 @@ web_look_t web_page_look(web_page_t *p){return (web_look_t){.zoom=p->scale,.scro
 int web_page_draw(web_page_t *p,web_surface_t *to){
     if(!(p->dirty&(WEB_DIRTY_PAINT|WEB_DIRTY_VIDEO))||!p->scene)return 0;
     if(!(p->dirty&WEB_DIRTY_PAINT)){ /* only a film went on */
-        p->dirty&=~(unsigned)WEB_DIRTY_VIDEO;web_rect_t r;if(!p->painted||!web_videos_area(p,&r))return 0;
+        p->dirty&=~(unsigned)WEB_DIRTY_VIDEO;web_rect_t r={0};if(!p->painted||!web_moves_area(p,&r,web_videos_area(p,&r)))return 0;
         float s=p->scale;web_clip_t c={(int)floorf(r.x*s),(int)floorf(r.y*s),(int)ceilf((r.x+r.w)*s),(int)ceilf((r.y+r.h)*s),NULL,0};if(c.x1<=0||c.y1<=0||c.x0>=to->width||c.y0>=to->height)return 0;
         web_look_t look=web_page_look(p);web_input_selection(p,&look);web_scene_draw(p->scene,to,&c,&look);web_input_bars(p,to);return 1;
     }
