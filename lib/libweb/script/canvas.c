@@ -2,6 +2,7 @@
  * state, paths, text, pictures, pixels and PNG. What only wraps arguments is
  * js/canvas.js. Interface: core.h. */
 #include "core.h"
+#include "../gl/gl.h"
 #include <gd_rgba.h>
 #include <math.h>
 #include <stdio.h>
@@ -21,13 +22,13 @@ typedef struct {
     web_matrix_t m; uint32_t fill,stroke,shadow; JSValue fill_with,stroke_with; float alpha,width,miter,dash_offset,blur,sx,sy,spacing; float *dash; unsigned dashes; clip_t *clip;
     uint8_t cap,join,op,smooth,align,baseline,rtl; const font_t *font; char *filter;
 } state_t;
-typedef struct { web_page_t *page; web_node_t *node; web_surface_t own,*to; web_path_t path; state_t *stack; size_t depth,capacity; font_t *fonts; int tainted,opaque,watched; } canvas_t; /* node NULL: an OffscreenCanvas or ImageBitmap with `own` */
+typedef struct { web_page_t *page; web_node_t *node; web_surface_t own,*to; web_path_t path; state_t *stack; size_t depth,capacity; font_t *fonts; int tainted,opaque,watched; web_gl_t *gl; } canvas_t; /* node NULL: an OffscreenCanvas or ImageBitmap with `own` */
 typedef struct { web_path_t p; } outline_t; /* Path2D */
 static JSClassID canvas_class,paint_class,path_class;
 #define S (&x->stack[x->depth-1])
 static void clip_drop(clip_t *k){if(k&&!--k->refs){free(k->mask);free(k);}}
 static void state_free(JSRuntime *rt,state_t *s){JS_FreeValueRT(rt,s->fill_with);JS_FreeValueRT(rt,s->stroke_with);clip_drop(s->clip);free(s->dash);free(s->filter);}
-static void canvas_gone(JSRuntime *rt,JSValue v){canvas_t *x=JS_GetOpaque(v,canvas_class);if(!x)return;while(x->depth)state_free(rt,&x->stack[--x->depth]);free(x->stack);web_path_free(&x->path);web_surface_free(&x->own);for(font_t *f=x->fonts,*n;f;f=n){n=f->next;web_arena_free(&f->arena);free(f->text);free(f);}free(x);}
+static void canvas_gone(JSRuntime *rt,JSValue v){canvas_t *x=JS_GetOpaque(v,canvas_class);if(!x)return;while(x->depth)state_free(rt,&x->stack[--x->depth]);free(x->stack);web_path_free(&x->path);web_surface_free(&x->own);web_gl_free(x->gl);for(font_t *f=x->fonts,*n;f;f=n){n=f->next;web_arena_free(&f->arena);free(f->text);free(f);}free(x);}
 static void canvas_mark(JSRuntime *rt,JSValueConst v,JS_MarkFunc *f){canvas_t *x=JS_GetOpaque(v,canvas_class);if(x)for(size_t i=0;i<x->depth;i++){JS_MarkValue(rt,x->stack[i].fill_with,f);JS_MarkValue(rt,x->stack[i].stroke_with,f);}}
 static void paint_gone(JSRuntime *rt,JSValue v){(void)rt;paint_t *k=JS_GetOpaque(v,paint_class);if(!k)return;if(k->image){web_image_free(k->image);free(k->image);}free(k->stops);free(k);}
 static void path_gone(JSRuntime *rt,JSValue v){(void)rt;outline_t *k=JS_GetOpaque(v,path_class);if(k){web_path_free(&k->p);free(k);}}
@@ -46,7 +47,8 @@ static canvas_t *canvas_make(web_page_t *p,web_surface_t *to,int w,int h){
     x->page=p;x->to=to?to:&x->own;if(WEB_GROW(x->stack,x->capacity,4)||(!x->to->px&&!resize(x,w,h))){free(x->stack);free(x);return NULL;}
     state_start(x);return x;
 }
-static void restart(JSContext *c,canvas_t *x){while(x->depth)state_free(JS_GetRuntime(c),&x->stack[--x->depth]);state_start(x);web_path_clear(&x->path);x->tainted=0;if(x->opaque&&x->to->px)for(int i=0;i<x->to->stride*x->to->height;i++)x->to->px[i]=0xff000000u;}
+static void restart(JSContext *c,canvas_t *x){while(x->depth)state_free(JS_GetRuntime(c),&x->stack[--x->depth]);state_start(x);web_path_clear(&x->path);x->tainted=0;if(x->opaque&&x->to->px)for(int i=0;i<x->to->stride*x->to->height;i++)x->to->px[i]=0xff000000u;if(x->gl)web_gl_resize(x->gl,x->to->width,x->to->height);}
+static void fresh(const canvas_t *x,int done){const web_surface_t *s=x->to;if(x->gl&&x->gl->drawn&&s->px)web_gl_show(x->gl,s->px,s->width,s->height,s->stride,done);} /* what WebGL has drawn */
 static canvas_t *canvas_of(JSContext *c,JSValueConst v){canvas_t *x=JS_GetOpaque(v,canvas_class);if(!x){JS_ThrowTypeError(c,"Illegal invocation");return NULL;}if(!web_page_alive(x->page)){JS_ThrowTypeError(c,"The page is gone");return NULL;}web_extra_t *e=web_extra_of(x->node);if(e&&e->canvas_reset){e->canvas_reset=0;restart(c,x);}return x;}
 #define ME canvas_t *x=canvas_of(c,self);if(!x)return JS_EXCEPTION
 static void touched(canvas_t *x){if(x->node)web_page_dirty(x->page,WEB_DIRTY_PAINT);else if(x->watched==1){x->watched=2;if(x->page->script)x->page->script->wants_frame=1;}}
@@ -241,11 +243,11 @@ FN(measure){ /* -> width, left, right, ascent, descent of the letters, ascent, d
     web_path_free(&p);free(t);double v[8]={w,-box[0],box[2],-box[1],box[3],up-b,down+b,xh};JSValue o=JS_NewArray(c);for(uint32_t i=0;i<8;i++)JS_SetPropertyUint32(c,o,i,NUM(v[i]));return o;
 }
 /* ---- pictures ---- */
-static web_image_t *source(JSContext *c,web_page_t *p,JSValueConst v,web_image_t *hold,int *bad){ /* an element or a context; NULL: nothing there. bad: what the page may not read */
+web_image_t *web_canvas_source(JSContext *c,web_page_t *p,JSValueConst v,web_image_t *hold,int *bad){ /* an element or a context; NULL: nothing there. bad: what the page may not read */
     canvas_t *o=JS_GetOpaque(v,canvas_class);web_surface_t *s=NULL;*bad=0;(void)c;
     web_node_t *k=web_node_of(v);web_extra_t *e=web_extra_of(k);
-    if(o){if(o->node&&!web_page_alive(o->page))return NULL;s=o->to;*bad=o->tainted;}
-    else if(k&&web_is(k,LXB_TAG_CANVAS))s=e?e->canvas:NULL;
+    if(o){if(o->node&&!web_page_alive(o->page))return NULL;fresh(o,0);s=o->to;*bad=o->tainted;}
+    else if(k&&web_is(k,LXB_TAG_CANVAS)){s=e?e->canvas:NULL;if(s&&s->px&&e->gl&&e->gl->drawn)web_gl_show(e->gl,s->px,s->width,s->height,s->stride,0);}
     else if(k&&web_is(k,LXB_TAG_VIDEO)){if(!e||!e->video)return NULL;s=web_video_whole(e->video);*bad=!web_video_readable(e->video);}
     else if(k){
         const char *url=web_img_url(p,k);web_picture_t *q=p->pictures;while(q&&url&&strcmp(q->url,url))q=q->next;
@@ -258,11 +260,18 @@ static web_image_t *source(JSContext *c,web_page_t *p,JSValueConst v,web_image_t
     if(!s||!s->px||s->stride!=s->width)return NULL;
     *hold=(web_image_t){.width=s->width,.height=s->height,.px=s->px};return hold;
 }
+/* ---- for webgl.c ---- */
+int web_canvas_gl(JSContext *c,JSValueConst v,web_gl_t *g){ /* this canvas shows g */
+    canvas_t *x=canvas_of(c,v);if(!x||x->gl)return 0;
+    x->gl=g;g->refs++;if(x->node){web_extra_t *e=web_extra(x->node);if(e&&!e->gl){e->gl=g;g->refs++;}}
+    return 1;
+}
+int web_canvas_ready(JSContext *c,JSValueConst v,int drawing){canvas_t *x=canvas_of(c,v);if(!x)return 0;if(drawing)touched(x);return 1;}
 static web_image_t *copy_image(const web_image_t *i){web_image_t *o=calloc(1,sizeof(*o));size_t n=(size_t)i->width*(size_t)i->height*4;if(!o||!(o->px=malloc(n+4))){free(o);return NULL;}memcpy(o->px,i->px,n);o->width=i->width;o->height=i->height;return o;}
 static void hold_done(web_image_t *h){if(h->half){web_image_free(h->half);free(h->half);}}
-FN(image_size){WEB_SCRIPT(c);web_image_t h={0};int bad;web_image_t *i=source(c,p,ARG(0),&h,&bad);if(!i)return JS_NULL;JSValue r=JS_NewArray(c);JS_SetPropertyUint32(c,r,0,JS_NewInt32(c,i->width));JS_SetPropertyUint32(c,r,1,JS_NewInt32(c,i->height));return r;}
+FN(image_size){WEB_SCRIPT(c);web_image_t h={0};int bad;web_image_t *i=web_canvas_source(c,p,ARG(0),&h,&bad);if(!i)return JS_NULL;JSValue r=JS_NewArray(c);JS_SetPropertyUint32(c,r,0,JS_NewInt32(c,i->width));JS_SetPropertyUint32(c,r,1,JS_NewInt32(c,i->height));return r;}
 FN(draw_image){
-    ME;web_image_t h={0},*i;int bad;if(!(i=source(c,x->page,ARG(0),&h,&bad)))return JS_UNDEFINED;
+    ME;web_image_t h={0},*i;int bad;if(!(i=web_canvas_source(c,x->page,ARG(0),&h,&bad)))return JS_UNDEFINED;
     double v[8],sx=0,sy=0,sw=i->width,sh=i->height,dx,dy,dw=sw,dh=sh;int k=n-1>=8?8:n-1>=4?4:2;if(!numbers(c,n-1,a+1,k,v))return JS_UNDEFINED;
     if(k==8){sx=v[0];sy=v[1];sw=v[2];sh=v[3];dx=v[4];dy=v[5];dw=v[6];dh=v[7];}else{dx=v[0];dy=v[1];if(k==4){dw=v[2];dh=v[3];}}
     if(sw==0||sh==0)return JS_UNDEFINED;
@@ -289,7 +298,7 @@ FN(add_stop){
     k->stops[i]=(web_stop_t){(float)t,o};return JS_UNDEFINED;
 }
 FN(pattern){ /* (prototype, source, repeat) */
-    WEB_SCRIPT(c);web_image_t h={0};int bad;web_image_t *i=source(c,p,ARG(1),&h,&bad);if(!i)return JS_NULL;
+    WEB_SCRIPT(c);web_image_t h={0};int bad;web_image_t *i=web_canvas_source(c,p,ARG(1),&h,&bad);if(!i)return JS_NULL;
     const char *t=JS_ToCString(c,ARG(2));int tx=1,ty=1;if(t&&!strcmp(t,"repeat-x"))ty=0;else if(t&&!strcmp(t,"repeat-y"))tx=0;else if(t&&!strcmp(t,"no-repeat"))tx=ty=0;else if(t&&*t&&strcmp(t,"repeat")&&strcmp(t,"null")){JS_FreeCString(c,t);return web_dom_error(c,"SyntaxError","Not a kind of repetition");}JS_FreeCString(c,t);
     JSValue r=JS_NewObjectProtoClass(c,ARG(0),paint_class);paint_t *o=calloc(1,sizeof(*o));if(!o||JS_IsException(r)||!(o->image=copy_image(i))){free(o);return r;}
     o->type=WEB_BRUSH_IMAGE;o->tx=tx?WEB_TILE_REPEAT:WEB_TILE_NONE;o->ty=ty?WEB_TILE_REPEAT:WEB_TILE_NONE;o->m=WEB_IDENTITY;o->tainted=bad;JS_SetOpaque(r,o);return r;
@@ -299,7 +308,7 @@ FN(pattern_matrix){paint_t *k=JS_GetOpaque(self,paint_class);double v[6];if(k&&n
 static JSValue no_read(JSContext *c){return web_dom_error(c,"SecurityError","The canvas has a picture of another origin in it");}
 static void pixel_out(uint32_t v,uint8_t *o){uint32_t a=v>>24;if(!a){o[0]=o[1]=o[2]=o[3]=0;return;}for(int i=0;i<3;i++){uint32_t k=v>>(16-i*8)&255;o[i]=(uint8_t)(a==255?k:k>=a?255:(k*255+a/2)/a);}o[3]=(uint8_t)a;}
 FN(pixels){ /* (x, y, w, h) -> the bytes r g b a */
-    ME;if(x->tainted)return no_read(c);double v[4];if(!numbers(c,n,a,4,v)||v[2]<1||v[3]<1||v[2]*v[3]>268435456.0)return JS_NULL;
+    ME;if(x->tainted)return no_read(c);fresh(x,0);double v[4];if(!numbers(c,n,a,4,v)||v[2]<1||v[3]<1||v[2]*v[3]>268435456.0)return JS_NULL;
     int px=(int)v[0],py=(int)v[1],w=(int)v[2],h=(int)v[3];size_t z=(size_t)w*(size_t)h*4;uint8_t *o=calloc(1,z);if(!o)return JS_ThrowOutOfMemory(c);
     const web_surface_t *s=x->to;if(s->px)for(int y=0;y<h;y++){int k=y+py;if(k<0||k>=s->height)continue;for(int i=px<0?-px:0;i<w&&i+px<s->width;i++)pixel_out(s->px[(size_t)k*(size_t)s->stride+(size_t)(i+px)],o+((size_t)y*(size_t)w+(size_t)i)*4);}
     JSValue r=web_buffer(c,o,z);free(o);return r;
@@ -314,7 +323,7 @@ FN(put_pixels){ /* (bytes, w, h, x, y, part: x y w h) */
 }
 static void chunk(uint8_t **o,size_t *u,const char *type,const uint8_t *d,size_t n){uint8_t *q=*o+*u;q[0]=(uint8_t)(n>>24);q[1]=(uint8_t)(n>>16);q[2]=(uint8_t)(n>>8);q[3]=(uint8_t)n;memcpy(q+4,type,4);if(n)memcpy(q+8,d,n);uLong k=crc32(0,q+4,(uInt)n+4);q+=8+n;q[0]=(uint8_t)(k>>24);q[1]=(uint8_t)(k>>16);q[2]=(uint8_t)(k>>8);q[3]=(uint8_t)k;*u+=n+12;}
 FN(png){
-    ME;if(x->tainted)return no_read(c);const web_surface_t *s=x->to;if(!s->px)return JS_NULL;
+    ME;if(x->tainted)return no_read(c);fresh(x,0);const web_surface_t *s=x->to;if(!s->px)return JS_NULL;
     size_t row=(size_t)s->width*4+1,raw=row*(size_t)s->height;uLong most=compressBound((uLong)raw);uint8_t *b=malloc(raw),*z=malloc(most),*o=malloc(most+128);JSValue r=JS_NULL;
     if(b&&z&&o){
         for(int y=0;y<s->height;y++){uint8_t *q=b+(size_t)y*row;*q++=0;const uint32_t *px=s->px+(size_t)y*(size_t)s->stride;for(int i=0;i<s->width;i++,q+=4)pixel_out(px[i],q);if(y||1){uint8_t *l=b+(size_t)y*row;*l=1;for(size_t i=row-1;i>4;i--)l[i]=(uint8_t)(l[i]-l[i-4]);}}
@@ -350,7 +359,7 @@ static const JSCFunctionListEntry context_list[]={
     JS_CFUNC_MAGIC_DEF("fillRect",4,some_rect,0),JS_CFUNC_MAGIC_DEF("strokeRect",4,some_rect,1),JS_CFUNC_MAGIC_DEF("clearRect",4,some_rect,2),JS_CFUNC_MAGIC_DEF("fillText",3,some_text,0),JS_CFUNC_MAGIC_DEF("strokeText",3,some_text,1)};
 static const JSCFunctionListEntry path_list[]={JS_CFUNC_DEF("closePath",0,close_path),JS_CFUNC_DEF("moveTo",2,move_to),JS_CFUNC_DEF("lineTo",2,line_to),JS_CFUNC_DEF("quadraticCurveTo",4,quad_to),JS_CFUNC_DEF("bezierCurveTo",6,cubic_to),JS_CFUNC_DEF("arcTo",5,arc_to),JS_CFUNC_DEF("rect",4,rect),JS_CFUNC_MAGIC_DEF("arc",5,arc,0),JS_CFUNC_MAGIC_DEF("ellipse",7,arc,1)};
 /* For js/canvas.js, to be called with a context. */
-FN(drawn){ME;int was=x->watched==2;x->watched=1;return JS_NewBool(c,was);} /* since the last call; from now on drawing asks for the next picture */
+FN(drawn){ME;int was=x->watched==2;if(was)fresh(x,1);x->watched=1;return JS_NewBool(c,was);} /* since the last call; from now on drawing asks for the next picture */
 static const JSCFunctionListEntry inside_list[]={JS_CFUNC_DEF("drawn",0,drawn),JS_CFUNC_MAGIC_DEF("setMatrix",6,matrix,1),JS_CFUNC_MAGIC_DEF("addMatrix",6,matrix,0),JS_CFUNC_DEF("matrix",0,matrix_now),JS_CFUNC_DEF("roundRect",12,round_rect),JS_CFUNC_DEF("measure",1,measure),JS_CFUNC_DEF("draw",3,draw_image),JS_CFUNC_DEF("pixels",4,pixels),JS_CFUNC_DEF("putPixels",9,put_pixels),JS_CFUNC_DEF("png",0,png),JS_CFUNC_DEF("size",2,size),JS_CFUNC_DEF("tainted",1,tainted),JS_CFUNC_DEF("addPath",7,add_path),JS_CFUNC_DEF("addStop",2,add_stop),JS_CFUNC_DEF("setPattern",6,pattern_matrix)};
 /* ---- shapes of SVG by the text of their path ---- */
 static int outline(JSContext *c,JSValueConst v,web_path_t *o){size_t k;const char *t=web_str(c,v,&k);if(!t)return 0;web_path_parse(o,t,k);JS_FreeCString(c,t);return 1;}

@@ -44,7 +44,7 @@ typedef struct {
 } web_field_t;
 typedef struct web_extra {
     void *wrapper; /* the object of a script */
-    web_field_t *field; float scroll_x,scroll_y; web_surface_t *canvas; void *canvas_state; web_page_t *frame;
+    web_field_t *field; float scroll_x,scroll_y; web_surface_t *canvas; struct web_gl *gl; /* what draws on it */ web_page_t *frame;
     web_node_t *shadow,*host; /* an attached shadow root; of a root: its element */
     css_styler_t *styler; web_sheet_t **adopted; uint32_t adopted_count; /* of a shadow root: for what is inside, adoptedStyleSheets */ web_sheet_t *own; /* for web_scopes_make() */ uint8_t top; /* WEB_TOP_*, its place is in page->tops */
     void *custom; uint8_t started,parsed,loaded,listens,opened; uint32_t order; /* started: a script that has run; listens: some listener on it */

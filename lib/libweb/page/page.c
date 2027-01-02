@@ -2,6 +2,7 @@
  * elements, when style and layout are made again, scrolling, drawing.
  * Interface: page.h. */
 #include "page.h"
+#include "../gl/gl.h"
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -21,6 +22,7 @@ static void edits_free(web_edit_t *e){while(e){web_edit_t *n=e->next;free(e->tex
 static void web_extra_free(web_extra_t *e){ /* the wrapper went with its script */
     if(e->field){web_field_t *f=e->field;free(f->value);free(f->at_focus);free(f->files);free(f->custom_error);edits_free(f->undo);edits_free(f->redo);free(f);}
     if(e->canvas){web_surface_free(e->canvas);free(e->canvas);}
+    web_gl_free(e->gl);
     if(e->shown.half){web_image_free(e->shown.half);free(e->shown.half);}
     free(e->picture_url);free(e->adopted);free(e);
 }
@@ -255,7 +257,7 @@ static web_image_t *surface_image(web_image_t *i,const web_surface_t *s){if(i->h
 static web_image_t *image_of(void *x,const web_node_t *n,const char *url,int w,int h){
     web_page_t *p=x;web_picture_t *k=NULL;web_extra_t *e=web_extra_of(n);
     if(url)k=web_page_picture(p,url,NULL);
-    else if(e&&n->local_name==LXB_TAG_CANVAS)return e->canvas&&e->canvas->px?surface_image(&e->shown,e->canvas):NULL;
+    else if(e&&n->local_name==LXB_TAG_CANVAS){if(!e->canvas||!e->canvas->px)return NULL;if(e->gl&&e->gl->drawn)web_gl_show(e->gl,e->canvas->px,e->canvas->width,e->canvas->height,e->canvas->stride,1);return surface_image(&e->shown,e->canvas);}
     else if(e&&n->local_name==LXB_TAG_IFRAME){
         web_page_t *f=e->frame;if(!f||w<1||h<1)return NULL;
         web_page_size(f,(float)w/p->scale,(float)h/p->scale,p->scale);web_page_update(f);
