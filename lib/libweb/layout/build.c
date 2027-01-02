@@ -3,6 +3,7 @@
 #include "box.h"
 #include "../paint/paint.h"
 #include <lexbor/dom/interfaces/text.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -334,6 +335,22 @@ static void child(build_t *b,web_box_t *x,const lxb_dom_node_t *c,const css_styl
     if(c->type==LXB_DOM_NODE_TYPE_ELEMENT)element(b,x,c,s);
     else if(c->type==LXB_DOM_NODE_TYPE_TEXT){const lexbor_str_t *d=&lxb_dom_interface_text((lxb_dom_node_t *)(uintptr_t)c)->char_data.data;if(d->length){web_box_t *t=text_box(b,x,s,c,(const char *)d->data,d->length);if(t)remember(b->t,c,t);}}
 }
+/* Every annotation (rt) and what stands before it become a small block: the annotation above, both in the middle. */
+static void ruby(build_t *b,web_box_t *x){
+    web_box_t *from=x->first;x->first=x->last=NULL;web_arena_t *a=&b->t->arena;
+    while(from){
+        web_box_t *end=from;while(end&&!(end->node&&end->node->local_name==LXB_TAG_RT&&end->inner==BOX_INLINE))end=end->next;
+        if(!end){for(web_box_t *k=from,*n;k;k=n){n=k->next;web_box_append(x,k);}return;}
+        css_style_t *s=WEB_NEW(a,css_style_t),*r=WEB_NEW(a,css_style_t);web_box_t *k=s&&r?web_box_new(b->t,BOX_FLOW,s,NULL):NULL;if(!k){b->t->failed=1;return;}
+        const css_style_t *up=x->style;*s=*css_styler_initial(b->t->styler);css_style_inherit(s,up);for(int i=0;i<4;i++)s->border_width[i]=0;s->outline_width=0;s->display=CSS_D_INLINE_BLOCK;s->text_align=CSS_TA_CENTER;s->text_indent=(css_len_t){.t=CSS_LEN};
+        float line=css_line_height(up),p,q,own,small,xh;b->t->host->metrics(b->t->host->ctx,up,&p,&q,&own,&xh);float over=roundf(p*(1-up->font_size/max_f(p+q,1))),hang=-end->style->font_size/2;b->t->host->metrics(b->t->host->ctx,end->style,&p,&q,&small,&xh);
+        float spare=(line>0?floorf((line-own)/2):0)+over; /* above the letters; the line does not become higher, as in Chromium */
+        *r=*end->style;r->display=CSS_D_BLOCK;r->margin[0]=(css_len_t){.t=CSS_LEN,.px=spare-small};r->margin[2]=(css_len_t){.t=CSS_LEN,.px=-spare};if(!x->last)r->margin[3]=(css_len_t){.t=CSS_LEN,.px=hang};if(!end->next)r->margin[1]=(css_len_t){.t=CSS_LEN,.px=hang};r->white_space=CSS_WS_NOWRAP;
+        k->anonymous=k->is_inline=k->bfc=1;web_box_t *next=end->next;end->inner=BOX_FLOW;end->is_inline=0;end->style=r;web_box_append(k,end);
+        for(web_box_t *i=from,*n;i!=end;i=n){n=i->next;web_box_append(k,i);}
+        web_box_append(x,k);from=next;
+    }
+}
 static web_box_t *children(build_t *b,web_box_t *x,const lxb_dom_node_t *n,const css_style_t *s){
     const css_context_t *q=css_styler_context(b->s);const lxb_dom_node_t *in=q->shadow?q->shadow(n):NULL;int given=0;
     if(!in&&q->slot&&n->local_name==LXB_TAG_SLOT){ /* the children of the host that stand here, else its own */
@@ -343,6 +360,7 @@ static web_box_t *children(build_t *b,web_box_t *x,const lxb_dom_node_t *n,const
     }
     if(!in&&n->local_name==LXB_TAG_DETAILS&&!css_attr(n,"open",NULL)){for(const lxb_dom_node_t *c=n->first_child;c;c=c->next)if(c->local_name==LXB_TAG_SUMMARY){child(b,x,c,s);break;}return x;} /* closed */
     if(!given)for(const lxb_dom_node_t *c=(in?in:n)->first_child;c&&!b->t->failed;c=c->next)child(b,x,c,s);
+    if(n->local_name==LXB_TAG_RUBY&&x->inner==BOX_INLINE)ruby(b,x);
     return x;
 }
 /* ---- white space and case ---- */

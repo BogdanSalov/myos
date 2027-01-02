@@ -413,6 +413,21 @@ static void path_of(web_fonts_t *f,const css_style_t *s,size_t n,float x,float y
         x+=step(g,s,r);
     }
 }
+void web_font_box(web_fonts_t *f,const css_style_t *s,const char *t,size_t n,float out[4]){
+    static const web_run_t plain;float x=0;int any=0;memset(out,0,4*sizeof(*out));
+    for(size_t i=0,c=shape(f,s,t,n,0);i<c;i++){
+        const glyph_t *g=&f->glyphs[i];
+        if(g->glyph!=0xffffffffu&&outline(g,s->font_size*g->scale)){
+            FT_BBox b;FT_Outline_Get_CBox(&g->e->in->ft->glyph->outline,&b);float at=x+g->dx*s->font_size,up=g->dy*s->font_size;
+            if(b.xMax>b.xMin){
+                float q[4]={at+floorf((float)b.xMin/64),-up-ceilf((float)b.yMax/64),at+ceilf((float)b.xMax/64),-up-floorf((float)b.yMin/64)};
+                for(int k=0;k<4;k++)out[k]=!any?q[k]:k<2?fminf(out[k],q[k]):fmaxf(out[k],q[k]);
+                any=1;
+            }
+        }
+        x+=step(g,s,&plain);
+    }
+}
 void web_font_path(web_fonts_t *f,const css_style_t *s,const char *t,size_t n,float x,float y,const web_run_t *r,web_path_t *out){
     size_t c=shape(f,s,t,n,r&&r->reversed);float z=s->font_size;path_of(f,s,c,x,y,r,z>0&&z<100?100/z:1,out);
 }

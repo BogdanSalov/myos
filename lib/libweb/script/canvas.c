@@ -127,6 +127,7 @@ static void append(const into_t *o,const web_path_t *p){ /* a piece made in the 
         v+=k*2;switch(p->cmd[i]){case 'M':if(!i&&o->to->open)web_path_line(o->to,q[0],q[1]);else web_path_move(o->to,q[0],q[1]);break;case 'L':web_path_line(o->to,q[0],q[1]);break;case 'Q':web_path_quad(o->to,q[0],q[1],q[2],q[3]);break;case 'C':web_path_cubic(o->to,q[0],q[1],q[2],q[3],q[4],q[5]);break;default:web_path_close(o->to);break;}
     }
 }
+static void join(const into_t *o){if(o->to->count&&!o->to->open)web_path_move(o->to,o->to->sx,o->to->sy);} /* an arc after closePath() goes on from where that part began */
 FN(begin_path){ME;web_path_clear(&x->path);return JS_UNDEFINED;}
 FN(close_path){TO;web_path_close(o.to);return JS_UNDEFINED;}
 FN(move_to){TO;TAKE(2);float q[2];at(&o,v[0],v[1],q,q+1);web_path_move(o.to,q[0],q[1]);return JS_UNDEFINED;}
@@ -137,7 +138,7 @@ FN(rect){TO;TAKE(4);web_path_t p={0};web_path_rect(&p,(float)v[0],(float)v[1],(f
 FN(round_rect){TO;TAKE(12);float r[8];for(int i=0;i<8;i++)r[i]=(float)v[4+i];web_path_t p={0};web_path_round_rect(&p,(float)v[0],(float)v[1],(float)v[2],(float)v[3],r);o.to->open=0;append(&o,&p);float q[2];at(&o,v[0],v[1],q,q+1);web_path_move(o.to,q[0],q[1]);web_path_free(&p);return JS_UNDEFINED;} /* x y w h, then x and y of the four corners */
 static JSValue arc(JSContext *c,JSValueConst self,int n,JSValueConst *a,int ellipse){
     TO;TAKE(ellipse?7:5);double rx=v[2],ry=ellipse?v[3]:rx,rot=ellipse?v[4]:0,from=v[ellipse?5:3],to=v[ellipse?6:4];int back=JS_ToBool(c,ARG(ellipse?7:5))>0;if(rx<0||ry<0)return web_dom_error(c,"IndexSizeError","The radius is negative");
-    web_path_t p={0};web_path_arc(&p,(float)v[0],(float)v[1],(float)rx,(float)ry,(float)rot,(float)from,(float)to,back);append(&o,&p);web_path_free(&p);return JS_UNDEFINED;
+    web_path_t p={0};web_path_arc(&p,(float)v[0],(float)v[1],(float)rx,(float)ry,(float)rot,(float)from,(float)to,back);join(&o);append(&o,&p);web_path_free(&p);return JS_UNDEFINED;
 }
 FN(arc_to){
     TO;TAKE(5);if(v[4]<0)return web_dom_error(c,"IndexSizeError","The radius is negative");
@@ -146,7 +147,7 @@ FN(arc_to){
     double ax=x0-v[0],ay=y0-v[1],bx=v[2]-v[0],by=v[3]-v[1],la=hypot(ax,ay),lb=hypot(bx,by),cross=ax*by-ay*bx;float q[2];
     if(la<1e-9||lb<1e-9||v[4]==0||fabs(cross)<1e-9*la*lb){at(&o,v[0],v[1],q,q+1);web_path_line(o.to,q[0],q[1]);return JS_UNDEFINED;}
     ax/=la;ay/=la;bx/=lb;by/=lb;double half=acos(fmax(-1,fmin(1,ax*bx+ay*by)))/2,d=v[4]/tan(half),h=v[4]/sin(half),mx=ax+bx,my=ay+by,lm=hypot(mx,my),cx=v[0]+mx/lm*h,cy=v[1]+my/lm*h;
-    web_path_t p={0};web_path_arc(&p,(float)cx,(float)cy,(float)v[4],(float)v[4],0,(float)atan2(v[1]+ay*d-cy,v[0]+ax*d-cx),(float)atan2(v[1]+by*d-cy,v[0]+bx*d-cx),cross>0);append(&o,&p);web_path_free(&p);return JS_UNDEFINED;
+    web_path_t p={0};web_path_arc(&p,(float)cx,(float)cy,(float)v[4],(float)v[4],0,(float)atan2(v[1]+ay*d-cy,v[0]+ax*d-cx),(float)atan2(v[1]+by*d-cy,v[0]+bx*d-cx),cross>0);join(&o);append(&o,&p);web_path_free(&p);return JS_UNDEFINED;
 }
 FN(path_new){ /* (prototype, text or Path2D) */
     (void)self;JSValue r=JS_NewObjectProtoClass(c,ARG(0),path_class);outline_t *k=calloc(1,sizeof(*k));if(!k||JS_IsException(r)){free(k);return r;}
@@ -242,8 +243,8 @@ static JSValue some_text(JSContext *c,JSValueConst self,int n,JSValueConst *a,in
 FN(measure){ /* -> width, left, right, ascent, descent of the letters, ascent, descent of the font, x height */
     ME;size_t k;char *t=line_of(c,ARG(0),&k);if(!t)return JS_EXCEPTION;
     css_style_t s=S->font->style;s.letter_spacing=S->spacing;float up,down,line,xh,w=text_width(x,&s,t,k),box[4];web_font_metrics(x->page->fonts,&s,&up,&down,&line,&xh);float l=left_of(S,w),b=base_of(S,up,down);
-    web_path_t p={0};web_run_t r={0};web_font_path(x->page->fonts,&s,t,k,l,b,&r,&p);if(!web_path_bounds(&p,&same,box))memset(box,0,sizeof(box));
-    web_path_free(&p);free(t);double v[8]={w,-box[0],box[2],-box[1],box[3],up-b,down+b,xh};JSValue o=JS_NewArray(c);for(uint32_t i=0;i<8;i++)JS_SetPropertyUint32(c,o,i,NUM(v[i]));return o;
+    web_font_box(x->page->fonts,&s,t,k,box);for(int i=0;i<4;i++)box[i]+=i&1?b:l;
+    free(t);double v[8]={w,-box[0],box[2],-box[1],box[3],up-b,down+b,xh};JSValue o=JS_NewArray(c);for(uint32_t i=0;i<8;i++)JS_SetPropertyUint32(c,o,i,NUM(v[i]));return o;
 }
 /* ---- pictures ---- */
 web_image_t *web_canvas_source(JSContext *c,web_page_t *p,JSValueConst v,web_image_t *hold,int *bad){ /* an element or a context; NULL: nothing there. bad: what the page may not read */

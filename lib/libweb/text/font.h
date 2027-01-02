@@ -34,6 +34,7 @@ void web_font_lines(web_fonts_t *,const css_style_t *,float *under,float *thick,
 typedef struct { float space; uint8_t reversed; } web_run_t; /* space: added to each space; reversed: right to left */
 /* (x, y): the start of the baseline, in the space of the matrix. */
 void web_font_draw(web_fonts_t *,web_surface_t *,const web_clip_t *,const web_matrix_t *,const css_style_t *,const char *,size_t,float x,float y,const web_run_t *,const web_brush_t *,int op);
+void web_font_box(web_fonts_t *,const css_style_t *,const char *,size_t,float out[4]); /* left, top, right, bottom of the ink from the start of the base line; every letter in whole pixels */
 void web_font_path(web_fonts_t *,const css_style_t *,const char *,size_t,float x,float y,const web_run_t *,web_path_t *out);
 /* Where letters cross the band from y0 to y1 (below the baseline): pairs of x from the start of the text, in order. */
 unsigned web_font_gaps(web_fonts_t *,const css_style_t *,const char *,size_t,const web_run_t *,float scale,float y0,float y1,float *out,unsigned max);
