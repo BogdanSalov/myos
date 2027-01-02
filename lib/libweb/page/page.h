@@ -89,7 +89,7 @@ typedef struct web_picture {
     struct web_moves *moves; /* frames of an animated picture */
 } web_picture_t;
 /* moves.c: pictures with several frames */
-struct web_moves *web_moves_start(const uint8_t *,size_t,web_image_t *); void web_moves_free(struct web_moves *); void web_moves_seen(struct web_moves *,const web_node_t *); double web_moves_next(const web_page_t *); void web_moves_tick(web_page_t *,double now); int web_moves_area(web_page_t *,web_rect_t *,int any);
+struct web_moves *web_moves_start(const uint8_t *,size_t,web_image_t *,int *drawn); void web_moves_free(struct web_moves *); void web_moves_seen(struct web_moves *,const web_node_t *); double web_moves_next(const web_page_t *); void web_moves_tick(web_page_t *,double now); int web_moves_area(web_page_t *,web_rect_t *,int any);
 void web_page_print(web_page_t *); void web_page_print_later(web_page_t *); /* print.c: asks the program to keep a PDF, when the page is loaded; later: it is now */
 web_picture_t *web_page_picture(web_page_t *,const char *url,web_node_t *waits); /* starts a load when it is new */
 void web_pictures_ready(void *page); void web_img_start(web_page_t *,web_node_t *); void web_img_near(web_page_t *,web_node_t *); /* an image with loading=lazy comes into view */

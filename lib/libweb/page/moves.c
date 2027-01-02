@@ -107,21 +107,21 @@ static int frame(struct web_moves *m){return m->kind==GIF?gif_frame(m):m->kind==
 static void rewind_(struct web_moves *m){m->at=m->start;m->old.how=0;m->last=0;if(m->webp)WebPAnimDecoderReset(m->webp);memset(m->px,0,(size_t)m->width*(size_t)m->height*4);}
 /* ---- for the page ---- */
 void web_moves_free(struct web_moves *m){if(!m)return;if(m->webp)WebPAnimDecoderDelete(m->webp);free(m->before);free(m->data);free(m);}
-struct web_moves *web_moves_start(const uint8_t *d,size_t n,web_image_t *i){ /* the first frame goes to the picture; NULL: it stands still */
-    struct web_moves t={.width=i->width,.height=i->height,.size=n,.px=i->px,.loops=1,.due=INFINITY};
+struct web_moves *web_moves_start(const uint8_t *d,size_t n,web_image_t *i,int *drawn){ /* the first frame goes to the picture; NULL: it stands still */
+    struct web_moves t={.width=i->width,.height=i->height,.size=n,.px=i->px,.loops=1,.due=INFINITY};int still=0;
     if(n>13&&!memcmp(d,"GIF8",4)){t.kind=GIF;t.start=13+(d[10]&128?3u*(2u<<(d[10]&7)):0);if((int)le16(d+6)!=i->width||(int)le16(d+8)!=i->height)return NULL;}
     else if(n>30&&!memcmp(d+8,"WEBPVP8X",8)&&d[20]&2)t.kind=WEBP;
-    else if(n>57&&!memcmp(d,"\x89PNG\r\n\x1a\n",8)){size_t q=33;while(q+12<=n&&memcmp(d+q+4,"acTL",4)&&memcmp(d+q+4,"IDAT",4)){size_t z=be32(d+q);if(z>n-q-12)return NULL;q+=z+12;}if(q+20>n||memcmp(d+q+4,"acTL",4)||be32(d+q+8)<2)return NULL;t.kind=PNG;t.start=33;t.loops=(int)be32(d+q+12);}
+    else if(n>57&&!memcmp(d,"\x89PNG\r\n\x1a\n",8)){size_t q=33;while(q+12<=n&&memcmp(d+q+4,"acTL",4)&&memcmp(d+q+4,"IDAT",4)){size_t z=be32(d+q);if(z>n-q-12)return NULL;q+=z+12;}if(q+20>n||memcmp(d+q+4,"acTL",4)||!be32(d+q+8))return NULL;t.kind=PNG;still=be32(d+q+8)==1;t.start=33;t.loops=(int)be32(d+q+12);}
     else return NULL;
     struct web_moves *m=malloc(sizeof(*m));if(!m)return NULL;
     *m=t;m->data=malloc(n);if(!m->data){free(m);return NULL;}
     memcpy(m->data,d,n);
-    if(m->kind==WEBP){WebPData w={m->data,n};WebPAnimDecoderOptions o;WebPAnimInfo k;WebPAnimDecoderOptionsInit(&o);o.color_mode=MODE_RGBA;m->webp=WebPAnimDecoderNew(&w,&o);if(!m->webp||!WebPAnimDecoderGetInfo(m->webp,&k)||k.frame_count<2||(int)k.canvas_width!=m->width||(int)k.canvas_height!=m->height){web_moves_free(m);return NULL;}m->loops=(int)k.loop_count;}
+    if(m->kind==WEBP){WebPData w={m->data,n};WebPAnimDecoderOptions o;WebPAnimInfo k;WebPAnimDecoderOptionsInit(&o);o.color_mode=MODE_RGBA;m->webp=WebPAnimDecoderNew(&w,&o);if(!m->webp||!WebPAnimDecoderGetInfo(m->webp,&k)||!k.frame_count||(int)k.canvas_width!=m->width||(int)k.canvas_height!=m->height){web_moves_free(m);return NULL;}still=k.frame_count==1;m->loops=(int)k.loop_count;still=k.frame_count==1;}
     if(m->kind==GIF){ /* one frame only: nothing moves */
         uint32_t *keep=malloc((size_t)m->width*(size_t)m->height*4);if(!keep){web_moves_free(m);return NULL;}
         m->px=keep;rewind_(m);int two=gif_frame(m)&&gif_frame(m);m->px=i->px;free(keep);free(m->before);m->before=NULL;if(!two){web_moves_free(m);return NULL;}
     }
-    rewind_(m);m->last=0;int k=frame(m);if(!k){web_moves_free(m);return NULL;}
+    rewind_(m);m->last=0;int k=frame(m);if(drawn)*drawn=k!=0;if(!k||still){web_moves_free(m);return NULL;}
     m->frame=k;return m; /* until the first drawing it waits */
 }
 void web_moves_seen(struct web_moves *m,const web_node_t *n){ /* it is drawn now */

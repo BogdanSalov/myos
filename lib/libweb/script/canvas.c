@@ -334,6 +334,12 @@ FN(png){
     }
     free(b);free(z);free(o);return r;
 }
+FN(encoded){ /* (type, quality 0..100) -> the file */
+    ME;if(x->tainted)return no_read(c);fresh(x,0);const web_surface_t *s=x->to;if(!s->px)return JS_NULL;
+    gd_rgba_t g={(uint32_t)s->width,(uint32_t)s->height,malloc((size_t)s->width*(size_t)s->height*4)};size_t size=0;const char *t=JS_ToCString(c,ARG(0));void *o=NULL;
+    if(g.rgba&&t){uint8_t *q=g.rgba;for(int y=0;y<s->height;y++)for(int i=0;i<s->width;i++,q+=4)pixel_out(s->px[(size_t)y*(size_t)s->stride+(size_t)i],q);o=gd_rgba_encode(&g,t,(int)web_num(c,ARG(1),80),&size);}
+    JSValue r=!t?JS_EXCEPTION:o?web_buffer(c,o,size):JS_NULL;JS_FreeCString(c,t);free(o);free(g.rgba);return r;
+}
 FN(canvas_new){ /* (prototype, element or null, width, height, opaque) */
     WEB_SCRIPT(c);int32_t w=0,h=0;JS_ToInt32(c,&w,ARG(2));JS_ToInt32(c,&h,ARG(3));web_node_t *k=web_node_of(ARG(1));web_surface_t *to=NULL;
     if(k){web_extra_t *e=web_extra(k);if(!e)return JS_ThrowOutOfMemory(c);p=k->owner_document->user;if(!e->canvas)e->canvas=calloc(1,sizeof(*e->canvas));to=e->canvas;if(!to)return JS_ThrowOutOfMemory(c);}
@@ -344,7 +350,7 @@ FN(decode){ /* (prototype, bytes of a file, type) -> a context with the picture,
     WEB_SCRIPT(c);size_t z;uint8_t *b=web_bytes(c,ARG(1),&z);if(!b||!z)return JS_NULL;
     web_image_t *i=NULL;size_t q=0;while(q<z&&b[q]<=' ')q++;
     if(q<z&&b[q]=='<'){web_svg_t *g=web_svg_parse((const char *)b,z);if(g){float w=0,h=0,r=0;web_svg_size(g,&w,&h,&r);if(w<=0)w=300;if(h<=0)h=r>0?w/r:150;i=web_svg_render(g,p->fonts,(int)w,(int)h);web_svg_free(g);}}
-    else{gd_rgba_t g={0};if(!gd_rgba_decode_limit(b,z,40u*1000u*1000u,&g)&&g.rgba)i=web_image_from_rgba(g.rgba,(int)g.width,(int)g.height);gd_rgba_free(&g);}
+    else{gd_rgba_t g={0};if(!gd_rgba_decode_limit(b,z,40u*1000u*1000u,&g)&&g.rgba)i=web_image_from_rgba(g.rgba,(int)g.width,(int)g.height);gd_rgba_free(&g);if(i)web_moves_free(web_moves_start(b,z,i,NULL));}
     if(!i)return JS_NULL;
     JSValue r=JS_NewObjectProtoClass(c,ARG(0),canvas_class);canvas_t *x=canvas_make(p,NULL,i->width,i->height);if(x&&!JS_IsException(r)){memcpy(x->own.px,i->px,(size_t)i->width*(size_t)i->height*4);JS_SetOpaque(r,x);}
     web_image_free(i);free(i);return r;
@@ -360,7 +366,7 @@ static const JSCFunctionListEntry context_list[]={
 static const JSCFunctionListEntry path_list[]={JS_CFUNC_DEF("closePath",0,close_path),JS_CFUNC_DEF("moveTo",2,move_to),JS_CFUNC_DEF("lineTo",2,line_to),JS_CFUNC_DEF("quadraticCurveTo",4,quad_to),JS_CFUNC_DEF("bezierCurveTo",6,cubic_to),JS_CFUNC_DEF("arcTo",5,arc_to),JS_CFUNC_DEF("rect",4,rect),JS_CFUNC_MAGIC_DEF("arc",5,arc,0),JS_CFUNC_MAGIC_DEF("ellipse",7,arc,1)};
 /* For js/canvas.js, to be called with a context. */
 FN(drawn){ME;int was=x->watched==2;if(was)fresh(x,1);x->watched=1;return JS_NewBool(c,was);} /* since the last call; from now on drawing asks for the next picture */
-static const JSCFunctionListEntry inside_list[]={JS_CFUNC_DEF("drawn",0,drawn),JS_CFUNC_MAGIC_DEF("setMatrix",6,matrix,1),JS_CFUNC_MAGIC_DEF("addMatrix",6,matrix,0),JS_CFUNC_DEF("matrix",0,matrix_now),JS_CFUNC_DEF("roundRect",12,round_rect),JS_CFUNC_DEF("measure",1,measure),JS_CFUNC_DEF("draw",3,draw_image),JS_CFUNC_DEF("pixels",4,pixels),JS_CFUNC_DEF("putPixels",9,put_pixels),JS_CFUNC_DEF("png",0,png),JS_CFUNC_DEF("size",2,size),JS_CFUNC_DEF("tainted",1,tainted),JS_CFUNC_DEF("addPath",7,add_path),JS_CFUNC_DEF("addStop",2,add_stop),JS_CFUNC_DEF("setPattern",6,pattern_matrix)};
+static const JSCFunctionListEntry inside_list[]={JS_CFUNC_DEF("drawn",0,drawn),JS_CFUNC_MAGIC_DEF("setMatrix",6,matrix,1),JS_CFUNC_MAGIC_DEF("addMatrix",6,matrix,0),JS_CFUNC_DEF("matrix",0,matrix_now),JS_CFUNC_DEF("roundRect",12,round_rect),JS_CFUNC_DEF("measure",1,measure),JS_CFUNC_DEF("draw",3,draw_image),JS_CFUNC_DEF("pixels",4,pixels),JS_CFUNC_DEF("putPixels",9,put_pixels),JS_CFUNC_DEF("encoded",2,encoded),JS_CFUNC_DEF("png",0,png),JS_CFUNC_DEF("size",2,size),JS_CFUNC_DEF("tainted",1,tainted),JS_CFUNC_DEF("addPath",7,add_path),JS_CFUNC_DEF("addStop",2,add_stop),JS_CFUNC_DEF("setPattern",6,pattern_matrix)};
 /* ---- shapes of SVG by the text of their path ---- */
 static int outline(JSContext *c,JSValueConst v,web_path_t *o){size_t k;const char *t=web_str(c,v,&k);if(!t)return 0;web_path_parse(o,t,k);JS_FreeCString(c,t);return 1;}
 FN(path_length){(void)self;web_path_t o={0};if(!outline(c,ARG(0),&o))return JS_EXCEPTION;double d=web_path_length(&o);web_path_free(&o);return NUM(d);}

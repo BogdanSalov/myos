@@ -297,8 +297,8 @@ static void decoded(web_page_t *p,web_picture_t *k,const char *data,size_t n,con
         const uint8_t *d=(const uint8_t *)data;gd_rgba_t g={0};
         if(n>30&&!memcmp(data+8,"WEBPVP8X",8)&&d[20]&2){ /* an animated WebP: libgd doesn't read them */
             uint32_t w=(d[24]|(uint32_t)d[25]<<8|(uint32_t)d[26]<<16)+1,h=(d[27]|(uint32_t)d[28]<<8|(uint32_t)d[29]<<16)+1;uint8_t *none=(uint64_t)w*h<=16u*1000u*1000u?calloc(w,(size_t)h*4):NULL;
-            k->image=none?web_image_from_rgba(none,(int)w,(int)h):NULL;free(none);if(k->image)k->moves=web_moves_start(d,n,k->image);ok=k->moves!=NULL;
-        }else if(!gd_rgba_decode_limit(data,n,40u*1000u*1000u,&g)&&g.rgba){k->image=web_image_from_rgba(g.rgba,(int)g.width,(int)g.height);ok=k->image!=NULL;if(ok)k->moves=web_moves_start((const uint8_t *)data,n,k->image);}gd_rgba_free(&g);
+            k->image=none?web_image_from_rgba(none,(int)w,(int)h):NULL;free(none);if(k->image)k->moves=web_moves_start(d,n,k->image,&ok);
+        }else if(!gd_rgba_decode_limit(data,n,40u*1000u*1000u,&g)&&g.rgba){k->image=web_image_from_rgba(g.rgba,(int)g.width,(int)g.height);ok=k->image!=NULL;if(ok)k->moves=web_moves_start((const uint8_t *)data,n,k->image,NULL);}gd_rgba_free(&g);
     }
     k->state=ok?1:2;if(ok)web_page_dirty(p,WEB_DIRTY_TREE);
     release(p,k,ok);
