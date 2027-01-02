@@ -280,18 +280,33 @@ static int filters(css_cur_t *c,const css_env_t *e,web_arena_t *a,const void **o
     }
     *out=head;return head!=NULL;
 }
-static css_transform_t *matrix(css_transform_t *n,double a,double b,double c,double d,double x,double y){
-    n->fn=CSS_TF_MATRIX;double m[6]={a,b,c,d,x,y};memcpy(n->m,m,sizeof(m));return n;
+void css_mat_one(double m[16]){for(int i=0;i<16;i++)m[i]=i%5==0;}
+void css_mat_mul(double o[16],const double a[16],const double b[16]){
+    double r[16];for(int c=0;c<4;c++)for(int i=0;i<4;i++)r[c*4+i]=a[i]*b[c*4]+a[4+i]*b[c*4+1]+a[8+i]*b[c*4+2]+a[12+i]*b[c*4+3];
+    memcpy(o,r,sizeof(r));
 }
-void css_transform_make(css_transform_t *n){ /* m from the angles */
+int css_mat_flat(const double m[16]){return m[2]==0&&m[3]==0&&m[6]==0&&m[7]==0&&m[8]==0&&m[9]==0&&m[10]==1&&m[11]==0&&m[14]==0&&m[15]==1;}
+void css_transform_apply(double m[16],const css_transform_t *t,float w,float h){
+    for(;t;t=t->next){
+        if(t->fn!=CSS_TF_TRANSLATE){css_mat_mul(m,m,t->m);continue;}
+        double k[16];css_mat_one(k);k[12]=css_len(&t->x,w);k[13]=css_len(&t->y,h);k[14]=t->z;css_mat_mul(m,m,k);
+    }
+}
+static css_transform_t *matrix(css_transform_t *n,double a,double b,double c,double d,double x,double y){
+    css_mat_one(n->m);n->fn=CSS_TF_MATRIX;n->m[0]=a;n->m[1]=b;n->m[4]=c;n->m[5]=d;n->m[12]=x;n->m[13]=y;return n;
+}
+void css_transform_make(css_transform_t *n){ /* m from the angles or the distance */
+    if(n->fn==CSS_TF_PERSPECTIVE){css_mat_one(n->m);if(n->z>0)n->m[11]=-1/(n->z<1?1:n->z);return;}
     double r=n->turn[0]*M_PI/180,c=cos(r),s=sin(r);int fn=n->fn;
-    if(fn==CSS_TF_ROTATE){if(!n->axis)matrix(n,c,s,-s,c,0,0);else if(n->axis==1)matrix(n,1,0,0,c,0,0);else matrix(n,c,0,0,1,0,0);}
-    else if(fn==CSS_TF_SKEW)matrix(n,1,tan(n->turn[1]*M_PI/180),tan(r),1,0,0);
+    if(fn==CSS_TF_ROTATE){
+        double x=n->axis==1,y=n->axis==2,z=n->axis==0;if(n->axis==3){x=n->v[0];y=n->v[1];z=n->v[2];double l=sqrt(x*x+y*y+z*z);if(l>0){x/=l;y/=l;z/=l;}else{c=1;s=0;}}
+        double k=1-c,m[16]={x*x*k+c,x*y*k+z*s,x*z*k-y*s,0,x*y*k-z*s,y*y*k+c,y*z*k+x*s,0,x*z*k+y*s,y*z*k-x*s,z*z*k+c,0,0,0,0,1};memcpy(n->m,m,sizeof(m));
+    }else if(fn==CSS_TF_SKEW)matrix(n,1,tan(n->turn[1]*M_PI/180),tan(r),1,0,0);
     n->fn=(uint8_t)fn;
 }
 static void turned(css_transform_t *n,int axis,double degrees){n->fn=CSS_TF_ROTATE;n->axis=(uint8_t)axis;n->turn[0]=degrees;css_transform_make(n);}
 static void skewed(css_transform_t *n,double x,double y){n->fn=CSS_TF_SKEW;n->turn[0]=x;n->turn[1]=y;css_transform_make(n);}
-static void scaled(css_transform_t *n,double x,double y){matrix(n,x,0,0,y,0,0);n->fn=CSS_TF_SCALE;}
+static void scaled(css_transform_t *n,double x,double y,double z){matrix(n,x,0,0,y,0,0);n->m[10]=z;n->fn=CSS_TF_SCALE;}
 static int transforms(css_cur_t *c,const css_env_t *e,web_arena_t *a,const void **out){
     *out=NULL;if(css_take(c,"none"))return 1;
     const css_transform_t *head=NULL,**tail=&head;
@@ -303,7 +318,7 @@ static int transforms(css_cur_t *c,const css_env_t *e,web_arena_t *a,const void 
             while(k<3&&css_read_len(&in,e,&l[k])){k++;if(!css_delim(&in,','))break;}
             if(!k||!css_end(in))return 0;
             n->fn=CSS_TF_TRANSLATE;
-            if(css_is(&t,"translatey"))n->y=l[0];else if(!css_is(&t,"translatez")){n->x=l[0];if(k>1)n->y=l[1];}
+            if(css_is(&t,"translatey"))n->y=l[0];else if(css_is(&t,"translatez"))n->z=css_len(&l[0],0);else{n->x=l[0];if(k>1)n->y=l[1];n->z=css_len(&l[2],0);}
             continue;
         }
         if(css_is(&t,"rotate")||css_is(&t,"rotatez")||css_is(&t,"rotatex")||css_is(&t,"rotatey")||css_is(&t,"skew")||css_is(&t,"skewx")||css_is(&t,"skewy")){
@@ -317,21 +332,20 @@ static int transforms(css_cur_t *c,const css_env_t *e,web_arena_t *a,const void 
             continue;
         }
         if(css_is(&t,"rotate3d")){
-            for(k=0;k<3;k++)if(!plain_number(&in,e,&v[k])||!css_delim(&in,','))return 0;
+            for(k=0;k<3;k++)if(!plain_number(&in,e,&n->v[k])||!css_delim(&in,','))return 0;
             if(!angle(&in,e,&v[3]))return 0;
-            double r=v[3]*M_PI/180*(v[2]<0?-1:1);if(v[2])matrix(n,cos(r),sin(r),-sin(r),cos(r),0,0);else matrix(n,v[1]?cos(r):1,0,0,v[0]?cos(r):1,0,0);
-            continue;
+            turned(n,3,v[3]);continue;
         }
-        if(css_is(&t,"perspective")){matrix(n,1,0,0,1,0,0);continue;}
+        if(css_is(&t,"perspective")){if(!css_take(&in,"none")){if(!css_read_len(&in,e,&l[0])||css_len(&l[0],0)<0)return 0;n->z=css_len(&l[0],0);if(n->z<1)n->z=1;}n->fn=CSS_TF_PERSPECTIVE;css_transform_make(n);continue;}
         while(k<16&&plain_number(&in,e,&v[k])){k++;if(!css_delim(&in,','))break;}
         if(!k||!css_end(in))return 0;
-        if(css_is(&t,"scale")&&k<=2)scaled(n,v[0],k>1?v[1]:v[0]);
-        else if(css_is(&t,"scalex")&&k==1)scaled(n,v[0],1);
-        else if(css_is(&t,"scaley")&&k==1)scaled(n,1,v[0]);
-        else if(css_is(&t,"scalez")&&k==1)scaled(n,1,1);
-        else if(css_is(&t,"scale3d")&&k==3)scaled(n,v[0],v[1]);
+        if(css_is(&t,"scale")&&k<=2)scaled(n,v[0],k>1?v[1]:v[0],1);
+        else if(css_is(&t,"scalex")&&k==1)scaled(n,v[0],1,1);
+        else if(css_is(&t,"scaley")&&k==1)scaled(n,1,v[0],1);
+        else if(css_is(&t,"scalez")&&k==1)scaled(n,1,1,v[0]);
+        else if(css_is(&t,"scale3d")&&k==3)scaled(n,v[0],v[1],v[2]);
         else if(css_is(&t,"matrix")&&k==6)matrix(n,v[0],v[1],v[2],v[3],v[4],v[5]);
-        else if(css_is(&t,"matrix3d")&&k==16)matrix(n,v[0],v[1],v[4],v[5],v[12],v[13]);
+        else if(css_is(&t,"matrix3d")&&k==16)memcpy(n->m,v,sizeof(v));
         else return 0;
     }
     *out=head;return head!=NULL;
@@ -341,9 +355,17 @@ static int transform_part(css_cur_t *c,const css_env_t *e,web_arena_t *a,int typ
     *out=NULL;if(css_take(c,"none"))return 1;
     css_transform_t *n=WEB_NEW(a,css_transform_t);if(!n)return 0;
     double v[3]={0};unsigned k=0;
-    if(type==CSS_TYPE_TRANSLATE){css_len_t z;n->fn=CSS_TF_TRANSLATE;if(!css_read_len(c,e,&n->x))return 0;if(css_read_len(c,e,&n->y))css_read_len(c,e,&z);}
-    else if(type==CSS_TYPE_ROTATE){css_take(c,"z");if(!angle(c,e,&v[0]))return 0;turned(n,0,v[0]);}
-    else{while(k<3&&plain_number(c,e,&v[k]))k++;if(!k)return 0;scaled(n,v[0],k>1?v[1]:v[0]);}
+    if(type==CSS_TYPE_TRANSLATE){css_len_t z={0};n->fn=CSS_TF_TRANSLATE;if(!css_read_len(c,e,&n->x))return 0;if(css_read_len(c,e,&n->y)&&css_read_len(c,e,&z))n->z=css_len(&z,0);}
+    else if(type==CSS_TYPE_ROTATE){ /* the axis stands before or after the angle */
+        int axis=-1,done=0;for(int i=0;i<3;i++){
+            if(axis<0&&css_take(c,"x"))axis=1;else if(axis<0&&css_take(c,"y"))axis=2;else if(axis<0&&css_take(c,"z"))axis=0;
+            else if(!done&&angle(c,e,&v[0]))done=1;
+            else if(axis<0&&plain_number(c,e,&n->v[0])&&plain_number(c,e,&n->v[1])&&plain_number(c,e,&n->v[2]))axis=3;
+            else break;
+        }
+        if(!done)return 0;
+        turned(n,axis<0?0:axis,v[0]);
+    }else{while(k<3&&plain_number(c,e,&v[k]))k++;if(!k)return 0;scaled(n,v[0],k>1?v[1]:v[0],k>2?v[2]:1);}
     *out=n;return 1;
 }
 /* ---- grid ---- */
@@ -623,7 +645,7 @@ int css_read_structure(int type,const char *words,css_cur_t *c,const css_env_t *
     case CSS_TYPE_CLIP:return old_clip(c,e,a,out);
     case CSS_TYPE_TRANSITION:return transitions(c,a,out);
     case CSS_TYPE_ANIMATION:return animations(c,a,out);
-    case CSS_TYPE_ORIGIN:{css_pos_list_t *p=WEB_NEW(a,css_pos_list_t);css_len_t z;if(!p||!css_read_position(c,e,&p->x,&p->y))return 0;css_read_len(c,e,&z);*out=p;return 1;}
+    case CSS_TYPE_ORIGIN:{css_pos_list_t *p=WEB_NEW(a,css_pos_list_t);css_len_t z={0};if(!p||!css_read_position(c,e,&p->x,&p->y))return 0;css_read_len(c,e,&z);p->z=css_len(&z,0);*out=p;return 1;}
     case CSS_TYPE_RADIUS:{css_pos_list_t *p=WEB_NEW(a,css_pos_list_t);if(!p||!css_read_len(c,e,&p->x))return 0;if(!css_read_len(c,e,&p->y))p->y=p->x;*out=p;return 1;}
     case CSS_TYPE_PAIR:{css_pos_list_t *p=WEB_NEW(a,css_pos_list_t);if(!p||!css_read_len(c,e,&p->x))return 0;if(!css_read_len(c,e,&p->y))p->y=p->x;*out=p;return 1;}
     default:return 0;

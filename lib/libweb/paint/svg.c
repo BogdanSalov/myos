@@ -228,7 +228,8 @@ static node_t *element(make_t *c,const lxb_dom_node_t *n,const css_style_t *up,i
     if(s->transform||s->translate||s->rotate||s->scale){
         /* turns around 0,0 of the drawing unless it is said otherwise */
         float ox=s->origin_set?css_len(&s->origin_x,c->vw):0,oy=s->origin_set?css_len(&s->origin_y,c->vh):0;const css_transform_t *lists[4]={s->translate,s->rotate,s->scale,s->transform};o->m.e=ox;o->m.f=oy;
-        for(int i=0;i<4;i++)for(const css_transform_t *t=lists[i];t;t=t->next){web_matrix_t q=WEB_IDENTITY;if(t->fn==CSS_TF_TRANSLATE){q.e=css_len(&t->x,c->vw);q.f=css_len(&t->y,c->vh);}else q=(web_matrix_t){t->m[0],t->m[1],t->m[2],t->m[3],t->m[4],t->m[5]};o->m=web_matrix_mul(o->m,q);}
+        double q[16];css_mat_one(q);for(int i=0;i<4;i++)css_transform_apply(q,lists[i],c->vw,c->vh);
+        o->m=web_matrix_mul(o->m,(web_matrix_t){q[0],q[1],q[4],q[5],q[12],q[13]});
         o->m=web_matrix_mul(o->m,(web_matrix_t){1,0,0,1,-ox,-oy});
     }else if((v=attr(n,"transform",&k)))o->m=transform(v,k);
     css_styler_enter(c->s,n);

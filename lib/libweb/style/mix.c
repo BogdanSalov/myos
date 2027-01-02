@@ -43,47 +43,96 @@ static int same_shadow(const css_style_t *x,const css_shadow_t *a,const css_styl
     return !a&&!b;
 }
 static void decompose(const double *k,double *o){ /* x, y, scale x, scale y, angle, skew */
-    double a=k[0],b=k[1],c=k[2],d=k[3],sx=hypot(a,b),skew,sy;o[0]=k[4];o[1]=k[5];
+    double a=k[0],b=k[1],c=k[4],d=k[5],sx=hypot(a,b),skew,sy;o[0]=k[12];o[1]=k[13];
     if(sx>0){a/=sx;b/=sx;}
     skew=a*c+b*d;c-=a*skew;d-=b*skew;sy=hypot(c,d);if(sy>0)skew/=sy;
     if(a*d-b*c<0){sy=-sy;skew=-skew;}
     o[2]=sx;o[3]=sy;o[4]=atan2(b,a);o[5]=skew;
 }
 static void compose(const double *v,double *m){
-    double c=cos(v[4]),s=sin(v[4]);m[0]=c*v[2];m[1]=s*v[2];m[2]=(c*v[5]-s)*v[3];m[3]=(s*v[5]+c)*v[3];m[4]=v[0];m[5]=v[1];
+    double c=cos(v[4]),s=sin(v[4]);css_mat_one(m);m[0]=c*v[2];m[1]=s*v[2];m[4]=(c*v[5]-s)*v[3];m[5]=(s*v[5]+c)*v[3];m[12]=v[0];m[13]=v[1];
+}
+/* Out of the plane: x, y, z of the move, of the scale and of the skew, the turn as a quaternion, and the last row. */
+typedef struct { double move[3],scale[3],skew[3],turn[4],last[4]; } parts_t;
+static double dot(const double *a,const double *b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
+static int invert(const double *m,double *o){
+    double a[4][8];for(int r=0;r<4;r++)for(int c=0;c<4;c++){a[r][c]=m[c*4+r];a[r][c+4]=r==c;}
+    for(int c=0;c<4;c++){
+        int p=c;for(int r=c+1;r<4;r++)if(fabs(a[r][c])>fabs(a[p][c]))p=r;
+        if(fabs(a[p][c])<1e-12)return 0;
+        for(int k=0;k<8;k++){double t=a[c][k];a[c][k]=a[p][k];a[p][k]=t;}
+        for(int k=7;k>=c;k--)a[c][k]/=a[c][c];
+        for(int r=0;r<4;r++)if(r!=c)for(int k=7;k>=c;k--)a[r][k]-=a[r][c]*a[c][k];
+    }
+    for(int r=0;r<4;r++)for(int c=0;c<4;c++)o[c*4+r]=a[r][c+4];
+    return 1;
+}
+static int apart(const double *k,parts_t *o){
+    double m[16],q[16],i[16],r[3][3];if(k[15]==0)return 0;
+    for(int c=0;c<16;c++)m[c]=k[c]/k[15];
+    memcpy(q,m,sizeof(q));q[3]=q[7]=q[11]=0;q[15]=1;if(!invert(q,i))return 0;
+    for(int c=0;c<4;c++)o->last[c]=m[3]*i[c*4]+m[7]*i[c*4+1]+m[11]*i[c*4+2]+m[15]*i[c*4+3];
+    for(int c=0;c<3;c++){o->move[c]=m[12+c];for(int n=0;n<3;n++)r[c][n]=m[c*4+n];}
+#define TAKE(a,b,k_) for(int n_=0;n_<3;n_++)r[a][n_]-=r[b][n_]*(k_)
+#define UNIT(a) do{o->scale[a]=sqrt(dot(r[a],r[a]));if(o->scale[a]==0)return 0;for(int n_=0;n_<3;n_++)r[a][n_]/=o->scale[a];}while(0)
+    UNIT(0);o->skew[0]=dot(r[0],r[1]);TAKE(1,0,o->skew[0]);UNIT(1);o->skew[0]/=o->scale[1];
+    o->skew[1]=dot(r[0],r[2]);TAKE(2,0,o->skew[1]);o->skew[2]=dot(r[1],r[2]);TAKE(2,1,o->skew[2]);UNIT(2);o->skew[1]/=o->scale[2];o->skew[2]/=o->scale[2];
+#undef TAKE
+#undef UNIT
+    double x[3]={r[1][1]*r[2][2]-r[1][2]*r[2][1],r[1][2]*r[2][0]-r[1][0]*r[2][2],r[1][0]*r[2][1]-r[1][1]*r[2][0]};
+    if(dot(r[0],x)<0)for(int c=0;c<3;c++){o->scale[c]=-o->scale[c];for(int n=0;n<3;n++)r[c][n]=-r[c][n];}
+    double t[4]={1+r[0][0]-r[1][1]-r[2][2],1-r[0][0]+r[1][1]-r[2][2],1-r[0][0]-r[1][1]+r[2][2],1+r[0][0]+r[1][1]+r[2][2]};
+    for(int c=0;c<4;c++)o->turn[c]=0.5*sqrt(fmax(t[c],0));
+    if(r[1][2]<r[2][1])o->turn[0]=-o->turn[0];
+    if(r[2][0]<r[0][2])o->turn[1]=-o->turn[1];
+    if(r[0][1]<r[1][0])o->turn[2]=-o->turn[2];
+    return 1;
+}
+static void together(const parts_t *p,double *m){
+    css_mat_one(m);for(int c=0;c<4;c++)m[c*4+3]=p->last[c];
+    double k[16],x=p->turn[0],y=p->turn[1],z=p->turn[2],w=p->turn[3];css_mat_one(k);for(int c=0;c<3;c++)k[12+c]=p->move[c];
+    css_mat_mul(m,m,k);
+    double r[16]={1-2*(y*y+z*z),2*(x*y+z*w),2*(x*z-y*w),0,2*(x*y-z*w),1-2*(x*x+z*z),2*(y*z+x*w),0,2*(x*z+y*w),2*(y*z-x*w),1-2*(x*x+y*y),0,0,0,0,1};css_mat_mul(m,m,r);
+    css_mat_one(k);k[9]=p->skew[2];css_mat_mul(m,m,k);css_mat_one(k);k[8]=p->skew[1];css_mat_mul(m,m,k);css_mat_one(k);k[4]=p->skew[0];css_mat_mul(m,m,k);
+    css_mat_one(k);for(int c=0;c<3;c++)k[c*5]=p->scale[c];css_mat_mul(m,m,k);
 }
 static void mix_matrix(double *o,const double *a,const double *b,double t){
+    if(!css_mat_flat(a)||!css_mat_flat(b)){
+        parts_t p,q,r;if(!apart(a,&p)||!apart(b,&q)){memcpy(o,t<0.5?a:b,16*sizeof(*o));return;}
+        for(int i=0;i<3;i++){r.move[i]=p.move[i]+(q.move[i]-p.move[i])*t;r.scale[i]=p.scale[i]+(q.scale[i]-p.scale[i])*t;r.skew[i]=p.skew[i]+(q.skew[i]-p.skew[i])*t;}
+        double c=0;for(int i=0;i<4;i++){r.last[i]=p.last[i]+(q.last[i]-p.last[i])*t;c+=p.turn[i]*q.turn[i];}
+        c=fmax(-1,fmin(1,c));double f=1-t,g=t;if(fabs(c)<0.99999){double h=acos(c),s=sin(h);f=sin((1-t)*h)/s;g=sin(t*h)/s;}else if(c<0)g=-g;
+        for(int i=0;i<4;i++)r.turn[i]=p.turn[i]*f+q.turn[i]*g;
+        together(&r,o);return;
+    }
     double p[6],q[6],r[6];decompose(a,p);decompose(b,q);if(fabs(q[4]-p[4])>M_PI)q[4]+=q[4]<p[4]?2*M_PI:-2*M_PI;
     for(int i=0;i<6;i++)r[i]=p[i]+(q[i]-p[i])*t;
     compose(r,o);
 }
 static int whole(const css_transform_t *l,double *m){ /* the matrix of a list without percentages */
-    double o[6]={1,0,0,1,0,0};
-    for(;l;l=l->next){
-        double k[6]={1,0,0,1,l->x.px,l->y.px},r[6];if(l->fn==CSS_TF_TRANSLATE){if(l->x.t!=CSS_LEN||l->y.t!=CSS_LEN||l->x.pct!=0||l->y.pct!=0)return 0;}else memcpy(k,l->m,sizeof(k));
-        r[0]=o[0]*k[0]+o[2]*k[1];r[1]=o[1]*k[0]+o[3]*k[1];r[2]=o[0]*k[2]+o[2]*k[3];r[3]=o[1]*k[2]+o[3]*k[3];r[4]=o[0]*k[4]+o[2]*k[5]+o[4];r[5]=o[1]*k[4]+o[3]*k[5]+o[5];memcpy(o,r,sizeof(o));
-    }
-    memcpy(m,o,sizeof(o));return 1;
+    for(const css_transform_t *k=l;k;k=k->next)if(k->fn==CSS_TF_TRANSLATE&&(k->x.t!=CSS_LEN||k->y.t!=CSS_LEN||k->x.pct!=0||k->y.pct!=0))return 0;
+    css_mat_one(m);css_transform_apply(m,l,0,0);return 1;
 }
 static int mix_transform(const css_transform_t **out,const css_transform_t *a,const css_transform_t *b,double t,web_arena_t *m){
     const css_transform_t *head=NULL,**tail=&head,*p=a,*q=b;if(!a&&!b){*out=NULL;return 1;}
-    int alike=1;for(;p&&q;p=p->next,q=q->next)if(p->fn!=q->fn||p->axis!=q->axis||(p->fn==CSS_TF_TRANSLATE&&(p->x.t!=CSS_LEN||q->x.t!=CSS_LEN||p->y.t!=CSS_LEN||q->y.t!=CSS_LEN)))alike=0;
+    int alike=1;for(;p&&q;p=p->next,q=q->next)if(p->fn!=q->fn||p->axis!=q->axis||(p->axis==3&&memcmp(p->v,q->v,sizeof(p->v)))||(p->fn==CSS_TF_TRANSLATE&&(p->x.t!=CSS_LEN||q->x.t!=CSS_LEN||p->y.t!=CSS_LEN||q->y.t!=CSS_LEN)))alike=0;
     if(alike){ /* what one of them lacks at the end does nothing there */
         for(p=a,q=b;p||q;p=p?p->next:NULL,q=q?q->next:NULL){
-            css_transform_t none={.fn=p?p->fn:q->fn,.axis=p?p->axis:q->axis,.m={1,0,0,1,0,0}};const css_transform_t *x=p?p:&none,*y=q?q:&none;
+            css_transform_t none={.fn=p?p->fn:q->fn,.axis=p?p->axis:q->axis};memcpy(none.v,p?p->v:q->v,sizeof(none.v));css_mat_one(none.m);const css_transform_t *x=p?p:&none,*y=q?q:&none;
             css_transform_t *o=COPY(css_transform_t,0,tail,m);*o=none;o->next=NULL;
-            if(o->fn==CSS_TF_TRANSLATE){mix_len(&o->x,&x->x,&y->x,t);mix_len(&o->y,&x->y,&y->y,t);}
+            if(o->fn==CSS_TF_TRANSLATE){mix_len(&o->x,&x->x,&y->x,t);mix_len(&o->y,&x->y,&y->y,t);o->z=x->z+(y->z-x->z)*t;}
             else if(o->fn==CSS_TF_ROTATE||o->fn==CSS_TF_SKEW){for(int i=0;i<2;i++)o->turn[i]=x->turn[i]+(y->turn[i]-x->turn[i])*t;css_transform_make(o);}
-            else if(o->fn==CSS_TF_SCALE){o->m[0]=x->m[0]+(y->m[0]-x->m[0])*t;o->m[3]=x->m[3]+(y->m[3]-x->m[3])*t;}
+            else if(o->fn==CSS_TF_SCALE){for(int i=0;i<15;i+=5)o->m[i]=x->m[i]+(y->m[i]-x->m[i])*t;}
+            else if(o->fn==CSS_TF_PERSPECTIVE)o->m[11]=x->m[11]+(y->m[11]-x->m[11])*t;
             else mix_matrix(o->m,x->m,y->m,t);
         }
         *out=head;return 1;
     }
-    double x[6],y[6];if(!whole(a,x)||!whole(b,y))return 0;
+    double x[16],y[16];if(!whole(a,x)||!whole(b,y))return 0;
     css_transform_t *o=COPY(css_transform_t,0,tail,m);o->fn=CSS_TF_MATRIX;mix_matrix(o->m,x,y,t);*out=head;return 1;
 }
 static int same_transform(const css_transform_t *a,const css_transform_t *b){
-    for(;a&&b;a=a->next,b=b->next)if(a->fn!=b->fn||a->axis!=b->axis||!same_len(&a->x,&b->x)||!same_len(&a->y,&b->y)||memcmp(a->m,b->m,sizeof(a->m))||a->turn[0]!=b->turn[0]||a->turn[1]!=b->turn[1])return 0;
+    for(;a&&b;a=a->next,b=b->next)if(a->fn!=b->fn||a->axis!=b->axis||a->z!=b->z||!same_len(&a->x,&b->x)||!same_len(&a->y,&b->y)||memcmp(a->m,b->m,sizeof(a->m))||a->turn[0]!=b->turn[0]||a->turn[1]!=b->turn[1])return 0;
     return !a&&!b;
 }
 static int mix_filter(const css_style_t *u,const css_filter_t *a,const css_style_t *w,const css_filter_t *b,double t,web_arena_t *m,const css_filter_t **out){
@@ -145,7 +194,7 @@ int css_same(const css_style_t *a,const css_style_t *b,int p){
     case CSS_TYPE_CLIP_PATH:return same_clip(*AT(const css_clip_t *,a,f.at),*AT(const css_clip_t *,b,f.at));
     case CSS_TYPE_PAINT:{const char *x=*AT(const char *,a,f.at),*y=*AT(const char *,b,f.at);return x==y||(x&&y&&!strcmp(x,y));}
     case CSS_TYPE_RADIUS:return same_len(AT(css_len_t,a,f.at),AT(css_len_t,b,f.at))&&same_len(AT(css_len_t,a,f.at)+1,AT(css_len_t,b,f.at)+1);
-    case CSS_TYPE_ORIGIN:return same_len(&a->origin_x,&b->origin_x)&&same_len(&a->origin_y,&b->origin_y);
+    case CSS_TYPE_ORIGIN:return same_len(&a->origin_x,&b->origin_x)&&same_len(&a->origin_y,&b->origin_y)&&a->origin_z==b->origin_z;
     case CSS_TYPE_PAIR:return same_len(AT(css_len_t,a,f.at),AT(css_len_t,b,f.at))&&same_len(AT(css_len_t,a,f.at2),AT(css_len_t,b,f.at2));
     default:break;
     }
@@ -169,7 +218,7 @@ static int between(css_style_t *o,int p,const css_style_t *a,const css_style_t *
         css_color_t x,y;if((p!=CSS_P_FILL&&p!=CSS_P_STROKE)||!paint_color(a,*AT(const char *,a,f.at),&x)||!paint_color(b,*AT(const char *,b,f.at),&y))return 0;
         char text[20];x=mix_color(x,y,t);int n=snprintf(text,sizeof(text),"#%06x%02x",x&0xffffff,x>>24);*AT(const char *,o,f.at)=web_arena_strndup(m,text,(size_t)n);return 1;}
     case CSS_TYPE_RADIUS:for(int i=0;i<2;i++)if(!mix_len(AT(css_len_t,o,f.at)+i,AT(css_len_t,a,f.at)+i,AT(css_len_t,b,f.at)+i,t))return 0;return 1;
-    case CSS_TYPE_ORIGIN:{css_len_t h={.pct=50},x=a->origin_set?a->origin_x:h,y=a->origin_set?a->origin_y:h,z=b->origin_set?b->origin_x:h,w=b->origin_set?b->origin_y:h;o->origin_set=1;return mix_len(&o->origin_x,&x,&z,t)&&mix_len(&o->origin_y,&y,&w,t);}
+    case CSS_TYPE_ORIGIN:{css_len_t h={.pct=50},x=a->origin_set?a->origin_x:h,y=a->origin_set?a->origin_y:h,z=b->origin_set?b->origin_x:h,w=b->origin_set?b->origin_y:h;o->origin_set=1;o->origin_z=lerp(a->origin_z,b->origin_z,t);return mix_len(&o->origin_x,&x,&z,t)&&mix_len(&o->origin_y,&y,&w,t);}
     case CSS_TYPE_PAIR:return mix_len(AT(css_len_t,o,f.at),AT(css_len_t,a,f.at),AT(css_len_t,b,f.at),t)&&mix_len(AT(css_len_t,o,f.at2),AT(css_len_t,a,f.at2),AT(css_len_t,b,f.at2),t);
     case CSS_TYPE_WEIGHT:{int w=(int)lround(a->font_weight+(b->font_weight-a->font_weight)*t);o->font_weight=(short)(w<1?1:w>1000?1000:w);return 1;}
     case CSS_TYPE_INT:o->order=(int)lround(a->order+(b->order-a->order)*t);return 1;
@@ -201,7 +250,7 @@ void css_keep(css_style_t *o,const css_style_t *from,web_arena_t *a){
     *o=*from;
     LIST_COPY(css_shadow_t,box_shadow,);LIST_COPY(css_shadow_t,text_shadow,);LIST_COPY(css_filter_t,filter,k->url=text(a,k->url));LIST_COPY(css_filter_t,backdrop,k->url=text(a,k->url));
     LIST_COPY(css_transform_t,transform,);LIST_COPY(css_transform_t,translate,);LIST_COPY(css_transform_t,rotate,);LIST_COPY(css_transform_t,scale,);
-    LIST_COPY(css_pos_list_t,bg_position,);LIST_COPY(css_pos_list_t,bg_size,);LIST_COPY(css_pos_list_t,object_position,);LIST_COPY(css_pos_list_t,mask_position,);LIST_COPY(css_pos_list_t,mask_size,);
+    LIST_COPY(css_pos_list_t,bg_position,);LIST_COPY(css_pos_list_t,bg_size,);LIST_COPY(css_pos_list_t,object_position,);LIST_COPY(css_pos_list_t,perspective_origin,);LIST_COPY(css_pos_list_t,mask_position,);LIST_COPY(css_pos_list_t,mask_size,);
     if(o->clip_path){css_clip_t *k=WEB_NEW(a,css_clip_t);if(!k)return;*k=*o->clip_path;o->clip_path=k;if(k->count){css_len_t *q=WEB_NEW_N(a,css_len_t,k->count*2);if(!q){k->count=0;return;}memcpy(q,k->points,sizeof(*q)*k->count*2);k->points=q;}}
     o->fill=text(a,o->fill);o->stroke=text(a,o->stroke);o->dasharray=text(a,o->dasharray);o->marker_start=text(a,o->marker_start);o->marker_mid=text(a,o->marker_mid);o->marker_end=text(a,o->marker_end);
     o->vars=NULL;

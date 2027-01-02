@@ -36,7 +36,7 @@ static const css_field_t fields[CSS_LONGHANDS]={
     [CSS_P_BORDER_TOP_COLOR]={F(border_color[0])},[CSS_P_BORDER_RIGHT_COLOR]={F(border_color[1])},[CSS_P_BORDER_BOTTOM_COLOR]={F(border_color[2])},[CSS_P_BORDER_LEFT_COLOR]={F(border_color[3])},
     [CSS_P_RADIUS_TL]={F(radius[0])},[CSS_P_RADIUS_TR]={F(radius[1])},[CSS_P_RADIUS_BR]={F(radius[2])},[CSS_P_RADIUS_BL]={F(radius[3])},[CSS_P_BOX_SIZING]={F(box_sizing)},[CSS_P_OVERFLOW_X]={F(overflow_x)},[CSS_P_OVERFLOW_Y]={F(overflow_y)},
     [CSS_P_BG_COLOR]={F(bg_color)},[CSS_P_BG_IMAGE]={F(bg_image)},[CSS_P_BG_POSITION]={F(bg_position)},[CSS_P_BG_SIZE]={F(bg_size)},[CSS_P_BG_REPEAT]={F(bg_repeat)},[CSS_P_BG_ATTACHMENT]={F(bg_attachment)},[CSS_P_BG_ORIGIN]={F(bg_origin)},[CSS_P_BG_CLIP]={F(bg_clip)},[CSS_P_BG_BLEND]={F(bg_blend)},
-    [CSS_P_OPACITY]={F(opacity)},[CSS_P_TRANSFORM]={F(transform)},[CSS_P_TRANSLATE]={F(translate)},[CSS_P_ROTATE]={F(rotate)},[CSS_P_SCALE]={F(scale)},[CSS_P_ORIGIN]={.at=offsetof(css_style_t,origin_x),.size=offsetof(css_style_t,origin_set)+1-offsetof(css_style_t,origin_x)},
+    [CSS_P_OPACITY]={F(opacity)},[CSS_P_TRANSFORM]={F(transform)},[CSS_P_TRANSLATE]={F(translate)},[CSS_P_ROTATE]={F(rotate)},[CSS_P_SCALE]={F(scale)},[CSS_P_TRANSFORM_STYLE]={F(keep_3d)},[CSS_P_PERSPECTIVE]={F(perspective)},[CSS_P_PERSPECTIVE_ORIGIN]={F(perspective_origin)},[CSS_P_BACKFACE]={F(backface)},[CSS_P_ORIGIN]={.at=offsetof(css_style_t,origin_x),.size=offsetof(css_style_t,origin_set)+1-offsetof(css_style_t,origin_x)},
     [CSS_P_FILTER]={F(filter)},[CSS_P_BACKDROP]={F(backdrop)},[CSS_P_CLIP_PATH]={F(clip_path)},[CSS_P_CLIP]={F(clip)},[CSS_P_MASK_IMAGE]={F(mask_image)},[CSS_P_MASK_SIZE]={F(mask_size)},[CSS_P_MASK_POSITION]={F(mask_position)},[CSS_P_MASK_REPEAT]={F(mask_repeat)},
     [CSS_P_BOX_SHADOW]={F(box_shadow)},[CSS_P_OUTLINE_WIDTH]={F(outline_width)},[CSS_P_OUTLINE_STYLE]={F(outline_style)},[CSS_P_OUTLINE_COLOR]={F(outline_color)},[CSS_P_OUTLINE_OFFSET]={F(outline_offset)},
     [CSS_P_FLEX_DIRECTION]={F(flex_direction)},[CSS_P_FLEX_WRAP]={F(flex_wrap)},[CSS_P_FLEX_GROW]={F(flex_grow)},[CSS_P_FLEX_SHRINK]={F(flex_shrink)},[CSS_P_FLEX_BASIS]={F(flex_basis)},
@@ -721,7 +721,7 @@ void css_style_initial(css_style_t *s){
     s->color=0xff000000u;s->font_size=16;s->font_weight=400;s->line_height.t=CSS_NORMAL;s->tab_size=8;s->stroke_width.px=1;s->fill_opacity=s->stroke_opacity=s->stop_opacity=1;s->miter=4;s->stop_color=0xff000000u;s->underline_offset=automatic;
     for(int i=0;i<4;i++){s->inset[i]=automatic;s->border_width[i]=3;s->border_color[i]=CSS_CURRENT;}
     s->width=s->height=s->min_width=s->min_height=s->flex_basis=s->column_width=s->decoration_thickness=automatic;
-    s->max_width.t=s->max_height.t=CSS_NONE;s->outline_width=s->column_rule_width=3;
+    s->max_width.t=s->max_height.t=s->perspective.t=CSS_NONE;s->outline_width=s->column_rule_width=3;
     s->text_stroke=s->outline_color=s->column_rule_color=s->decoration_color=CSS_CURRENT;s->opacity=1;s->flex_shrink=1;
     s->row_gap.t=s->column_gap.t=CSS_NORMAL;s->ratio_auto=1;
     s->align_self=s->justify_self=CSS_A_AUTO;s->resize=0;
@@ -798,7 +798,7 @@ void css_apply(css_style_t *s,int p,const css_value_t *v,const css_style_t *pare
     switch(d->type){
     case CSS_TYPE_RADIUS:{css_len_t *r=at;r[0]=pair->x;r[1]=pair->y;return;}
     case CSS_TYPE_PAIR:s->border_spacing_x=pair->x;s->border_spacing_y=pair->y;return;
-    case CSS_TYPE_ORIGIN:s->origin_x=pair->x;s->origin_y=pair->y;s->origin_set=1;return;
+    case CSS_TYPE_ORIGIN:s->origin_x=pair->x;s->origin_y=pair->y;s->origin_z=pair->z;s->origin_set=1;return;
     case CSS_TYPE_GRID_LINE:*(css_grid_line_t *)at=*(const css_grid_line_t *)out;return;
     default:*(const void **)at=out;return;
     }
@@ -973,11 +973,11 @@ int css_serialize(const css_style_t *s,int p,char *buffer,size_t cap){
     case CSS_TYPE_CLAMP:if(s->line_clamp)out(o,"%d",s->line_clamp);else out(o,"none");break;
     case CSS_TYPE_PAIR:out_len(o,&s->border_spacing_x);out(o," ");out_len(o,&s->border_spacing_y);break;
     case CSS_TYPE_RADIUS:{const css_len_t *r=at;out_len(o,&r[0]);if(r[0].px!=r[1].px||r[0].pct!=r[1].pct){out(o," ");out_len(o,&r[1]);}break;}
-    case CSS_TYPE_ORIGIN:{css_len_t half={.pct=50};out_len(o,s->origin_set?&s->origin_x:&half);out(o," ");out_len(o,s->origin_set?&s->origin_y:&half);break;}
+    case CSS_TYPE_ORIGIN:{css_len_t half={.pct=50};out_len(o,s->origin_set?&s->origin_x:&half);out(o," ");out_len(o,s->origin_set?&s->origin_y:&half);if(s->origin_set&&s->origin_z!=0){out(o," ");out_number(o,s->origin_z);out(o,"px");}break;}
     case CSS_TYPE_IMAGE:if(ptr)out_image(o,ptr);else out(o,"none");break;
     case CSS_TYPE_IMAGES:if(!ptr)out(o,"none");for(const css_image_list_t *i=ptr;i;i=i->next){out_image(o,&i->image);if(i->next)out(o,", ");}break;
     case CSS_TYPE_POSITIONS:
-        if(!ptr)out(o,p==P(OBJECT_POSITION)?"50%% 50%%":"0%% 0%%");
+        if(!ptr)out(o,p==P(OBJECT_POSITION)||p==P(PERSPECTIVE_ORIGIN)?"50%% 50%%":"0%% 0%%");
         for(const css_pos_list_t *i=ptr;i;i=i->next){out_len(o,&i->x);out(o," ");out_len(o,&i->y);if(i->next)out(o,", ");}break;
     case CSS_TYPE_BG_SIZES:
         if(!ptr)out(o,"auto");
@@ -1002,16 +1002,12 @@ int css_serialize(const css_style_t *s,int p,char *buffer,size_t cap){
         }break;
     case CSS_TYPE_TRANSFORM:case CSS_TYPE_ROTATE:case CSS_TYPE_SCALE:{
         if(!ptr){out(o,"none");break;}
-        double m[6]={1,0,0,1,0,0};
-        for(const css_transform_t *i=ptr;i;i=i->next){
-            double k[6]={1,0,0,1,css_len(&i->x,0),css_len(&i->y,0)},r[6];if(i->fn!=CSS_TF_TRANSLATE)memcpy(k,i->m,sizeof(k));
-            r[0]=m[0]*k[0]+m[2]*k[1];r[1]=m[1]*k[0]+m[3]*k[1];r[2]=m[0]*k[2]+m[2]*k[3];r[3]=m[1]*k[2]+m[3]*k[3];r[4]=m[0]*k[4]+m[2]*k[5]+m[4];r[5]=m[1]*k[4]+m[3]*k[5]+m[5];memcpy(m,r,sizeof(m));
-        }
-        if(d->type==CSS_TYPE_ROTATE){out_number(o,atan2(m[1],m[0])*180/M_PI);out(o,"deg");break;}
-        if(d->type==CSS_TYPE_SCALE){out_number(o,m[0]);if(m[3]!=m[0]){out(o," ");out_number(o,m[3]);}break;}
-        out(o,"matrix(");for(int i=0;i<6;i++){if(i)out(o,", ");out_number(o,m[i]);}out(o,")");break;
+        const css_transform_t *f=ptr;double m[16];css_mat_one(m);css_transform_apply(m,f,0,0);
+        if(d->type==CSS_TYPE_ROTATE){if(f->axis==3)for(int i=0;i<3;i++){out_number(o,f->v[i]);out(o," ");}else if(f->axis)out(o,f->axis==1?"x ":"y ");out_number(o,f->turn[0]);out(o,"deg");break;}
+        if(d->type==CSS_TYPE_SCALE){out_number(o,m[0]);if(m[5]!=m[0]||m[10]!=1){out(o," ");out_number(o,m[5]);}if(m[10]!=1){out(o," ");out_number(o,m[10]);}break;}
+        int flat=css_mat_flat(m),first=1;out(o,flat?"matrix(":"matrix3d(");for(int i=0;i<16;i++){if(flat&&(i%4>1||i/4==2))continue;if(!first)out(o,", ");first=0;out_number(o,m[i]);}out(o,")");break;
     }
-    case CSS_TYPE_TRANSLATE:{const css_transform_t *i=ptr;if(!i){out(o,"none");break;}out_len(o,&i->x);if(i->y.px||i->y.pct||i->y.t){out(o," ");out_len(o,&i->y);}break;}
+    case CSS_TYPE_TRANSLATE:{const css_transform_t *i=ptr;if(!i){out(o,"none");break;}out_len(o,&i->x);if(i->y.px||i->y.pct||i->y.t||i->z!=0){out(o," ");out_len(o,&i->y);}if(i->z!=0){out(o," ");out_number(o,i->z);out(o,"px");}break;}
     case CSS_TYPE_TRACKS:{
         const css_tracks_t *g=ptr;if(!g){out(o,p==P(GRID_AUTO_ROWS)||p==P(GRID_AUTO_COLUMNS)?"auto":"none");break;}
         if(g->subgrid)out(o,"subgrid");

@@ -430,7 +430,7 @@ static float columns(web_tree_t *t,web_box_t *b,float cw,float ch){
 /* ---- absolute boxes ---- */
 static int contains_absolute(const web_box_t *b,int fixed){
     const css_style_t *s=b->style;if(b->is_root)return 1;
-    if(s->transform||s->translate||s->rotate||s->scale||s->filter||s->backdrop||(s->contain&3)||s->will_change||s->container_type)return b->inner!=BOX_INLINE;
+    if(s->transform||s->translate||s->rotate||s->scale||s->keep_3d||s->perspective.t==CSS_LEN||s->filter||s->backdrop||(s->contain&3)||s->will_change||s->container_type)return b->inner!=BOX_INLINE;
     return !fixed&&s->position!=CSS_STATIC;
 }
 static const web_box_t *placer(const web_box_t *b){b=b->parent;while(b&&b->inner==BOX_INLINE)b=b->parent;return b;}

@@ -38,12 +38,16 @@ typedef struct { css_image_t image; float slice[4]; css_len_t width[4],outset[4]
 enum { CSS_BI_STRETCH, CSS_BI_REPEAT, CSS_BI_ROUND, CSS_BI_SPACE };
 typedef struct css_image_list { const struct css_image_list *next; css_image_t image; } css_image_list_t;
 enum { CSS_SIZE_AUTO, CSS_SIZE_COVER, CSS_SIZE_CONTAIN, CSS_SIZE_LEN };
-typedef struct css_pos_list { const struct css_pos_list *next; css_len_t x,y; uint8_t kind; } css_pos_list_t; /* positions and sizes */
+typedef struct css_pos_list { const struct css_pos_list *next; css_len_t x,y; float z; uint8_t kind; } css_pos_list_t; /* positions and sizes */
 enum { CSS_REPEAT, CSS_NO_REPEAT, CSS_REPEAT_SPACE, CSS_REPEAT_ROUND };
 typedef struct css_kw_list { const struct css_kw_list *next; uint8_t a,b; } css_kw_list_t;
 typedef struct css_shadow { const struct css_shadow *next; float x,y,blur,spread; css_color_t color; uint8_t inset; } css_shadow_t;
-enum { CSS_TF_MATRIX, CSS_TF_TRANSLATE, CSS_TF_SCALE, CSS_TF_ROTATE, CSS_TF_SKEW };
-typedef struct css_transform { const struct css_transform *next; uint8_t fn,axis; css_len_t x,y; double m[6],turn[2]; } css_transform_t; /* m: also of ROTATE (turn[0] degrees around axis 0 z, 1 x, 2 y), SCALE and SKEW (turn: degrees), which are kept for animations */
+enum { CSS_TF_MATRIX, CSS_TF_TRANSLATE, CSS_TF_SCALE, CSS_TF_ROTATE, CSS_TF_SKEW, CSS_TF_PERSPECTIVE };
+typedef struct css_transform { const struct css_transform *next; uint8_t fn,axis; css_len_t x,y; double z,m[16],turn[2],v[3]; } css_transform_t; /* x, y, z: of TRANSLATE; m: of the others, by columns; kept for animations: turn[0] degrees of ROTATE around axis 0 z, 1 x, 2 y, 3 v; turn of SKEW; z of PERSPECTIVE, 0: none */
+void css_mat_mul(double o[16],const double a[16],const double b[16]); /* o may be a */
+void css_mat_one(double m[16]);
+void css_transform_apply(double m[16],const css_transform_t *list,float w,float h); /* m: times each of the list, for a box of w x h */
+int css_mat_flat(const double m[16]); /* nothing of it leaves the plane */
 enum { CSS_F_BLUR, CSS_F_BRIGHTNESS, CSS_F_CONTRAST, CSS_F_GRAYSCALE, CSS_F_INVERT, CSS_F_OPACITY, CSS_F_SATURATE, CSS_F_SEPIA, CSS_F_HUE, CSS_F_SHADOW, CSS_F_URL };
 typedef struct css_filter { const struct css_filter *next; uint8_t fn; float v; css_shadow_t shadow; const char *url; } css_filter_t;
 enum { CSS_TRACK_LEN, CSS_TRACK_FR, CSS_TRACK_AUTO, CSS_TRACK_MIN, CSS_TRACK_MAX, CSS_TRACK_FIT };
@@ -112,7 +116,7 @@ X(BOX_SIZING,"box-sizing",0,KW,"content-box|border-box") \
 X(OVERFLOW_X,"overflow-x",0,KW,"visible|hidden|auto|scroll|clip|overlay") X(OVERFLOW_Y,"overflow-y",0,KW,"visible|hidden|auto|scroll|clip|overlay") \
 X(BG_COLOR,"background-color",0,COLOR,0) X(BG_IMAGE,"background-image",0,IMAGES,0) X(BG_POSITION,"background-position",0,POSITIONS,0) X(BG_SIZE,"background-size",0,BG_SIZES,0) \
 X(BG_REPEAT,"background-repeat",0,REPEATS,0) X(BG_ATTACHMENT,"background-attachment",0,KWS,"scroll|fixed|local") X(BG_ORIGIN,"background-origin",0,KWS,"padding-box|border-box|content-box") X(BG_CLIP,"background-clip",0,KWS,"border-box|padding-box|content-box|text|border-area") \
-X(BG_BLEND,"background-blend-mode",0,KWS,CSS_BLEND_WORDS) X(OPACITY,"opacity",0,ALPHA,0) X(TRANSFORM,"transform",0,TRANSFORM,0) X(TRANSLATE,"translate",0,TRANSLATE,0) X(ROTATE,"rotate",0,ROTATE,0) X(SCALE,"scale",0,SCALE,0) X(ORIGIN,"transform-origin",0,ORIGIN,0) \
+X(BG_BLEND,"background-blend-mode",0,KWS,CSS_BLEND_WORDS) X(OPACITY,"opacity",0,ALPHA,0) X(TRANSFORM,"transform",0,TRANSFORM,0) X(TRANSLATE,"translate",0,TRANSLATE,0) X(ROTATE,"rotate",0,ROTATE,0) X(SCALE,"scale",0,SCALE,0) X(ORIGIN,"transform-origin",0,ORIGIN,0) X(TRANSFORM_STYLE,"transform-style",0,KW,"flat|preserve-3d") X(PERSPECTIVE,"perspective",0,MAX_SIZE,0) X(PERSPECTIVE_ORIGIN,"perspective-origin",0,POSITIONS,0) X(BACKFACE,"backface-visibility",0,KW,"visible|hidden") \
 X(BORDER_IMAGE,"border-image",0,BORDER_IMAGE,0) X(FILTER,"filter",0,FILTER,0) X(BACKDROP,"backdrop-filter",0,FILTER,0) X(CLIP_PATH,"clip-path",0,CLIP_PATH,0) X(CLIP,"clip",0,CLIP,0) X(MASK_IMAGE,"mask-image",0,IMAGES,0) X(MASK_SIZE,"mask-size",0,BG_SIZES,0) X(MASK_POSITION,"mask-position",0,POSITIONS,0) X(MASK_REPEAT,"mask-repeat",0,REPEATS,0) \
 X(BOX_SHADOW,"box-shadow",0,SHADOW,0) X(OUTLINE_WIDTH,"outline-width",0,LINE_WIDTH,0) X(OUTLINE_STYLE,"outline-style",0,KW,CSS_LINE_WORDS "|auto") X(OUTLINE_COLOR,"outline-color",0,COLOR,0) X(OUTLINE_OFFSET,"outline-offset",0,LEN,0) \
 X(FLEX_DIRECTION,"flex-direction",0,KW,"row|row-reverse|column|column-reverse") X(FLEX_WRAP,"flex-wrap",0,KW,"nowrap|wrap|wrap-reverse") X(FLEX_GROW,"flex-grow",0,NUM,0) X(FLEX_SHRINK,"flex-shrink",0,NUM,0) X(FLEX_BASIS,"flex-basis",0,SIZE,0) \
@@ -181,7 +185,7 @@ typedef struct css_style {
     css_len_t radius[4][2];
     css_color_t bg_color; const css_image_list_t *bg_image; const css_pos_list_t *bg_position,*bg_size; const css_kw_list_t *bg_repeat,*bg_attachment,*bg_origin,*bg_clip,*bg_blend;
     css_color_t stop_color; float stop_opacity; uint8_t vector_effect;
-    float opacity; const css_transform_t *transform,*translate,*rotate,*scale; css_len_t origin_x,origin_y; uint8_t origin_set;
+    float opacity; const css_transform_t *transform,*translate,*rotate,*scale; css_len_t origin_x,origin_y; float origin_z; uint8_t origin_set,keep_3d,backface; css_len_t perspective; const css_pos_list_t *perspective_origin;
     const css_border_image_t *border_image; const css_filter_t *filter,*backdrop; const css_clip_t *clip_path,*clip; const css_image_list_t *mask_image; const css_pos_list_t *mask_size,*mask_position; const css_kw_list_t *mask_repeat;
     const css_shadow_t *box_shadow;
     float flex_grow,flex_shrink; css_len_t flex_basis,row_gap,column_gap,column_width;

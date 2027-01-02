@@ -120,7 +120,12 @@ FN(computed){ /* (element, pseudo number, name) */
         case CSS_P_GRID_COLUMNS:case CSS_P_GRID_ROWS:{
             const float *x=id==CSS_P_GRID_COLUMNS?b->track_x:b->track_y;int count=id==CSS_P_GRID_COLUMNS?b->track_cols:b->track_rows;if(b->inner!=BOX_GRID||!x||!count)break;
             char o[2048];size_t u=0;for(int i=0;i<count&&u<sizeof(o)-20;i++)u+=(size_t)snprintf(o+u,sizeof(o)-u,"%s%.6gpx",i?" ":"",round((double)x[i*2+1]*1000)/1000);JS_FreeValue(c,r);r=JS_NewString(c,o);goto out;}
-        case CSS_P_ORIGIN:{char o[80];snprintf(o,sizeof(o),"%.6gpx %.6gpx",round((double)(y->origin_set?css_len(&y->origin_x,b->w):b->w/2)*1000)/1000,round((double)(y->origin_set?css_len(&y->origin_y,b->h):b->h/2)*1000)/1000);JS_FreeValue(c,r);r=JS_NewString(c,o);goto out;}
+        case CSS_P_ORIGIN:case CSS_P_PERSPECTIVE_ORIGIN:{
+            const css_pos_list_t *q=y->perspective_origin;int own=id==CSS_P_ORIGIN,set=own?y->origin_set:q!=NULL;char o[120],z[40]="";if(own&&set&&y->origin_z!=0)snprintf(z,sizeof(z)," %.6gpx",(double)y->origin_z);
+            snprintf(o,sizeof(o),"%.6gpx %.6gpx%s",round((double)(set?css_len(own?&y->origin_x:&q->x,b->w):b->w/2)*1000)/1000,round((double)(set?css_len(own?&y->origin_y:&q->y,b->h):b->h/2)*1000)/1000,z);JS_FreeValue(c,r);r=JS_NewString(c,o);goto out;}
+        case CSS_P_TRANSFORM:{
+            int part=0;for(const css_transform_t *i=y->transform;i;i=i->next)part|=i->fn==CSS_TF_TRANSLATE&&(i->x.t||i->x.pct!=0||i->y.t||i->y.pct!=0);if(!part)break; /* percentages are of the box */
+            css_transform_t whole={.fn=CSS_TF_MATRIX};css_mat_one(whole.m);css_transform_apply(whole.m,y->transform,b->w,b->h);css_style_t copy=*y;copy.transform=&whole;char o[400];css_serialize(&copy,id,o,sizeof(o));JS_FreeValue(c,r);r=JS_NewString(c,o);goto out;}
         default:break;
         }
         if(!isnan(v)){JS_FreeValue(c,r);r=pixels(c,v);goto out;}

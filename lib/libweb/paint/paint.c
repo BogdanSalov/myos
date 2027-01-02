@@ -14,18 +14,35 @@ static web_space_node_t *space_new(web_scene_t *s,int kind,web_space_node_t *par
     web_space_node_t *n=WEB_NEW(&s->arena,web_space_node_t);if(!n)return parent;
     n->kind=(uint8_t)kind;n->parent=parent;n->box=b;return n;
 }
-static int transform_of(const css_style_t *s,float x,float y,float w,float h,web_matrix_t *out){
-    if(!s->transform&&!s->translate&&!s->rotate&&!s->scale)return 0;
-    web_matrix_t m=WEB_IDENTITY;const css_transform_t *lists[4]={s->translate,s->rotate,s->scale,s->transform};
-    for(int i=0;i<4;i++)for(const css_transform_t *t=lists[i];t;t=t->next){
-        web_matrix_t k=WEB_IDENTITY;if(t->fn==CSS_TF_TRANSLATE){k.e=css_len(&t->x,w);k.f=css_len(&t->y,h);}else k=(web_matrix_t){t->m[0],t->m[1],t->m[2],t->m[3],t->m[4],t->m[5]};
-        m=web_matrix_mul(m,k);
+static int grouped(const css_style_t *s){return s->opacity<1||s->filter||s->blend||s->mask_image||s->clip_path||s->backdrop;}
+static int keeps_depth(const css_style_t *s){return s->keep_3d&&!grouped(s)&&!s->isolation&&s->overflow_x==CSS_OVERFLOW_VISIBLE&&s->overflow_y==CSS_OVERFLOW_VISIBLE&&!(s->contain&1);}
+static void around(double m[16],double x,double y,double z,const double k[16]){ /* m: times k around the point */
+    double q[16];css_mat_one(q);q[12]=x;q[13]=y;q[14]=z;css_mat_mul(m,m,q);css_mat_mul(m,m,k);q[12]=-x;q[13]=-y;q[14]=-z;css_mat_mul(m,m,q);
+}
+static double minor3(const double *m){return m[0]*(m[4]*m[8]-m[5]*m[7])-m[1]*(m[3]*m[8]-m[5]*m[6])+m[2]*(m[3]*m[7]-m[4]*m[6]);}
+static double determinant(const double *m){
+    double d=0;for(int c=0;c<4;c++){double k[9];int n=0;for(int i=0;i<4;i++)if(i!=c)for(int r=1;r<4;r++)k[n++]=m[i*4+r];d+=(c&1?-1:1)*m[c*4]*minor3(k);}
+    return d;
+}
+static web_space_node_t *space_move(web_scene_t *s,const web_box_t *b){
+    const css_style_t *k=b->style;web_space_node_t *n=space_new(s,SPACE_MOVE,b->space,b);if(n==b->space)return n;
+    double own[16],m[16];css_mat_one(own);css_mat_one(m);const css_transform_t *lists[4]={k->translate,k->rotate,k->scale,k->transform};for(int i=0;i<4;i++)css_transform_apply(own,lists[i],b->w,b->h);
+    const web_box_t *up=b->parent;while(up&&!up->node&&!up->is_root)up=up->parent;
+    if(up&&keeps_depth(up->style)&&up->space->kind==SPACE_MOVE&&up->space->box==up&&up->space->full&&b->space==up->inside){memcpy(m,up->space->full,sizeof(m));n->parent=up->space->parent;n->deep=1;}
+    if(up&&up->style->perspective.t==CSS_LEN){
+        double q[16],d=css_len(&up->style->perspective,0);css_mat_one(q);q[11]=-1/(d<1?1:d);const css_pos_list_t *o=up->style->perspective_origin;
+        around(m,up->ax+(o?css_len(&o->x,up->w):up->w/2),up->ay+(o?css_len(&o->y,up->h):up->h/2),0,q);
     }
-    double ox=x+(s->origin_set?css_len(&s->origin_x,w):w/2),oy=y+(s->origin_set?css_len(&s->origin_y,h):h/2);
-    *out=web_matrix_mul(web_matrix_mul((web_matrix_t){1,0,0,1,ox,oy},m),(web_matrix_t){1,0,0,1,-ox,-oy});return 1;
+    around(m,b->ax+(k->origin_set?css_len(&k->origin_x,b->w):b->w/2),b->ay+(k->origin_set?css_len(&k->origin_y,b->h):b->h/2),k->origin_z,own);
+    n->full=WEB_NEW_N(&s->arena,double,16);if(!n->full)return b->space;
+    memcpy(n->full,m,sizeof(m));if(!css_mat_flat(m))n->deep=1;
+    double h[9]={m[0],m[4],m[12],m[1],m[5],m[13],m[3],m[7],m[15]},flat=minor3(h);
+    if(k->backface&&flat*determinant(m)<0)n->away=1;
+    if(fabs(h[6])<1e-12&&fabs(h[7])<1e-12&&h[8]>0){for(int i=0;i<6;i++)h[i]/=h[8];n->own=(web_matrix_t){h[0],h[3],h[1],h[4],h[2],h[5]};}
+    else{n->warp=1;memcpy(n->plane,h,sizeof(h));}
+    return n;
 }
 static int moved(const css_style_t *s){return s->transform||s->translate||s->rotate||s->scale;}
-static int grouped(const css_style_t *s){return s->opacity<1||s->filter||s->blend||s->mask_image||s->clip_path||s->backdrop;}
 static void add_kid(web_scene_t *s,web_layer_t *up,web_layer_t *k){
     if(up->kid_count==up->kid_capacity){
         uint32_t c=up->kid_capacity?up->kid_capacity*2:4;web_layer_t **n=WEB_NEW_N(&s->arena,web_layer_t *,c);if(!n)return;
@@ -69,11 +86,12 @@ static void prepare(web_scene_t *s,web_box_t *b,float px,float py,around_t a){
     web_layer_t *l=NULL;around_t in=a;
     if(!b->is_root){
         int placed=k->position!=CSS_STATIC,item=b->parent&&(b->parent->inner==BOX_FLEX||b->parent->inner==BOX_GRID);
-        int mv=moved(k)&&!line,group=grouped(k),top=mv||group||k->isolation||k->will_change||(k->contain&1)||k->position==CSS_FIXED||k->position==CSS_STICKY||((placed||item)&&k->z_set);
+        const web_box_t *up=b->parent;while(up&&!up->node&&!up->is_root)up=up->parent;
+        int among=!line&&up&&!up->is_root&&keeps_depth(up->style),mv=(moved(k)||k->backface||k->keep_3d)&&!line,group=grouped(k),top=mv||group||k->perspective.t==CSS_LEN||k->isolation||k->will_change||(k->contain&1)||k->position==CSS_FIXED||k->position==CSS_STICKY||((placed||item)&&k->z_set);
         if(k->position==CSS_ABSOLUTE)b->space=a.absolute;else if(k->position==CSS_FIXED)b->space=a.fixed;
         if(placed||top){
             l=WEB_NEW(&s->arena,web_layer_t);if(!l)return;
-            l->box=b;l->up=a.sc;l->stacking=(uint8_t)top;l->effect=(uint8_t)group;l->z=b->top?INT_MAX-100000+(int)b->top:k->z_set&&(placed||item)?k->z_index:0;l->line=(uint8_t)line;b->layer=l;add_kid(s,a.sc,l);
+            l->box=b;l->up=a.sc;l->stacking=(uint8_t)top;l->effect=(uint8_t)group;l->z=b->top?INT_MAX-100000+(int)b->top:k->z_set&&(placed||item)?k->z_index:0;l->line=(uint8_t)line;l->apart=(uint8_t)(among&&mv);b->layer=l;add_kid(s,a.sc,l);
             if(top)in.sc=l;
             if(line)for(web_box_t *q=b->parent;q;q=q->parent)if(q->inner!=BOX_INLINE){q->layered=1;break;}
         }
@@ -82,7 +100,7 @@ static void prepare(web_scene_t *s,web_box_t *b,float px,float py,around_t a){
             if(n!=b->space){n->y0=v[0].t==CSS_AUTO?-FAR:b->ay+css_len(&v[0],0);n->x1=v[1].t==CSS_AUTO?FAR:b->ax+css_len(&v[1],0);n->y1=v[2].t==CSS_AUTO?FAR:b->ay+css_len(&v[2],0);n->x0=v[3].t==CSS_AUTO?-FAR:b->ax+css_len(&v[3],0);b->space=n;}
         }
         if(k->position==CSS_STICKY&&!line)b->space=space_new(s,SPACE_STICKY,b->space,b);
-        if(mv){web_space_node_t *n=space_new(s,SPACE_MOVE,b->space,b);if(n!=b->space&&transform_of(k,b->ax,b->ay,b->w,b->h,&n->own))b->space=n;}
+        if(mv)b->space=space_move(s,b);
         b->inside=b->space;
         if(clips(s,b)){
             web_space_node_t *n=space_new(s,SPACE_CLIP,b->space,b);float x=b->ax+b->border[3],y=b->ay+b->border[0],w=b->w-b->border[1]-b->border[3],h=b->h-b->border[0]-b->border[2];
@@ -99,8 +117,8 @@ static void prepare(web_scene_t *s,web_box_t *b,float px,float py,around_t a){
         }
         if(l)l->space=b->space;
         in.flow=b->inside;
-        if(placed||mv||k->filter||k->backdrop||k->will_change||(k->contain&1))in.absolute=b->inside;
-        if(mv||k->filter||k->backdrop||k->will_change||(k->contain&1))in.fixed=b->inside;
+        if(placed||mv||k->perspective.t==CSS_LEN||k->filter||k->backdrop||k->will_change||(k->contain&1))in.absolute=b->inside;
+        if(mv||k->perspective.t==CSS_LEN||k->filter||k->backdrop||k->will_change||(k->contain&1))in.fixed=b->inside;
         if(!line)spread(b->ink,k,b->ax,b->ay,b->w,b->h);
         if(b->marker)b->ink[0]-=200;
     }
@@ -177,7 +195,7 @@ static void evaluate(web_paint_t *p,web_space_node_t *n){
     switch(n->kind){
     case SPACE_PAGE:case SPACE_SCROLL:scrolled(p,n,&x,&y);n->m=web_matrix_mul(n->m,(web_matrix_t){1,0,0,1,-x,-y});if(straight(&n->m)){n->m.e=rint(n->m.e*256)/256;n->m.f=rint(n->m.f*256)/256;}break;
     case SPACE_STICKY:sticky(p,n,&x,&y);n->m=web_matrix_mul(n->m,(web_matrix_t){1,0,0,1,x,y});break;
-    case SPACE_MOVE:n->m=web_matrix_mul(n->m,n->own);break;
+    case SPACE_MOVE:if(n->warp){n->m=(web_matrix_t){p->v->zoom,0,0,p->v->zoom,0,0};n->clip=(web_clip_t){-10000000,-10000000,10000000,10000000,NULL,0};}else n->m=web_matrix_mul(n->m,n->own);break;
     case SPACE_CLIP:{
         int round=0;for(int i=0;i<8;i++)if(n->r[i]>0)round=1;
         float in[4]={n->x0,n->y0,n->x1,n->y1},o[4];device_box(&n->m,in,o);
@@ -283,7 +301,7 @@ static void scrollbars(web_paint_t *p,const web_box_t *b){ /* thin ones over the
         web_path_t q={0};float r[8]={3,3,3,3,3,3,3,3};web_path_round_rect(&q,left,top,i?6:size,i?size:6,r);web_brush_t c=web_brush_color(0x80808080);web_fill_path(p->to,&p->clip,&q,&p->m,0,&c,WEB_OP_OVER);web_path_free(&q);
     }
 }
-static void kids(web_paint_t *p,web_layer_t *l,int below){for(uint32_t i=0;i<l->kid_count;i++)if((l->kids[i]->z<0)==below)draw_layer(p,l->kids[i]);}
+static void kids(web_paint_t *p,web_layer_t *l,int below){for(uint32_t i=0;i<l->kid_count;i++)if((l->kids[i]->z<0)==below&&!l->kids[i]->apart)draw_layer(p,l->kids[i]);}
 /* A box with all it holds: a layer, a float, an inline-block, an item of a flex or grid box. */
 static void draw_context(web_paint_t *p,web_box_t *b,web_layer_t *l){
     if(l&&l->line){
@@ -388,11 +406,107 @@ static void draw_group(web_paint_t *p,web_layer_t *l,const css_style_t *k){
     }
     web_fill_surface(p->to,&c,x0,y0,&s,k->opacity,k->blend);free(own);web_surface_free(&s);
 }
-static void draw_layer(web_paint_t *p,web_layer_t *l){
+static void draw_flat(web_paint_t *p,web_layer_t *l){
     const css_style_t *k=l->box->style;static const css_style_t plain={.opacity=1};
     if(l->effect){if(k->opacity<=0)return;draw_group(p,l,k);}
     else if(l->isolate&&l->stacking)draw_group(p,l,&plain);
     else draw_context(p,l->box,l);
+}
+/* ---- depth ---- */
+/* From pixels of the plane, q of them in one CSS pixel, to pixels of what is around; the other way with `back`. */
+static int plane_of(web_paint_t *p,web_space_node_t *n,double q,double to[9],double back[9]){
+    evaluate(p,n->parent);web_matrix_t m=n->parent->m;const double *h=n->plane;double a[9];
+    for(int c=0;c<3;c++){a[c]=m.a*h[c]+m.c*h[3+c]+m.e*h[6+c];a[3+c]=m.b*h[c]+m.d*h[3+c]+m.f*h[6+c];a[6+c]=h[6+c];}
+    for(int r=0;r<3;r++){a[r*3]/=q;a[r*3+1]/=q;}
+    memcpy(to,a,sizeof(a));double d=minor3(a);if(fabs(d)<1e-14)return 0;
+    if(back){back[0]=(a[4]*a[8]-a[5]*a[7])/d;back[1]=(a[2]*a[7]-a[1]*a[8])/d;back[2]=(a[1]*a[5]-a[2]*a[4])/d;back[3]=(a[5]*a[6]-a[3]*a[8])/d;back[4]=(a[0]*a[8]-a[2]*a[6])/d;back[5]=(a[2]*a[3]-a[0]*a[5])/d;back[6]=(a[3]*a[7]-a[4]*a[6])/d;back[7]=(a[1]*a[6]-a[0]*a[7])/d;back[8]=(a[0]*a[4]-a[1]*a[3])/d;}
+    return 1;
+}
+static int project(const double h[9],double x,double y,double *u,double *v){double w=h[6]*x+h[7]*y+h[8];if(w<1e-6)return 0;*u=(h[0]*x+h[1]*y+h[2])/w;*v=(h[3]*x+h[4]*y+h[5])/w;return 1;}
+static int projected(const double h[9],const float r[4],float o[4]){ /* around a rectangle of the plane; what is behind the eye is cut off */
+    double v[4][3];int any=0;o[0]=o[1]=INFINITY;o[2]=o[3]=-INFINITY;
+    for(int i=0;i<4;i++){double x=r[i==1||i==2?2:0],y=r[i>1?3:1];for(int k=0;k<3;k++)v[i][k]=h[k*3]*x+h[k*3+1]*y+h[k*3+2];}
+    for(int i=0;i<4;i++){
+        const double *a=v[i],*b=v[(i+1)&3];double c[3];const double near=1e-3;
+        for(int side=0;side<2;side++){
+            if(side){if((a[2]>=near)==(b[2]>=near))break;double t=(near-a[2])/(b[2]-a[2]);for(int k=0;k<3;k++)c[k]=a[k]+(b[k]-a[k])*t;}
+            else{if(a[2]<near)continue;memcpy(c,a,sizeof(c));}
+            float x=(float)fmax(-FAR,fmin(FAR,c[0]/c[2])),y=(float)fmax(-FAR,fmin(FAR,c[1]/c[2]));any=1;
+            if(x<o[0])o[0]=x;
+            if(y<o[1])o[1]=y;
+            if(x>o[2])o[2]=x;
+            if(y>o[3])o[3]=y;
+        }
+    }
+    return any;
+}
+static void reach_of(web_paint_t *p,web_layer_t *l,float o[4]){ /* all that is drawn of a layer, in pixels of its plane */
+    use(p,l->space);
+    if(l->ink[0]<l->ink[2]){float q[4];device_box(&p->m,l->ink,q);q[0]=max_f(q[0],(float)p->clip.x0);q[1]=max_f(q[1],(float)p->clip.y0);q[2]=min_f(q[2],(float)p->clip.x1);q[3]=min_f(q[3],(float)p->clip.y1);if(q[0]<q[2]&&q[1]<q[3])join(o,q);}
+    if(l->open)for(uint32_t i=0;i<l->kid_count;i++){
+        web_layer_t *k=l->kids[i];if(k->apart)continue;
+        if(!k->space->warp){reach_of(p,k,o);continue;}
+        float in[4]={INFINITY,INFINITY,-INFINITY,-INFINITY},q[4];double h[9];reach_of(p,k,in);if(in[0]<in[2]&&plane_of(p,k->space,p->v->zoom,h,NULL)&&projected(h,in,q))join(o,q);
+    }
+}
+static uint32_t between(uint32_t a,uint32_t b,uint32_t t){ /* t: 0..256 */
+    uint32_t x=(((a&0xff00ff)*(256-t)+(b&0xff00ff)*t)>>8)&0xff00ff,y=((a>>8&0xff00ff)*(256-t)+(b>>8&0xff00ff)*t)&0xff00ff00;return x|y;
+}
+static void draw_plane(web_paint_t *p,web_layer_t *l){ /* as a picture that is put where the eye sees it */
+    web_space_node_t *n=l->space;double h[9],back[9];float in[4]={INFINITY,INFINITY,-INFINITY,-INFINITY},o[4];double zoom=p->v->zoom,q=zoom;
+    if(!plane_of(p,n,zoom,h,back))return;
+    use(p,n->parent);web_clip_t clip=web_clip_rect(p->clip,p->to->x,p->to->y,p->to->x+p->to->width,p->to->y+p->to->height);if(web_clip_empty(&clip))return;
+    reach_of(p,l,in);if(in[0]>=in[2])return;
+    for(int i=0;i<4;i++)in[i]+=i<2?-1:1;
+    if(!projected(h,in,o))return;
+    clip=web_clip_rect(clip,(int)floorf(o[0]),(int)floorf(o[1]),(int)ceilf(o[2])+1,(int)ceilf(o[3])+1);if(web_clip_empty(&clip))return;
+    { /* only the part that is seen, as fine as it is seen */
+        float r[4]={(float)clip.x0-1,(float)clip.y0-1,(float)clip.x1+1,(float)clip.y1+1},s[4]={INFINITY,INFINITY,-INFINITY,-INFINITY};int all=1;double area=0;
+        for(int i=0;i<4;i++){double u,v;if(!project(back,r[i&1?2:0],r[i&2?3:1],&u,&v)){all=0;break;}float k[4]={(float)u,(float)v,(float)u,(float)v};join(s,k);}
+        if(all){for(int i=0;i<2;i++){in[i]=max_f(in[i],s[i]-2);in[i+2]=min_f(in[i+2],s[i+2]+2);}if(in[0]>=in[2]||in[1]>=in[3])return;}
+        for(int i=0;i<5;i++){double x=i==4?(in[0]+in[2])/2:in[i&1?2:0],y=i==4?(in[1]+in[3])/2:in[i&2?3:1],u,v,a,b,c,d;if(project(h,x,y,&u,&v)&&project(h,x+1,y,&a,&b)&&project(h,x,y+1,&c,&d))area=fmax(area,fmax(hypot(a-u,b-v),hypot(c-u,d-v)));}
+        double k=area<=0?1:area<0.25?0.25:area<0.6?0.5:area<1.3?1:2,w=(in[2]-in[0])*k,t=(in[3]-in[1])*k;if(w>6000)k*=6000/w;
+        if(t>6000)k*=6000/t;
+        q=zoom*k;for(int i=0;i<4;i++)in[i]*=(float)k;
+    }
+    int x0=(int)floorf(in[0]),y0=(int)floorf(in[1]),x1=(int)ceilf(in[2]),y1=(int)ceilf(in[3]);web_surface_t s,t;if(x1<=x0||y1<=y0||!plane_of(p,n,q,h,back)||!web_surface_init(&s,x1-x0,y1-y0))return;
+    s.x=x0;s.y=y0;web_paint_t outer=*p;p->to=&s;p->base=n;p->base_clip=(web_clip_t){x0,y0,x1,y1,NULL,0};p->s->serial++;n->serial=p->s->serial;n->m=(web_matrix_t){q,0,0,q,0,0};n->clip=p->base_clip;
+    draw_flat(p,l);
+    p->to=outer.to;p->base=outer.base;p->base_clip=outer.base_clip;p->s->serial++;if(p->base){p->base->serial=p->s->serial;p->base->clip=p->base_clip;}
+    if(web_surface_init(&t,clip.x1-clip.x0,clip.y1-clip.y0)){
+        t.x=clip.x0;t.y=clip.y0;
+        for(int y=0;y<t.height;y++){
+            uint32_t *row=t.px+(size_t)y*(size_t)t.stride;double fy=clip.y0+y+0.5,fx=clip.x0+0.5,a=back[0]*fx+back[1]*fy+back[2],b=back[3]*fx+back[4]*fy+back[5],w=back[6]*fx+back[7]*fy+back[8];
+            for(int x=0;x<t.width;x++,a+=back[0],b+=back[3],w+=back[6]){
+                if(w<1e-9)continue;
+                double u=a/w-x0-0.5,v=b/w-y0-0.5;if(u<=-1||v<=-1||u>=s.width||v>=s.height)continue;
+                int i=(int)floor(u),j=(int)floor(v);uint32_t du=(uint32_t)((u-i)*256),dv=(uint32_t)((v-j)*256);
+#define AT(c,r) ((c)<0||(r)<0||(c)>=s.width||(r)>=s.height?0:s.px[(size_t)(r)*(size_t)s.stride+(size_t)(c)])
+                row[x]=between(between(AT(i,j),AT(i+1,j),du),between(AT(i,j+1),AT(i+1,j+1),du),dv);
+#undef AT
+            }
+        }
+        web_fill_surface(p->to,&clip,clip.x0,clip.y0,&t,1,WEB_OP_OVER);web_surface_free(&t);
+    }
+    web_surface_free(&s);
+}
+static void draw_one(web_paint_t *p,web_layer_t *l){if(l->space->away)return;if(l->space->warp)draw_plane(p,l);else draw_flat(p,l);}
+typedef struct { web_layer_t *layer; double depth; unsigned order; } plane_t;
+static int by_depth(const void *a,const void *b){const plane_t *p=a,*q=b;if(fabs(p->depth-q->depth)>1e-3)return p->depth<q->depth?-1:1;return p->order<q->order?-1:1;}
+static int has_apart(const web_layer_t *l){for(uint32_t i=0;i<l->kid_count;i++)if(l->kids[i]->apart)return 1;return 0;}
+static void planes(web_layer_t *l,plane_t **v,unsigned *n,unsigned *room){ /* of a 3D context, in the order of drawing */
+    for(uint32_t i=0;i<l->kid_count;i++)if(l->kids[i]->apart&&l->kids[i]->z<0)planes(l->kids[i],v,n,room);
+    if(*n==*room){unsigned c=*room?*room*2:16;plane_t *k=realloc(*v,c*sizeof(*k));if(!k)return;*v=k;*room=c;}
+    double z=0;const double *m=l->space->kind==SPACE_MOVE?l->space->full:NULL;
+    if(m){double x=l->box->ax+l->box->w/2,y=l->box->ay+l->box->h/2,w=m[3]*x+m[7]*y+m[15];z=m[2]*x+m[6]*y+m[14];if(w>1e-6)z/=w;}
+    (*v)[*n]=(plane_t){l,z,*n};++*n;
+    for(uint32_t i=0;i<l->kid_count;i++)if(l->kids[i]->apart&&l->kids[i]->z>=0)planes(l->kids[i],v,n,room);
+}
+static void draw_layer(web_paint_t *p,web_layer_t *l){
+    if(!has_apart(l)){draw_one(p,l);return;}
+    plane_t *v=NULL;unsigned n=0,room=0;planes(l,&v,&n,&room);if(n)qsort(v,n,sizeof(*v),by_depth);
+    for(unsigned i=0;i<n;i++)draw_one(p,v[i].layer);
+    free(v);
 }
 static void start(web_paint_t *p,web_scene_t *s,web_surface_t *to,const web_clip_t *clip,const web_look_t *v){
     web_clip_t all=to?(web_clip_t){to->x,to->y,to->x+to->width,to->y+to->height,NULL,0}:(web_clip_t){-10000000,-10000000,10000000,10000000,NULL,0};
@@ -457,17 +571,31 @@ static int probe_blocks(probe_t *h,web_box_t *b){
     return 0;
 }
 static int probe_context(probe_t *h,web_box_t *b,web_layer_t *l){
-    if(l)for(uint32_t i=l->kid_count;i--;)if(l->kids[i]->z>=0&&probe_layer(h,l->kids[i]))return 1;
+    if(l)for(uint32_t i=l->kid_count;i--;)if(l->kids[i]->z>=0&&!l->kids[i]->apart&&probe_layer(h,l->kids[i]))return 1;
     if(l&&l->line){web_box_t *c=(web_box_t *)(uintptr_t)container_of(b);if(c&&probe_lines(h,c,l))return 1;}
     else if(probe_contents(h,b)||probe_floats(h,b)||probe_blocks(h,b))return 1;
-    if(l)for(uint32_t i=l->kid_count;i--;)if(l->kids[i]->z<0&&probe_layer(h,l->kids[i]))return 1;
+    if(l)for(uint32_t i=l->kid_count;i--;)if(l->kids[i]->z<0&&!l->kids[i]->apart&&probe_layer(h,l->kids[i]))return 1;
     return !(l&&l->line)&&!b->is_root&&takes(b)&&inside(h,b->space,b->ax,b->ay,b->w,b->h)?found(h,b,b->space):0;
 }
-static int probe_layer(probe_t *h,web_layer_t *l){
+static int probe_flat(probe_t *h,web_layer_t *l){
     if(l->box->style->clip_path&&l->effect){
         float x,y,w,t;place_of(l,&x,&y,&w,&t);web_path_t p={0};clip_shape(l->box->style,x,y,w,t,&p);use(&h->p,l->space);int in=web_path_contains(&p,&h->p.m,(float)h->x,(float)h->y,0);web_path_free(&p);if(!in)return 0;
     }
     return probe_context(h,l->box,l);
+}
+static int probe_one(probe_t *h,web_layer_t *l){
+    if(l->space->away)return 0;
+    if(!l->space->warp)return probe_flat(h,l);
+    double to[9],back[9],x=h->x,y=h->y;use(&h->p,l->space->parent);const web_clip_t *c=&h->p.clip;int px=(int)floor(x),py=(int)floor(y);
+    if(px<c->x0||px>=c->x1||py<c->y0||py>=c->y1||!plane_of(&h->p,l->space,h->p.v->zoom,to,back)||!project(back,x,y,&h->x,&h->y))return 0;
+    if(probe_flat(h,l))return 1; /* the point stays in the plane where it was found */
+    h->x=x;h->y=y;return 0;
+}
+static int probe_layer(probe_t *h,web_layer_t *l){
+    if(!has_apart(l))return probe_one(h,l);
+    plane_t *v=NULL;unsigned n=0,room=0;planes(l,&v,&n,&room);if(n)qsort(v,n,sizeof(*v),by_depth);
+    int hit=0;while(n&&!hit)hit=probe_one(h,v[--n].layer);
+    free(v);return hit;
 }
 static void letter_at(probe_t *h,const web_box_t *c,web_text_place_t *o){ /* the letter nearest to the point in the lines of a block */
     use(&h->p,c->inside);web_matrix_t i;double px,py;if(!web_matrix_invert(h->p.m,&i))return;
@@ -506,10 +634,13 @@ int web_scene_hit(web_scene_t *s,const web_look_t *v,float x,float y,web_hit_t *
     }
     finish(&h.p);return o->box!=NULL;
 }
+static void outward(web_paint_t *p,web_space_node_t *n,float r[4]){ /* from pixels of the plane that n is in to those of the window */
+    for(;n;n=n->parent)if(n->kind==SPACE_MOVE&&n->warp){double h[9];float o[4];if(plane_of(p,n,p->v->zoom,h,NULL)&&projected(h,r,o))memcpy(r,o,sizeof(o));}
+}
 int web_scene_rect(web_scene_t *s,const web_look_t *v,const web_box_t *b,web_rect_t *o){
     web_paint_t p;start(&p,s,NULL,NULL,v);const web_box_t *c=container_of(b);float r[4]={INFINITY,INFINITY,-INFINITY,-INFINITY};int any=0;if(!c)return 0;
-    if(c==b){float q[4]={b->ax,b->ay,b->ax+b->w,b->ay+b->h};use(&p,b->space);device_box(&p.m,q,r);any=1;}
-    else{use(&p,c->inside);for(uint32_t i=0;i<c->frag_count;i++)if(c->frags[i].box==b){const web_frag_t *f=&c->frags[i];float q[4]={c->ax+f->x,c->ay+f->y,c->ax+f->x+f->w,c->ay+f->y+f->h},d[4];device_box(&p.m,q,d);join(r,d);any=1;}}
+    if(c==b){float q[4]={b->ax,b->ay,b->ax+b->w,b->ay+b->h};use(&p,b->space);device_box(&p.m,q,r);outward(&p,b->space,r);any=1;}
+    else{use(&p,c->inside);for(uint32_t i=0;i<c->frag_count;i++)if(c->frags[i].box==b){const web_frag_t *f=&c->frags[i];float q[4]={c->ax+f->x,c->ay+f->y,c->ax+f->x+f->w,c->ay+f->y+f->h},d[4];device_box(&p.m,q,d);outward(&p,c->inside,d);join(r,d);any=1;}}
     finish(&p);if(!any)return 0;
     *o=(web_rect_t){r[0]/v->zoom,r[1]/v->zoom,(r[2]-r[0])/v->zoom,(r[3]-r[1])/v->zoom};return 1;
 }

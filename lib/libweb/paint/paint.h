@@ -44,11 +44,14 @@ uint32_t web_field_in_line(web_fonts_t *,const web_field_text_t *,unsigned line,
 typedef struct web_space_node {
     struct web_space_node *parent; uint8_t kind; const web_box_t *box; web_matrix_t own; float x0,y0,x1,y1,r[8]; /* clips: the rectangle and its corners */
     uint32_t serial; web_matrix_t m; web_clip_t clip;
+    /* A move out of the plane. full: from its plane to the one of `parent`, which is around all of the 3D context; warp: `plane` (row by row, from x, y, 1)
+       takes the place of own, and what is drawn in the plane is put on the parent as a picture; away: its back is seen and hidden. */
+    uint8_t deep,warp,away; double *full,plane[9];
 } web_space_node_t;
 typedef struct web_layer {
     web_box_t *box; struct web_layer *up; /* the stacking context around */
     struct web_layer **kids; uint32_t kid_count,kid_capacity; web_space_node_t *space;
-    int z; uint8_t stacking,effect,open,isolate,line; float ink[4]; /* open: some content is drawn elsewhere, ink doesn't tell where; line: of an inline box */
+    int z; uint8_t stacking,effect,open,isolate,line,apart; float ink[4]; /* open: some content is drawn elsewhere, ink doesn't tell where; line: of an inline box; apart: has a depth of its own among the others in the 3D context of its parent */
 } web_layer_t;
 struct web_scene {
     web_tree_t *tree; const web_painter_t *painter; web_arena_t arena; web_layer_t *root; web_space_node_t *window,*page;
