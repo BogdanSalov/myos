@@ -80,7 +80,7 @@ void web_draw_marker(web_paint_t *,const web_box_t *);
 web_brush_t web_gradient(const css_image_t *,float x,float y,float w,float h,float k,const web_matrix_t *m,uint32_t *table);
 /* A drawing of its own from a file, or the one of an inline <svg>: made once with its styles, drawn at any size. */
 typedef struct web_svg web_svg_t;
-web_svg_t *web_svg_build(css_styler_t *,const lxb_dom_node_t *,const css_style_t *,web_arena_t *); /* for an element of the page; the children of it are styled here */
+web_svg_t *web_svg_build(css_styler_t *,const lxb_dom_node_t *,const css_style_t *,web_arena_t *,const web_host_t *); /* for an element of the page; the children of it are styled here; host: NULL for a file, it takes nothing from others */
 /* A <filter> of the document of `n`, for url(#id). box: of the element, in the units that the matrix turns into pixels. */
 typedef struct web_svg_filter web_svg_filter_t;
 web_svg_filter_t *web_svg_filter_find(const lxb_dom_node_t *n,const char *url,web_arena_t *);

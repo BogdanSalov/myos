@@ -248,6 +248,9 @@ static int natural_node(void *x,const web_node_t *n,const char *url,float *w,flo
     return ok;
 }
 static int natural_url(void *x,const char *url,float *w,float *h,float *r){*w=*h=0;return size_of(web_page_picture(x,url,NULL),w,h,r);}
+static const web_svg_t *drawing_of(void *x,const char *url){ /* only files of the same origin */
+    web_page_t *p=x;char *u=web_url_resolve(p->base,url);web_picture_t *k=u&&web_page_same_origin(p,u)?web_page_picture(p,u,NULL):NULL;free(u);return k&&k->state==1?k->svg:NULL;
+}
 static web_image_t *surface_image(web_image_t *i,const web_surface_t *s){if(i->half){web_image_free(i->half);free(i->half);i->half=NULL;}i->width=s->width;i->height=s->height;i->px=s->px;return s->stride==s->width?i:NULL;}
 static web_image_t *image_of(void *x,const web_node_t *n,const char *url,int w,int h){
     web_page_t *p=x;web_picture_t *k=NULL;web_extra_t *e=web_extra_of(n);
@@ -275,7 +278,7 @@ void web_page_open(web_page_t *p,const char *data,size_t n,const char *type,cons
     if(p->up&&web_url_is(p->url,"about")){free(p->base);p->base=strdup(p->up->base);if(p->up->csp.text)web_csp_add(&p->csp,p->up->csp.text,p->up->csp.length);}
     if(!p->up)web_view_committed(p->view,p);
     p->fonts=web_fonts_create();for(size_t i=0;i<p->engine->font_count;i++)web_fonts_install(p->fonts,p->engine->fonts[i].data,p->engine->fonts[i].size);
-    p->host=(web_host_t){.ctx=p,.width=width_of,.metrics=metrics_of,.natural=natural_node,.control_text=web_field_shown,.top=web_top_place};p->painter=(web_painter_t){.ctx=p,.fonts=p->fonts,.image=image_of,.natural=natural_url,.scroll=scroll_of,.control=web_field_control};
+    p->host=(web_host_t){.ctx=p,.width=width_of,.metrics=metrics_of,.natural=natural_node,.drawing=drawing_of,.control_text=web_field_shown,.top=web_top_place};p->painter=(web_painter_t){.ctx=p,.fonts=p->fonts,.image=image_of,.natural=natural_url,.scroll=scroll_of,.control=web_field_control};
     p->document=lxb_html_document_create();if(!p->document)return;
     p->document->dom_document.user=p;p->create=p->document->dom_document.create_interface;p->document->dom_document.create_interface=made;
     char *text=NULL;size_t size=0;const char *t=p->type?p->type:"";

@@ -280,7 +280,7 @@ static void element(build_t *b,web_box_t *parent,const lxb_dom_node_t *n,const c
     web_box_append(parent,x);remember(b->t,n,x);
     int kind=replaced(b,x,n);
     for(const css_filter_t *f=s->filter;f;f=f->next)if(f->fn==CSS_F_URL)x->svg_filter=web_svg_filter_find(n,f->url,&b->t->arena);
-    if(kind==1){x->inner=BOX_REPLACED;x->bfc=1;if(n->local_name==LXB_TAG_SVG)x->svg=web_svg_build(b->s,n,s,&b->t->arena);if(n->local_name==LXB_TAG_VIDEO||n->local_name==LXB_TAG_AUDIO){const css_context_t *q=css_styler_context(b->s);if(q->shadow&&q->shadow(n))children(b,x,n,s);}goto out;} /* the buttons of a player */
+    if(kind==1){x->inner=BOX_REPLACED;x->bfc=1;if(n->local_name==LXB_TAG_SVG)x->svg=web_svg_build(b->s,n,s,&b->t->arena,b->t->host);if(n->local_name==LXB_TAG_VIDEO||n->local_name==LXB_TAG_AUDIO){const css_context_t *q=css_styler_context(b->s);if(q->shadow&&q->shadow(n))children(b,x,n,s);}goto out;} /* the buttons of a player */
     if(kind==2){size_t m;const char *alt=css_attr(n,n->local_name==LXB_TAG_IMG?"alt":"value",&m);if(x->is_inline&&s->display==CSS_D_INLINE)x->inner=BOX_INLINE;text_box(b,x,s,NULL,alt,m);x->bfc=(uint8_t)makes_bfc(x);goto out;}
     x->control=(uint8_t)control_of(n);
     if(x->control){

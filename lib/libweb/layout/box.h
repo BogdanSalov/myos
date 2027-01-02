@@ -12,6 +12,7 @@ typedef struct {
     void (*metrics)(void *,const css_style_t *,float *ascent,float *descent,float *line,float *x_height);
     /* Natural size of an image, canvas or video; 0 when it is not known (yet). */
     int (*natural)(void *,const lxb_dom_node_t *,const char *url,float *w,float *h);
+    const struct web_svg *(*drawing)(void *,const char *url); /* another SVG file with parts for <use>; NULL: not there (yet) */
     /* The text a form control shows (malloc), NULL: what its attributes say. */
     char *(*control_text)(void *,const lxb_dom_node_t *);
     /* The place of an element in the top layer, from 1; 0: it isn't there. */

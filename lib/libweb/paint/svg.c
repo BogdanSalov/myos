@@ -23,7 +23,7 @@ struct node {
     float view[4]; uint8_t align,slice,scaled; /* of a marker */
 };
 struct web_svg { web_arena_t own; css_styler_t *styler; css_sheet_t **sheets; size_t sheet_count; lxb_html_document_t *doc; node_t *root; float w,h,view[4]; uint8_t has_w,has_h,has_view,align,slice,pct; };
-typedef struct { css_styler_t *s; web_arena_t *a; const lxb_dom_node_t *top; float vw,vh; int depth; unsigned count; const lxb_dom_node_t *busy[16]; unsigned busy_count; } make_t;
+typedef struct { css_styler_t *s; web_arena_t *a; const lxb_dom_node_t *top; const web_host_t *host; float vw,vh; int depth; unsigned count; const lxb_dom_node_t *busy[16]; unsigned busy_count; } make_t;
 
 /* ---- attributes ---- */
 static const char *attr(const lxb_dom_node_t *n,const char *name,size_t *k){*k=0;return css_attr(n,name,k);}
@@ -241,12 +241,17 @@ static node_t *element(make_t *c,const lxb_dom_node_t *n,const css_style_t *up,i
         o->m=web_matrix_mul(o->m,(web_matrix_t){1,0,0,1,x,y});c->vw=w;c->vh=h;if(view_of(n,view)){aspect(n,&a,&z);o->m=web_matrix_mul(o->m,fit(view,a,z,w,h));c->vw=view[2];c->vh=view[3];}
         o->first=children(c,n,s);c->vw=kw;c->vh=kh;
     }else if(tag_is(n,"use")){
-        v=href_of(n,&k);const lxb_dom_node_t *t=v&&k>1&&*v=='#'?by_id(c,v+1,k-1):NULL;
+        v=href_of(n,&k);const lxb_dom_node_t *t=v&&k>1&&*v=='#'?by_id(c,v+1,k-1):NULL,*top=c->top;css_styler_t *own=c->s;const char *part=v&&!t?memchr(v,'#',k):NULL;
+        if(part&&part>v&&c->host&&c->host->drawing){ /* of another file, with the styles of that one */
+            char *u=web_arena_strndup(c->a,v,(size_t)(part-v));const web_svg_t *g=u?c->host->drawing(c->host->ctx,u):NULL;
+            if(g&&g->doc){c->top=lxb_dom_interface_node(g->doc);t=by_id(c,part+1,k-(size_t)(part+1-v));if(t)c->s=g->styler;else c->top=top;}
+        }
         if(t&&begin(c,t)){
             float kw=c->vw,kh=c->vh;o->m=web_matrix_mul(o->m,(web_matrix_t){1,0,0,1,number(n,"x",c->vw,em,0),number(n,"y",c->vh,em,0)});
             if(tag_is(t,"symbol")||tag_is(t,"svg")){c->vw=number(n,"width",c->vw,em,c->vw);c->vh=number(n,"height",c->vh,em,c->vh);}
-            css_styler_leave(c->s,n);enter_around(c,t,1);o->first=element(c,t,s,1);enter_around(c,t,0);css_styler_enter(c->s,n);c->vw=kw;c->vh=kh;c->busy_count--;
+            css_styler_leave(own,n);enter_around(c,t,1);o->first=element(c,t,s,1);enter_around(c,t,0);css_styler_enter(own,n);c->vw=kw;c->vh=kh;c->busy_count--;
         }
+        c->top=top;c->s=own;
     }else if(tag_is(n,"text")){unsigned cap=0;int space=1;o->type=NODE_TEXT;spans(c,n,s,o,&cap,&space);}
     else if(tag_is(n,"image")){v=href_of(n,&k);o->type=NODE_IMAGE;if(v)o->href=web_arena_strndup(c->a,v,k);o->x=number(n,"x",c->vw,em,0);o->y=number(n,"y",c->vh,em,0);o->w=number(n,"width",c->vw,em,0);o->h=number(n,"height",c->vh,em,0);aspect(n,&o->align,&o->slice);}
     else if(tag_is(n,"path")||tag_is(n,"rect")||tag_is(n,"circle")||tag_is(n,"ellipse")||tag_is(n,"line")||tag_is(n,"polygon")||tag_is(n,"polyline")){
@@ -260,10 +265,10 @@ static node_t *element(make_t *c,const lxb_dom_node_t *n,const css_style_t *up,i
     if((v=attr(n,"mask",&k)))o->mask=reference(c,v,k,"mask",s,&found);
     css_styler_leave(c->s,n);c->depth--;return o;
 }
-web_svg_t *web_svg_build(css_styler_t *s,const lxb_dom_node_t *n,const css_style_t *style,web_arena_t *a){
+web_svg_t *web_svg_build(css_styler_t *s,const lxb_dom_node_t *n,const css_style_t *style,web_arena_t *a,const web_host_t *host){
     web_svg_t *g=WEB_NEW(a,web_svg_t);if(!g)return NULL;
     const lxb_dom_node_t *top=n;while(top->parent)top=top->parent;
-    make_t c={.s=s,.a=a,.top=top};size_t k;const char *v=attr(n,"width",&k);g->w=length_of(v,k,0,16,-1);g->has_w=v&&g->w>=0&&!memchr(v,'%',k);v=attr(n,"height",&k);g->h=length_of(v,k,0,16,-1);g->has_h=v&&g->h>=0&&!memchr(v,'%',k);
+    make_t c={.s=s,.a=a,.top=top,.host=host};size_t k;const char *v=attr(n,"width",&k);g->w=length_of(v,k,0,16,-1);g->has_w=v&&g->w>=0&&!memchr(v,'%',k);v=attr(n,"height",&k);g->h=length_of(v,k,0,16,-1);g->has_h=v&&g->h>=0&&!memchr(v,'%',k);
     g->has_view=(uint8_t)view_of(n,g->view);aspect(n,&g->align,&g->slice);
     c.vw=g->has_view?g->view[2]:g->has_w?g->w:css_is_len(&style->width)&&!css_has_pct(&style->width)?css_len(&style->width,0):300;c.vh=g->has_view?g->view[3]:g->has_h?g->h:css_is_len(&style->height)&&!css_has_pct(&style->height)?css_len(&style->height,0):150;
     g->root=WEB_NEW(a,node_t);if(!g->root)return NULL;
@@ -292,7 +297,7 @@ web_svg_t *web_svg_parse(const char *text,size_t n){
     if(!st){lxb_html_document_destroy(d);return NULL;}
     for(const lxb_dom_node_t *k=find_tag(top,LXB_TAG_STYLE,NULL);k;k=find_tag(top,LXB_TAG_STYLE,k)){size_t m=0;lxb_char_t *t=lxb_dom_node_text_content((lxb_dom_node_t *)(uintptr_t)k,&m);css_sheet_t *q=t?css_sheet_parse((const char *)t,m,NULL):NULL;if(q&&!WEB_GROW(sheets,cap,count+1)){sheets[count++]=q;css_styler_add(st,q,NULL,NULL);}else css_sheet_free(q);}
     css_styler_finish(st);size_t k=0;const char *in=css_attr(svg,"style",&k);css_style_t *base=css_styler_style(st,svg,0,css_styler_initial(st),in,k,&own);
-    if(base){css_styler_enter(st,svg);g=web_svg_build(st,svg,base,&own);css_styler_leave(st,svg);}
+    if(base){css_styler_enter(st,svg);g=web_svg_build(st,svg,base,&own,NULL);css_styler_leave(st,svg);}
     if(!g){css_styler_destroy(st);for(size_t i=0;i<count;i++)css_sheet_free(sheets[i]);free(sheets);lxb_html_document_destroy(d);web_arena_free(&own);return NULL;}
     g->own=own;g->styler=st;g->sheets=sheets;g->sheet_count=count;g->doc=d;return g;
 }
