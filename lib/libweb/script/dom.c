@@ -571,7 +571,9 @@ FN(pick){WEB_SCRIPT(c);NODE_ARG(0,k);if(web_date_kind(k))web_date_pick(page_of(k
 FN(find_text){WEB_SCRIPT(c);size_t z;const char *t=web_str(c,ARG(0),&z);if(!t)return JS_EXCEPTION;int k=web_page_find(s->page,t,(int)web_num(c,ARG(1),0));JS_FreeCString(c,t);DONE(JS_NewBool(c,k));}
 FN(field_command){WEB_SCRIPT(c);NODE_ARG(0,k);if(!web_field(k)||!web_field_editable(k))return JS_FALSE;size_t z;const char *t=web_str(c,ARG(2),&z);if(!t)return JS_EXCEPTION;web_field_command(page_of(k),k,(int)web_num(c,ARG(1),0),t);JS_FreeCString(c,t);DONE(JS_TRUE);}
 FN(active_node){WEB_SCRIPT(c);NODE_ARG(0,k);web_page_t *q=page_of(k);return web_wrap(c,q->focus?q->focus:web_page_body(q));}
-FN(visible_text){WEB_SCRIPT(c);NODE_ARG(0,k);web_page_t *q=page_of(k);web_page_update(q);char *t=web_visible_text(q,k);if(!t)return JS_ThrowOutOfMemory(c);return web_take_str(c,t);}
+static int shown(const web_page_t *p,const web_node_t *n){if(web_tree_box(p->tree,n))return 1;for(const web_node_t *k=n->first_child;k;k=k->next)if(shown(p,k))return 1;return 0;}
+FN(visible_text){WEB_SCRIPT(c);NODE_ARG(0,k);web_page_t *q=page_of(k);web_page_update(q);char *t;if(!shown(q,k)){size_t z;lxb_char_t *all=lxb_dom_node_text_content(k,&z);JSValue r=JS_NewStringLen(c,all?(const char *)all:"",all?z:0);if(all)lxb_dom_document_destroy_text(k->owner_document,all);return r;} /* not on the screen: all of its text */
+    t=web_visible_text(q,k);if(!t)return JS_ThrowOutOfMemory(c);return web_take_str(c,t);}
 /* The selection: [node, offset, node, offset] as in the DOM. */
 static int32_t point_out(const web_point_t *q){if(!q->node||!is_text(q->node))return (int32_t)q->at;const lexbor_str_t *t=&((const lxb_dom_character_data_t *)q->node)->data;return units_at((const char *)t->data,t->length,q->at);}
 FN(get_selection){WEB_SCRIPT(c);if(!p->anchor.node||!p->caret.node)return JS_NULL;JSValue r=JS_NewArray(c);JS_SetPropertyUint32(c,r,0,web_wrap(c,(web_node_t *)(uintptr_t)p->anchor.node));JS_SetPropertyUint32(c,r,1,JS_NewInt32(c,point_out(&p->anchor)));JS_SetPropertyUint32(c,r,2,web_wrap(c,(web_node_t *)(uintptr_t)p->caret.node));JS_SetPropertyUint32(c,r,3,JS_NewInt32(c,point_out(&p->caret)));return r;}

@@ -159,9 +159,19 @@ static web_control_t state(web_paint_t *p,const web_box_t *b){
     if((!c.text||!*c.text)&&(b->control==CONTROL_TEXT||b->control==CONTROL_TEXTAREA)){free(c.text);c.text=NULL;v=css_attr(n,"placeholder",&k);if(v&&k){c.text=copy(v,k);c.placeholder=1;}}
     return c;
 }
-static float wide(web_fonts_t *f,const css_style_t *s,const char *t,uint32_t n){ /* with everything between the letters */
+static float wide_part(web_fonts_t *f,const css_style_t *s,const char *t,uint32_t n){ /* with everything between the letters */
     float w=web_font_width(f,s,t,n);if(s->letter_spacing!=0||s->word_spacing!=0)for(uint32_t i=0;i<n;i++)if(((unsigned char)t[i]&0xc0)!=0x80)w+=s->letter_spacing+(t[i]==' '?s->word_spacing:0);
     return w;
+}
+/* The stop after `w`, like in Chromium: a stop nearer than half a space is skipped. */
+static float tab_stop(web_fonts_t *f,const css_style_t *s,float w){
+    float space=web_font_width(f,s," ",1),tab=s->tab_size<0?-s->tab_size:s->tab_size*space;if(tab<=0)return w;
+    float to=(floorf(w/tab)+1)*tab;return to-w<space/2?to+tab:to;
+}
+static float wide(web_fonts_t *f,const css_style_t *s,const char *t,uint32_t n){ /* `t` is the start of a line */
+    float w=0;const char *tab;
+    while((tab=memchr(t,'\t',n))){uint32_t k=(uint32_t)(tab-t);w=tab_stop(f,s,w+(k?wide_part(f,s,t,k):0));t+=k+1;n-=k+1;}
+    return n?w+wide_part(f,s,t,n):w;
 }
 static uint32_t after(const char *t,uint32_t i){if(!t[i])return i;i++;while(((unsigned char)t[i]&0xc0)==0x80)i++;return i;}
 void web_field_layout(web_fonts_t *fonts,const web_box_t *b,const web_control_t *c,web_field_text_t *o){
@@ -183,8 +193,8 @@ void web_field_layout(web_fonts_t *fonts,const web_box_t *b,const web_control_t 
         if(wrap&&n&&wide(fonts,s,t+i,n)>w){
             /* the last space that still fits; widths only grow, so halves find the place */
             uint32_t lo=0,hi=n;while(lo<hi){uint32_t m=(lo+hi+1)/2;while(m>lo&&((unsigned char)t[i+m]&0xc0)==0x80)m--;if(m==lo){m=after(t+i,lo);if(m>hi)break;}if(wide(fonts,s,t+i,m)<=w)lo=m;else{hi=m-1;while(hi>lo&&((unsigned char)t[i+hi]&0xc0)==0x80)hi--;}}
-            uint32_t k=lo;while(k&&t[i+k]!=' ')k--;
-            if(k){while(t[i+k]==' ')k++;n=k;}else n=lo?lo:after(t+i,0);
+            uint32_t k=lo;while(k&&t[i+k]!=' '&&t[i+k]!='\t')k--;
+            if(k){while(t[i+k]==' '||t[i+k]=='\t')k++;n=k;}else n=lo?lo:after(t+i,0);
             used=n;
         }
         if(WEB_GROW(o->lines,cap,o->count+1))return;
@@ -242,7 +252,10 @@ static void field_text(web_paint_t *p,const web_box_t *b,const web_control_t *c)
             fill(p,x0,ly,x1,ly+l.ascent+l.descent,c->selected?0xffb4d5feu:0xffdcdcdcu);
         }
         while(n&&t[n-1]=='\n')n--;
-        if(n)letters(p,s,t,n,x+k->x,ly+l.ascent,NULL,ink_of(s));
+        for(uint32_t from=0,to;from<n;from=to+1){
+            const char *tab=memchr(t+from,'\t',n-from);to=tab?(uint32_t)(tab-t):n;
+            if(to>from)letters(p,s,t+from,to-from,x+k->x+(from?wide(p->p->fonts,s,t,from):0),ly+l.ascent,NULL,ink_of(s));
+        }
     }
     if(c->caret&&a==z){float cx=0,cy=0;if(!c->placeholder)web_field_place(p->p->fonts,&l,c->to,&cx,&cy,NULL);else{cx=l.lines[0].x;cy=l.lines[0].y;}fill(p,x+cx,y+cy,x+cx+1,y+cy+l.ascent+l.descent,b->style->caret_set?b->style->caret_color:b->style->color);}
     web_field_text_free(&l);p->clip=keep;

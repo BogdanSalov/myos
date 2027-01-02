@@ -11,7 +11,7 @@
 #include <strings.h>
 
 /* ---- nodes ---- */
-css_media_t web_page_media(const web_page_t *p){return (css_media_t){.width=p->width,.height=p->height,.dppx=p->scale,.scripting=p->script!=NULL,.print=p->printing==2};}
+css_media_t web_page_media(const web_page_t *p){return (css_media_t){.width=p->width,.height=p->height,.dppx=p->scale,.scripting=web_page_talks(p),.print=p->printing==2};}
 web_extra_t *web_extra(web_node_t *n){
     if(n->user)return n->user;
     web_page_t *p=n->type==LXB_DOM_NODE_TYPE_DOCUMENT?((lxb_dom_document_t *)n)->user:n->owner_document->user;if(WEB_GROW(p->extras,p->extra_capacity,p->extra_count+1))return NULL;
@@ -116,7 +116,7 @@ static void arrive(web_page_t *p,web_node_t *n){
     case LXB_TAG_TITLE:if(n->ns==LXB_NS_HTML)web_page_title(p);break;
     default:break;
     }
-    if(p->script)for(const lxb_dom_attr_t *a=((lxb_dom_element_t *)n)->first_attr;a;a=a->next){
+    if(web_page_talks(p))for(const lxb_dom_attr_t *a=((lxb_dom_element_t *)n)->first_attr;a;a=a->next){
         size_t k;const char *name=(const char *)lxb_dom_attr_local_name((lxb_dom_attr_t *)(uintptr_t)a,&k);if(k>2&&name[0]=='o'&&name[1]=='n')web_script_inline(p->script,n,name);
         else if(k==9&&!memcmp(name,"autofocus",9)&&!p->focus)p->autofocus=n;
     }
@@ -181,7 +181,7 @@ void web_element_changed(web_page_t *p,web_node_t *n,const char *a){
     case LXB_TAG_BASE:if(in)read_base(p);break;
     default:break;
     }
-    if(a[0]=='o'&&a[1]=='n'&&p->script)web_script_inline(p->script,n,a);
+    if(a[0]=='o'&&a[1]=='n'&&web_page_talks(p))web_script_inline(p->script,n,a);
 }
 void web_attr_set(web_page_t *p,web_node_t *n,const char *name,const char *value,size_t k){
     lxb_dom_element_t *e=lxb_dom_interface_element(n);int watched=web_script_watches(p);char *old=watched?web_attr(n,name):NULL,*now=watched&&value?strndup(value,k):NULL;
@@ -204,7 +204,7 @@ void web_remove(web_page_t *p,web_node_t *n){
 }
 web_node_t *web_fragment(web_page_t *p,web_node_t *context,const char *html,size_t n){
     if(!p->fragments){p->fragments=lxb_html_parser_create();if(!p->fragments||lxb_html_parser_init(p->fragments))return NULL;}
-    lxb_html_parser_scripting_set(p->fragments,p->script!=NULL);
+    lxb_html_parser_scripting_set(p->fragments,web_page_talks(p));
     lxb_tag_id_t tag=context&&context->type==LXB_DOM_NODE_TYPE_ELEMENT?context->local_name:LXB_TAG_BODY;lxb_ns_id_t ns=context&&context->type==LXB_DOM_NODE_TYPE_ELEMENT?context->ns:LXB_NS_HTML;
     return lxb_html_parse_fragment_by_tag_id(p->fragments,p->document,tag,ns,(const lxb_char_t *)html,n);
 }
@@ -293,7 +293,8 @@ void web_page_open(web_page_t *p,const char *data,size_t n,const char *type,cons
         free(plain);
     }else text=web_decode_text(data,n,type,"<meta>",&size);
     if(!text)return;
-    if(p->scripts&&!web_csp_sandboxed(&p->csp,"allow-scripts"))p->script=web_script_create(p);
+    /* A frame that may not run scripts still has a window and a document for the page around it. */
+    p->muted=!p->scripts||web_csp_sandboxed(&p->csp,"allow-scripts");if(!p->muted||(p->up&&p->up->script&&!p->opaque))p->script=web_script_create(p);
     web_page_dirty(p,WEB_DIRTY_SHEETS|WEB_DIRTY_TREE|WEB_DIRTY_PAINT);if(web_parser_start(p,text,size))web_parser_go(p);
 }
 void web_page_reopen(web_page_t *p){
@@ -301,10 +302,20 @@ void web_page_reopen(web_page_t *p){
     p->document->ready_state=LXB_HTML_DOCUMENT_READY_STATE_LOADING;p->document->dom_document.element=NULL;p->document->head=NULL;p->document->body=NULL;p->interactive=p->loaded=0;
     char *none=calloc(1,1);if(none)web_parser_restart(p,none);
 }
+/* The page around hears of a loaded frame. While its parser waits for a script it is told later: the onload of a frame
+ * often calls a function of the script below it, and other browsers are rarely that fast. */
+static void tell(web_page_t *p){
+    web_page_t *u=p->up;p->told=0;if(!u)return;
+    if(web_parser_stopped(u)){p->told=1;return;}
+    if(u->waiting_other>0)u->waiting_other--;
+    if(p->frame_node)web_event(u,p->frame_node,"load",0);
+    web_page_check_load(u);
+}
+void web_frames_tell(web_page_t *u){for(web_page_t *f=u->frames;f;f=f->next_frame)if(f->told){tell(f);f=u->frames;if(!f)return;}}
 static void event_load(web_page_t *p){
     p->loaded=1;web_event(p,(web_node_t *)p->document,"-complete",0);web_event(p,NULL,"load",0);web_event(p,NULL,"pageshow",0);web_page_print_later(p);web_view_changed(p->view);
     if(p->autofocus&&!p->focus&&web_connected(p,p->autofocus)){web_page_update(p);web_page_focus(p,p->autofocus,1);}
-    if(p->up){web_page_t *u=p->up;if(u->waiting_other>0)u->waiting_other--;if(p->frame_node)web_event(u,p->frame_node,"load",0);web_page_check_load(u);}
+    if(p->up)tell(p);
 }
 void web_page_check_load(web_page_t *p){
     if(p->refresh&&web_clock()>=p->refresh_at){char *u=p->refresh;p->refresh=NULL;p->refresh_at=INFINITY;web_page_navigate(p,u,NULL,1,NULL);free(u);return;}
@@ -492,7 +503,7 @@ int web_page_fragment(web_page_t *p,const char *hash){
 }
 void web_page_navigate(web_page_t *p,const char *url,const char *target,int replace,const web_load_request_t *post){
     if(web_url_is(url,"javascript")){
-        if(!p->script)return;
+        if(!web_page_talks(p))return;
         char *s=strdup(url+11);if(!s)return;
         char *o=s;for(const char *c=url+11;*c;c++){unsigned v;if(*c=='%'&&c[1]&&c[2]&&sscanf(c+1,"%2x",&v)==1){*o++=(char)v;c+=2;}else *o++=*c;}
         *o=0;web_csp_ask_t a={.source=s,.length=strlen(s)};if(web_csp_allow(&p->csp,CSP_SCRIPT,p->url,&a))web_script_run(p->script,NULL,s,strlen(s),p->url);free(s);return;
