@@ -16,35 +16,70 @@ static size_t endws(const char *s,size_t a,size_t b) {
     return b;
 }
 static int eq(const char *s,size_t n,const char *v){return strlen(v)==n && !strncasecmp(s,v,n);}
-static int clause(const char *s,size_t n,int width) {
-    size_t i=ws(s,0,n);n=endws(s,i,n);
-    if(i==n)return 1;
-    if(n-i>=6 && !strncasecmp(s+i,"screen",6))i+=6;
-    else if(n-i>=3 && !strncasecmp(s+i,"all",3))i+=3;
-    else if(s[i]!='(')return 0;
-    for(;;) {
-        i=ws(s,i,n);if(i==n)return 1;
-        if(n-i>=3 && !strncasecmp(s+i,"and",3))i=ws(s,i+3,n);
-        if(i==n || s[i++]!='(')return 0;
-        size_t a=ws(s,i,n);i=a;while(i<n && s[i]!=':' && s[i]!=')')i++;
-        if(i==n || s[i]!=':')return 0;
-        size_t e=endws(s,a,i);
-        int min=eq(s+a,e-a,"min-width"),max=eq(s+a,e-a,"max-width"),exact=eq(s+a,e-a,"width");
-        if(!min && !max && !exact)return 0;
-        i=ws(s,i+1,n);double num=0;unsigned digits=0;
-        while(i<n && isdigit((unsigned char)s[i])){if(++digits>5)return 0;num=num*10+s[i++]-'0';}
-        if(i<n&&s[i]=='.'){
-            i++;double place=0.1;unsigned frac=0;
-            while(i<n&&isdigit((unsigned char)s[i])){if(++frac>6)return 0;num+=(s[i++]-'0')*place;place*=0.1;}
-            if(!frac)return 0;digits+=frac;
-        }
-        if(!digits || i+2>n)return 0;
-        if(!strncasecmp(s+i,"em",2))num*=16;
-        else if(i+3<=n&&!strncasecmp(s+i,"rem",3)){num*=16;i++;}
-        else if(strncasecmp(s+i,"px",2))return 0;
-        i=ws(s,i+2,n);if(i==n || s[i++]!=')')return 0;
-        if((min && width<num)||(max && width>num)||(exact && width!=num))return 0;
+/* A length of a media feature in pixels; em is the initial font size there. */
+static int media_length(const char *s,double *out) {
+    char *end;double v=strtod(s,&end);
+    if(end==s)return 0;
+    if(!strcmp(end,"em")||!strcmp(end,"rem"))v*=16;
+    else if(strcmp(end,"px")&&(*end||v!=0))return 0;
+    *out=v;return 1;
+}
+/* -1 is unknown. The feature is lower case and has no spaces. */
+static int media_feature(const char *f,int width) {
+    static const char *const yes[]={"hover","hover:hover","any-hover:hover","pointer","pointer:fine","any-pointer:fine",
+        "prefers-color-scheme:light","prefers-reduced-motion:no-preference","prefers-contrast:no-preference","color","update:fast",
+        "display-mode:browser","scripting:enabled","orientation:landscape"};
+    static const char *const no[]={"hover:none","any-hover:none","pointer:none","pointer:coarse","any-pointer:coarse",
+        "prefers-color-scheme:dark","prefers-reduced-motion","prefers-reduced-motion:reduce","prefers-contrast","prefers-contrast:more",
+        "forced-colors","forced-colors:active","orientation:portrait","monochrome","display-mode:standalone"};
+    for(size_t i=0;i<sizeof(yes)/sizeof(*yes);i++)if(!strcmp(f,yes[i]))return 1;
+    for(size_t i=0;i<sizeof(no)/sizeof(*no);i++)if(!strcmp(f,no[i]))return 0;
+    double v;
+    if(!strncmp(f,"min-width:",10))return media_length(f+10,&v)?width>=v:-1;
+    if(!strncmp(f,"max-width:",10))return media_length(f+10,&v)?width<=v:-1;
+    if(!strncmp(f,"width:",6))return media_length(f+6,&v)?width==v:-1;
+    if(!strncmp(f,"width>=",7))return media_length(f+7,&v)?width>=v:-1;
+    if(!strncmp(f,"width<=",7))return media_length(f+7,&v)?width<=v:-1;
+    if(!strncmp(f,"width>",6))return media_length(f+6,&v)?width>v:-1;
+    if(!strncmp(f,"width<",6))return media_length(f+6,&v)?width<v:-1;
+    /* 40rem<=width<60rem */
+    const char *w=strstr(f,"width");
+    if(w&&w>f&&w[-1]!='-'){
+        char low[32];size_t n=(size_t)(w-f);int strict=w[-1]=='<';
+        if(!strict){if(n<2||w[-2]!='<')return -1;n--;}
+        n--;if(n>=sizeof(low))return -1;
+        memcpy(low,f,n);low[n]=0;
+        if(!media_length(low,&v))return -1;
+        if(strict?width<=v:width<v)return 0;
+        return w[5]?media_feature(w,width):1;
     }
+    return -1;
+}
+static int clause(const char *s,size_t n,int width) {
+    size_t i=ws(s,0,n);n=endws(s,i,n);int negate=0,ok=1,any=0;
+    while(i<n) {
+        i=ws(s,i,n);
+        if(i<n && s[i]=='(') {
+            char f[96];size_t k=0;
+            for(i++;i<n && s[i]!=')';i++) {
+                if(s[i]=='('||k==sizeof(f)-1)return 0;
+                if(!isspace((unsigned char)s[i]))f[k++]=(char)tolower((unsigned char)s[i]);
+            }
+            if(i==n)return 0;
+            f[k]=0;i++;
+            int value=media_feature(f,width);
+            if(value<0)return 0;
+            if(any)ok=ok||value;else ok=ok&&value;
+            any=0;continue;
+        }
+        size_t a=i;while(i<n && !isspace((unsigned char)s[i]) && s[i]!='(')i++;
+        size_t len=i-a;
+        if(eq(s+a,len,"not"))negate=!negate;
+        else if(eq(s+a,len,"or"))any=1;
+        else if(eq(s+a,len,"print")||eq(s+a,len,"speech"))ok=0;
+        else if(!eq(s+a,len,"and")&&!eq(s+a,len,"only")&&!eq(s+a,len,"screen")&&!eq(s+a,len,"all"))return 0;
+    }
+    return negate?!ok:ok;
 }
 int web_css_media(const char *s,size_t n,int width) {
     if(!s || n>512)return 0;
@@ -101,6 +136,14 @@ static void flatten(buf_t *b,const char *s,size_t n,int width,unsigned depth) {
         if(i+1<n && s[i]=='/'&&s[i+1]=='*'){i=comment(s,i,n);add(b," ",1);continue;}
         if(s[i]=='{'){
             size_t e=closing(s,i+1,n,'{','}');i=e<n?e+1:n;add(b,s+a,i-a);continue;
+        }
+        /* Rules of a layer stay in source order; the order of layers is not kept. */
+        if(s[i]=='@'&&n-i>=6&&!strncasecmp(s+i,"@layer",6)){
+            size_t q=i+6;while(q<n && s[q]!='{' && s[q]!=';')q++;
+            if(q==n)return;
+            size_t e=s[q]=='{'?closing(s,q+1,n,'{','}'):q;
+            if(s[q]=='{')flatten(b,s+q+1,e-q-1,width,depth+1);
+            i=e<n?e+1:n;continue;
         }
         size_t keyword=0;
         if(s[i]=='@'&&n-i>=6&&!strncasecmp(s+i,"@media",6))keyword=6;

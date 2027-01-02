@@ -284,6 +284,7 @@ static int dynamic_script(void){
 }
 static int extended_html_css(void){
     char html[]="<style>@supports (color: orange){#orange{color:orange}} @media (min-width:20em){#size{min-height:40px;width:50vw}}"
+        "@layer a,b;@layer a{@media only screen and (width>=20em){#preserve{color:#abc}}}@media not all{#preserve{color:red}}"
         "#preserve{white-space:pre-wrap}#strike{text-decoration-line:line-through}</style>"
         "<p id='orange'>Orange</p><div id='size'>Size</div><p id='preserve'>a  b\nc</p><p id='strike'>Strike</p>"
         "<ol><li>First</li><li>Second</li></ol><details><summary>Summary</summary>NOT_VISIBLE</details><hr>";
@@ -292,7 +293,7 @@ static int extended_html_css(void){
     size_t a=text_block(&p,"Orange"),b=text_block(&p,"Strike"),c=text_block(&p,"a  b\nc");
     CHECK(a!=SIZE_MAX&&p.blocks[a].color==0xffa500);
     CHECK(b!=SIZE_MAX&&(p.blocks[b].decoration&WEB_DECOR_STRIKE));
-    CHECK(c!=SIZE_MAX&&p.blocks[c].whitespace==WEB_SPACE_PRESERVE);
+    CHECK(c!=SIZE_MAX&&p.blocks[c].whitespace==WEB_SPACE_PRESERVE&&p.blocks[c].color==0xaabbcc);
     int box=0,closed=1;for(size_t i=0;i<p.count;i++){
         if(p.blocks[i].box.min_height==40&&p.blocks[i].box.width==512)box=1;
         if(strstr(p.blocks[i].text,"NOT_VISIBLE"))closed=0;
@@ -858,7 +859,7 @@ static int modern_properties(void){
 }
 static int complex_selectors(void){
     char html[]="<style>p:not(.skip,.green){color:red} :is(.green,.other){color:green} "
-        "li:nth-child(2) span{color:blue} @media (min-width: 39.5em){.responsive{color:orange}}"
+        "li:nth-child(2) span{color:blue} @media (min-width: 39.5em){p.responsive{color:orange}}"
         "div:where(.hidden){display:none}</style>"
         "<p>Red</p><p class=skip>Plain</p><p class=green>Green</p>"
         "<ul><li>First</li><li><span>Second</span></li></ul><p class=responsive>Responsive</p><div class=hidden>NOT_VISIBLE</div>";

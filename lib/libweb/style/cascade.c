@@ -34,10 +34,14 @@ static int rgba(const lxb_css_value_color_t *c,uint32_t *v,unsigned *alpha) {
     *alpha=255;
     if(!c) return 0;
     switch(c->type) {
-    case LXB_CSS_COLOR_HEX:
-        if(c->u.hex.type==LXB_CSS_PROPERTY_COLOR_HEX_TYPE_4 || c->u.hex.type==LXB_CSS_PROPERTY_COLOR_HEX_TYPE_8)*alpha=c->u.hex.rgba.a;
-        *v=((uint32_t)c->u.hex.rgba.r<<16)|((uint32_t)c->u.hex.rgba.g<<8)|c->u.hex.rgba.b;
+    case LXB_CSS_COLOR_HEX: {
+        /* Lexbor keeps one digit per channel for #rgb and #rgba. */
+        int type=c->u.hex.type;
+        unsigned k=type==LXB_CSS_PROPERTY_COLOR_HEX_TYPE_3||type==LXB_CSS_PROPERTY_COLOR_HEX_TYPE_4?17:1;
+        if(type==LXB_CSS_PROPERTY_COLOR_HEX_TYPE_4||type==LXB_CSS_PROPERTY_COLOR_HEX_TYPE_8)*alpha=c->u.hex.rgba.a*k;
+        *v=(c->u.hex.rgba.r*k<<16)|(c->u.hex.rgba.g*k<<8)|c->u.hex.rgba.b*k;
         return 1;
+    }
     case LXB_CSS_COLOR_RGB: case LXB_CSS_COLOR_RGBA: {
         int r=component(&c->u.rgb.r,255),g=component(&c->u.rgb.g,255),b=component(&c->u.rgb.b,255);
         if(r<0||g<0||b<0)return 0;
@@ -100,6 +104,16 @@ static void edge(match_t *m,unsigned first,int *edges,unsigned i,
     } else if(first==MARGIN && v && v->type==LXB_CSS_VALUE_AUTO && rank_set(m,first+i,rank)) {
         edges[i]=0; m->style->box.auto_margin |= 1u<<i;
     }
+}
+/* A shorthand with one to three values: Lexbor leaves the missing sides undefined. */
+static void edges(match_t *m,unsigned first,int *out,const lxb_css_value_length_percentage_t *top,
+                  const lxb_css_value_length_percentage_t *right,const lxb_css_value_length_percentage_t *bottom,
+                  const lxb_css_value_length_percentage_t *left,uint64_t rank) {
+    if(right->type==LXB_CSS_VALUE__UNDEF)right=top;
+    if(bottom->type==LXB_CSS_VALUE__UNDEF)bottom=top;
+    if(left->type==LXB_CSS_VALUE__UNDEF)left=right;
+    edge(m,first,out,0,top,rank);edge(m,first,out,1,right,rank);
+    edge(m,first,out,2,bottom,rank);edge(m,first,out,3,left,rank);
 }
 static int hexval(unsigned char c) {
     if(c>='0'&&c<='9')return c-'0';
@@ -711,19 +725,11 @@ static int box_property(match_t *m,const lxb_css_rule_declaration_t *d,uint64_t 
         else if(d->u.height && d->u.height->type==LXB_CSS_VALUE_AUTO && rank_set(m,HEIGHT,rank)){b->height=0;b->height_percent=0;}
         return 1;
     case LXB_CSS_PROPERTY_MARGIN:
-        if(d->u.margin) {
-            edge(m,MARGIN,b->margin,0,&d->u.margin->top,rank);
-            edge(m,MARGIN,b->margin,1,&d->u.margin->right,rank);
-            edge(m,MARGIN,b->margin,2,&d->u.margin->bottom,rank);
-            edge(m,MARGIN,b->margin,3,&d->u.margin->left,rank);
-        } return 1;
+        if(d->u.margin)edges(m,MARGIN,b->margin,&d->u.margin->top,&d->u.margin->right,&d->u.margin->bottom,&d->u.margin->left,rank);
+        return 1;
     case LXB_CSS_PROPERTY_PADDING:
-        if(d->u.padding) {
-            edge(m,PADDING,b->padding,0,&d->u.padding->top,rank);
-            edge(m,PADDING,b->padding,1,&d->u.padding->right,rank);
-            edge(m,PADDING,b->padding,2,&d->u.padding->bottom,rank);
-            edge(m,PADDING,b->padding,3,&d->u.padding->left,rank);
-        } return 1;
+        if(d->u.padding)edges(m,PADDING,b->padding,&d->u.padding->top,&d->u.padding->right,&d->u.padding->bottom,&d->u.padding->left,rank);
+        return 1;
     case LXB_CSS_PROPERTY_MARGIN_TOP: edge(m,MARGIN,b->margin,0,d->u.margin_top,rank);return 1;
     case LXB_CSS_PROPERTY_MARGIN_RIGHT: edge(m,MARGIN,b->margin,1,d->u.margin_right,rank);return 1;
     case LXB_CSS_PROPERTY_MARGIN_BOTTOM: edge(m,MARGIN,b->margin,2,d->u.margin_bottom,rank);return 1;
