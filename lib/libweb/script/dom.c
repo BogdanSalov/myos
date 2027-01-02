@@ -92,7 +92,7 @@ GET(get_data){ME;return is_text(me)?text_value(c,&((lxb_dom_character_data_t *)m
 static void text_set(web_page_t *p,web_node_t *me,const char *t,size_t k){
     lxb_dom_character_data_t *d=(lxb_dom_character_data_t *)me;char *old=web_script_watches(p)?strndup((const char *)d->data.data,d->data.length):NULL;
     lxb_dom_character_data_replace(d,(const lxb_char_t *)t,k,0,d->data.length);d->data.length=k;if(d->data.data)d->data.data[k]=0;
-    web_page_changed(p,me,2);if(old)web_script_changed(p,me,2,NULL,old,NULL,NULL,NULL,NULL);
+    web_page_text_changed(p,me);if(old)web_script_changed(p,me,2,NULL,old,NULL,NULL,NULL,NULL);
     free(old);
 }
 SET(set_data){ME;if(!is_text(me))return JS_UNDEFINED;size_t k;const char *t=JS_IsNull(v)?strdup(""):web_str(c,v,&k);if(!t)return JS_EXCEPTION;if(JS_IsNull(v)){text_set(p,me,"",0);free((char *)(uintptr_t)t);return JS_UNDEFINED;}text_set(p,me,t,k);JS_FreeCString(c,t);DONE(JS_UNDEFINED);}
@@ -446,7 +446,7 @@ FN(new_document){
     }
     JS_FreeCString(c,t);return web_wrap(c,(web_node_t *)d);
 }
-FN(attach_shadow){WEB_SCRIPT(c);NODE_ARG(0,me);web_extra_t *e=web_extra(me);if(!e)return JS_ThrowOutOfMemory(c);if(e->shadow)return web_dom_error(c,"NotSupportedError","The element has a shadow root already");web_node_t *r=web_shadow_attach(page_of(me),me);if(!r)return JS_ThrowOutOfMemory(c);web_page_changed(page_of(me),me,0);return web_wrap(c,r);}
+FN(attach_shadow){WEB_SCRIPT(c);NODE_ARG(0,me);web_extra_t *e=web_extra(me);if(!e)return JS_ThrowOutOfMemory(c);if(e->shadow)return web_dom_error(c,"NotSupportedError","The element has a shadow root already");web_node_t *r=web_shadow_attach(page_of(me),me);if(!r)return JS_ThrowOutOfMemory(c);page_of(me)->version++;return web_wrap(c,r);}
 FN(top_layer){WEB_SCRIPT(c);NODE_ARG(0,me);int how=0;if(n<2){web_extra_t *e=web_extra_of(me);return JS_NewInt32(c,e?e->top:0);}JS_ToInt32(c,&how,a[1]);web_top_set(page_of(me),me,how);return JS_UNDEFINED;} /* (element, 1 popover, 2 modal, 0 out of it) */
 FN(slot_of){WEB_SCRIPT(c);NODE_ARG(0,me);return web_wrap(c,(web_node_t *)(uintptr_t)web_slot_of(me));}
 FN(shadow_of){WEB_SCRIPT(c);NODE_ARG(0,me);web_extra_t *e=web_extra_of(me);return web_wrap(c,e?e->shadow:NULL);}
@@ -571,7 +571,9 @@ FN(pick){WEB_SCRIPT(c);NODE_ARG(0,k);if(web_date_kind(k))web_date_pick(page_of(k
 FN(find_text){WEB_SCRIPT(c);size_t z;const char *t=web_str(c,ARG(0),&z);if(!t)return JS_EXCEPTION;int k=web_page_find(s->page,t,(int)web_num(c,ARG(1),0));JS_FreeCString(c,t);DONE(JS_NewBool(c,k));}
 FN(field_command){WEB_SCRIPT(c);NODE_ARG(0,k);if(!web_field(k)||!web_field_editable(k))return JS_FALSE;size_t z;const char *t=web_str(c,ARG(2),&z);if(!t)return JS_EXCEPTION;web_field_command(page_of(k),k,(int)web_num(c,ARG(1),0),t);JS_FreeCString(c,t);DONE(JS_TRUE);}
 FN(active_node){WEB_SCRIPT(c);NODE_ARG(0,k);web_page_t *q=page_of(k);return web_wrap(c,q->focus?q->focus:web_page_body(q));}
-FN(visible_text){WEB_SCRIPT(c);NODE_ARG(0,k);web_page_t *q=page_of(k);web_page_update(q);char *t=web_visible_text(q,k);if(!t)return JS_ThrowOutOfMemory(c);return web_take_str(c,t);}
+static int shown(const web_page_t *p,const web_node_t *n){if(web_tree_box(p->tree,n))return 1;for(const web_node_t *k=n->first_child;k;k=k->next)if(shown(p,k))return 1;return 0;}
+FN(visible_text){WEB_SCRIPT(c);NODE_ARG(0,k);web_page_t *q=page_of(k);web_page_update(q);char *t;if(!shown(q,k)){size_t z;lxb_char_t *all=lxb_dom_node_text_content(k,&z);JSValue r=JS_NewStringLen(c,all?(const char *)all:"",all?z:0);if(all)lxb_dom_document_destroy_text(k->owner_document,all);return r;} /* not on the screen: all of its text */
+    t=web_visible_text(q,k);if(!t)return JS_ThrowOutOfMemory(c);return web_take_str(c,t);}
 /* The selection: [node, offset, node, offset] as in the DOM. */
 static int32_t point_out(const web_point_t *q){if(!q->node||!is_text(q->node))return (int32_t)q->at;const lexbor_str_t *t=&((const lxb_dom_character_data_t *)q->node)->data;return units_at((const char *)t->data,t->length,q->at);}
 FN(get_selection){WEB_SCRIPT(c);if(!p->anchor.node||!p->caret.node)return JS_NULL;JSValue r=JS_NewArray(c);JS_SetPropertyUint32(c,r,0,web_wrap(c,(web_node_t *)(uintptr_t)p->anchor.node));JS_SetPropertyUint32(c,r,1,JS_NewInt32(c,point_out(&p->anchor)));JS_SetPropertyUint32(c,r,2,web_wrap(c,(web_node_t *)(uintptr_t)p->caret.node));JS_SetPropertyUint32(c,r,3,JS_NewInt32(c,point_out(&p->caret)));return r;}

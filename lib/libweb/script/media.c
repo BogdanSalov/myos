@@ -23,7 +23,7 @@ FN(state){
 }
 FN(act){
     PLAYER;int op=(int)web_num(c,ARG(1),-1);double v=web_num(c,ARG(2),0);
-    if(op==6){WEB_SCRIPT(c);if(!x&&e)x=web_extra(e);if(x&&x->poster!=(v!=0)){x->poster=v!=0;web_page_dirty(p,WEB_DIRTY_TREE|WEB_DIRTY_PAINT);}return JS_UNDEFINED;}
+    if(op==6){WEB_SCRIPT(c);if(!x&&e)x=web_extra(e);if(x&&x->poster!=(v!=0)){x->poster=v!=0;web_page_dirty(p,WEB_DIRTY_BOXES|WEB_DIRTY_PAINT);}return JS_UNDEFINED;}
     if(!m)return JS_UNDEFINED;
     if(JS_IsNumber(ARG(2)))JS_ToFloat64(c,&v,ARG(2)); /* infinity too */
     switch(op){

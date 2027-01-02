@@ -93,28 +93,30 @@ struct web_moves *web_moves_start(const uint8_t *,size_t,web_image_t *,int *draw
 void web_page_print(web_page_t *); void web_page_print_later(web_page_t *); /* print.c: asks the program to keep a PDF, when the page is loaded; later: it is now */
 web_picture_t *web_page_picture(web_page_t *,const char *url,web_node_t *waits); /* starts a load when it is new */
 void web_pictures_ready(void *page); void web_img_start(web_page_t *,web_node_t *); void web_img_near(web_page_t *,web_node_t *); /* an image with loading=lazy comes into view */
+#define web_page_talks(p) ((p)->script&&!(p)->muted) /* scripts of its own run */
 #define web_page_quirks(p) (lxb_dom_interface_document((p)->document)->compat_mode==LXB_DOM_DOCUMENT_CMODE_QUIRKS) /* no doctype, or a very old one */
 void web_page_declare_fonts(web_page_t *); void web_page_want_fonts(web_page_t *); const css_font_face_t *web_page_face(web_page_t *,int face); /* the rule of a font */ void web_page_faces_free(web_page_t *); void web_page_loads_free(web_page_t *);
 const char *web_img_url(web_page_t *,web_node_t *); /* from src, srcset, sizes and <picture>; kept */
 
 /* ---- the page ---- */
-enum { WEB_DIRTY_PAINT=1, WEB_DIRTY_TREE=2, WEB_DIRTY_SHEETS=4, WEB_DIRTY_MEDIA=8, WEB_DIRTY_SCOPES=16, WEB_DIRTY_VIDEO=32 }; /* scopes: sheets of shadow trees; video: only the next picture of one */
+enum { WEB_DIRTY_PAINT=1, WEB_DIRTY_TREE=2, WEB_DIRTY_SHEETS=4, WEB_DIRTY_MEDIA=8, WEB_DIRTY_SCOPES=16, WEB_DIRTY_VIDEO=32, WEB_DIRTY_PART=64, WEB_DIRTY_BOXES=128, WEB_DIRTY_MARKS=256, WEB_DIRTY_CONTROLS=512 }; /* tree: all styles and boxes; boxes: with the styles from before; marks: some styles (web_page_mark(), hover, focus); controls: what fields hold; paint: all that can be seen; scopes: sheets of shadow trees; video: only the next picture of one; part: of the picture, see web_page_part() */
+#define WEB_DIRTY_PICTURE ((unsigned)(WEB_DIRTY_PAINT|WEB_DIRTY_VIDEO|WEB_DIRTY_PART))
 typedef struct { const web_node_t *node; uint32_t at; } web_point_t; /* a text node and a byte of it, or an element and a child */
 struct web_page {
     web_view_t *view; web_engine_t *engine; web_page_t *up,*frames,*next_frame; web_node_t *frame_node; /* of an iframe */
-    char *url,*base,*referrer,*type,*charset; int status; uint8_t local,closing,loaded,interactive,painted,scripts,activated,printing;
+    char *url,*base,*referrer,*type,*charset; int status; uint8_t local,closing,loaded,interactive,painted,muted,told,scripts,activated,printing;
     lxb_html_document_t *document; lxb_html_parser_t *fragments; struct web_parser *parser; web_csp_t csp;
     web_fetch_t *fetches; web_sheet_t *sheets; int waiting_sheets,waiting_other; /* others: what holds back the load event */
     web_picture_t *pictures; struct web_trash { struct web_trash *next; css_sheet_t *sheet; } *trash;
-    web_fonts_t *fonts; struct web_face { uint32_t hash; void *tag; int face,loaded; } *faces; size_t face_count,face_capacity; int fonts_loading; css_styler_t *styler; web_tree_t *tree; web_scene_t *scene; web_host_t host; web_painter_t painter; unsigned font_generation;
-    float width,height,scale; float scroll_x,scroll_y,extent_w,extent_h; unsigned dirty; uint32_t ticks; /* ticks: how often the layout was made */
+    web_fonts_t *fonts; struct web_face { uint32_t hash; void *tag; int face,loaded; } *faces; size_t face_count,face_capacity; int fonts_loading; css_styler_t *styler; css_reuse_t *reuse; web_tree_t *tree; web_scene_t *scene; web_host_t host; web_painter_t painter; unsigned font_generation;
+    float width,height,scale; float scroll_x,scroll_y,extent_w,extent_h; unsigned dirty; web_clip_t part; uint32_t ticks; /* ticks: how often the layout was made */
     web_node_t *hover,*active,*focus,*target,*fullscreen; uint8_t focus_visible,window_focus,hover_rules; struct web_input *input;
     web_point_t anchor,caret; /* the selection */
     web_surface_t work; web_script_t *script; unsigned script_errors,failed_loads; uint64_t started; char *title; double next_picture,blink; struct web_anim *animations;
     /* of page.c */
     web_node_t **roots,**tops,**templates; size_t root_count,root_capacity,top_count,top_capacity,template_count,template_capacity; struct web_scope *scopes; /* shadow roots, the top layer from below, declarative shadow roots not yet read to the end */
     struct web_worker_scope *worker; web_page_t *next_alive; uint32_t serial; /* a number for scripts of other frames */ web_extra_t **extras; size_t extra_count,extra_capacity; lxb_dom_interface_create_f create; web_node_t **fresh,*autofocus; size_t fresh_count,fresh_capacity;
-    uint32_t version; struct web_known { uint32_t hash,version; web_node_t *node; } known[256]; uint8_t collecting,updating,restarted,checking,opaque,late; /* collecting: the parser makes nodes right now */ int buttons; /* of the mouse, as in MouseEvent */ char *refresh; double refresh_at;
+    uint32_t version; struct web_known { uint32_t hash,version; web_node_t *node; } known[256]; uint8_t collecting,updating,restarted,checking,opaque,late; /* collecting: the parser makes nodes right now; restarted: styles are made for the second time in one update */ int buttons; /* of the mouse, as in MouseEvent */ char *refresh; double refresh_at;
 };
 web_page_t *web_page_create(web_view_t *,web_page_t *up,web_node_t *frame,const char *url,const char *referrer);
 void web_page_free(web_page_t *);
@@ -123,9 +125,16 @@ int web_page_alive(const web_page_t *); /* for tasks that come later; only on it
 void web_page_open(web_page_t *,const char *html,size_t,const char *type,const char *headers,int status); /* the document has come */
 void web_page_size(web_page_t *,float width,float height,float scale);
 void web_page_dirty(web_page_t *,unsigned); /* something has to be made again before the next picture */
-void web_page_changed(web_page_t *,web_node_t *,int what); /* the DOM: 0 children, 1 an attribute, 2 text */
+/* The DOM changed: update.c marks what that means for the styles. */
+void web_page_text_changed(web_page_t *,web_node_t *);
+void web_page_attribute_changed(web_page_t *,web_node_t *,const char *name,const char *before,const char *now);
+void web_page_children_changed(web_page_t *,web_node_t *parent,web_node_t *,int leaves); /* after it came, before it leaves */
+void web_page_parsed(web_page_t *,web_node_t *const *fresh,size_t count);
+void web_page_mark(web_page_t *,const web_node_t *); /* its style has to be made again */
+void web_page_limit(web_page_t *); /* how far it can be scrolled */
 int web_page_update(web_page_t *); /* style and layout as the document is now; 1: they were made again */
-int web_page_draw(web_page_t *,web_surface_t *); /* 1: drawn */
+int web_page_draw(web_page_t *,web_surface_t *,web_clip_t *drawn); /* 1: drawn, and where; drawn may be NULL */
+void web_page_part(web_page_t *,const web_clip_t *); /* these pixels have to be drawn again */
 void web_page_check_load(web_page_t *); /* the load event when everything is there */
 web_look_t web_page_look(web_page_t *);
 void web_page_scroll(web_page_t *,float x,float y); /* of the window; limited to what there is */
@@ -171,7 +180,8 @@ void web_parser_write(web_page_t *,const char *,size_t); /* document.write() */
 void web_parser_free(web_page_t *); void web_parser_restart(web_page_t *,char *text);
 int web_script_prepare(web_page_t *,web_node_t *,int parsing); /* a <script> was put in; 1: the parser has to wait */
 int web_page_eval_ready(web_page_t *); /* no style sheet holds scripts back */
-void web_parser_took(web_page_t *); /* after a piece of text */ int web_parser_waits(web_page_t *); /* the load event has to wait */
+void web_parser_took(web_page_t *); /* after a piece of text */ int web_parser_stopped(const web_page_t *); void web_frames_tell(web_page_t *);
+int web_parser_waits(web_page_t *); /* the load event has to wait */
 void web_page_take(web_page_t *); /* new nodes of the parser: what they start */ void web_page_reopen(web_page_t *); /* document.open() */
 
 /* ---- input.c ---- */
@@ -184,7 +194,7 @@ void web_input_text(web_page_t *,const char *);
 void web_input_window_focus(web_page_t *,int);
 void web_input_do(web_page_t *,int command);
 void web_input_layout(web_page_t *); /* the boxes moved under the mouse */
-void web_input_selection(web_page_t *,web_look_t *); void web_input_bars(web_page_t *,web_surface_t *); /* draws the scroll bars */
+void web_input_selection(web_page_t *,web_look_t *); void web_input_bars(web_page_t *,web_surface_t *,const web_clip_t *); /* draws the scroll bars */
 void web_page_focus(web_page_t *,web_node_t *,int by_key); /* NULL: nothing */
 int web_focusable(web_page_t *,const web_node_t *,int by_tab);
 void web_click(web_page_t *,web_node_t *,int trusted); /* click(): the event and what follows it */
@@ -232,6 +242,7 @@ char *web_form_encode(const web_entry_t *,size_t,const char *enctype,char **type
 
 /* ---- style/animate.c ---- */
 void web_anims_free(web_page_t *);
+int web_anims_keep(void *page,const web_node_t *,int pseudo); /* web_host_t.keep */
 void web_anims_style(void *page,const web_node_t *,int pseudo,css_style_t *,const css_style_t *parent,const css_style_t *initial,const css_env_t *,web_arena_t *); /* css_context_t.animate */
 void web_anims_begin(web_page_t *); void web_anims_end(web_page_t *); /* around making all styles */
 void web_anims_tick(web_page_t *,double now); double web_anims_next(const web_page_t *); /* 0: every picture */ void web_anims_flush(web_page_t *);

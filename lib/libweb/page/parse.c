@@ -39,7 +39,7 @@ static void finish(web_page_t *p){ /* the text is over: deferred scripts in thei
             if(i->failed)fail(p,i);else run(p,i);
             if(p->parser!=q)return;
         }
-        p->interactive=1;web_event(p,(web_node_t *)p->document,"DOMContentLoaded",WEB_EVENT_BUBBLES);
+        p->interactive=1;web_event(p,(web_node_t *)p->document,"-content",0);
         const char *h=strchr(p->url,'#');if(h)web_page_fragment(p,h);
     }
     web_page_check_load(p);
@@ -67,8 +67,9 @@ void web_parser_go(web_page_t *p){
             if(web_clock()-began>25&&!p->closing){later(p);break;}
             continue;
         }
-        async_ready(p);
-        if(q->at>=q->size&&q->open){p->collecting=1;lxb_html_document_parse_chunk_end(p->document);p->collecting=0;q->open=0;web_page_take(p);web_page_dirty(p,WEB_DIRTY_TREE);continue;}
+        async_ready(p);if(p->parser==q)web_frames_tell(p);
+        if(p->parser!=q)return;
+        if(q->at>=q->size&&q->open){p->collecting=1;lxb_html_document_parse_chunk_end(p->document);p->collecting=0;q->open=0;web_page_take(p);web_page_dirty(p,WEB_DIRTY_BOXES);continue;}
         if(!q->open){q->busy=0;finish(p);return;}
         /* Up to the end of the next script. */
         size_t end=q->size;
@@ -78,7 +79,7 @@ void web_parser_go(web_page_t *p){
             i=(size_t)(s-q->text)+1;
         }
         size_t from=q->at;q->at=end;feed(p,q->text+from,end-from);
-        web_parser_took(p);web_page_dirty(p,WEB_DIRTY_TREE);
+        web_parser_took(p);web_page_dirty(p,WEB_DIRTY_BOXES);
         if(web_clock()-began>25){later(p);break;}
     }
     q->busy=0;
@@ -108,7 +109,7 @@ void web_parser_write(web_page_t *p,const char *text,size_t n){
         if(b)break;
         size_t stop=q->size-rest,end=stop;
         for(size_t i=q->at;i+8<stop;i++)if(q->text[i]=='<'&&q->text[i+1]=='/'&&!strncasecmp(q->text+i+2,"script",6)){const char *e=memchr(q->text+i,'>',stop-i);if(e)end=(size_t)(e-q->text)+1;break;}
-        size_t from=q->at;q->at=end;feed(p,q->text+from,end-from);web_parser_took(p);web_page_dirty(p,WEB_DIRTY_TREE);
+        size_t from=q->at;q->at=end;feed(p,q->text+from,end-from);web_parser_took(p);web_page_dirty(p,WEB_DIRTY_BOXES);
         rest=rest<q->size-q->at?rest:q->size-q->at;
     }
     q->depth--;
@@ -131,7 +132,7 @@ static int is_script(const char *t){
     return 0;
 }
 int web_script_prepare(web_page_t *p,web_node_t *n,int parsing){
-    web_extra_t *e=web_extra(n);if(!e||e->started||!p->script||!p->parser)return 0;
+    web_extra_t *e=web_extra(n);if(!e||e->started||!web_page_talks(p)||!p->parser)return 0;
     char *type=web_attr(n,"type"),*src=web_attr(n,"src");size_t size=0;char *text=NULL,*nonce=NULL;int module=type&&!strcasecmp(type,"module"),map=type&&!strcasecmp(type,"importmap"),wait=0;
     if(!type){char *l=web_attr(n,"language");if(l&&*l){char b[60];snprintf(b,sizeof(b),"text/%s",l);if(!is_script(b)){free(l);goto out;}}free(l);}
     if(!module&&!map&&!is_script(type))goto out;
@@ -159,6 +160,7 @@ out:
     free(type);free(src);free(text);free(nonce);return wait;
 }
 /* ---- */
+int web_parser_stopped(const web_page_t *p){for(const item_t *i=p->parser?p->parser->items:NULL;i;i=i->next)if(i->order==ORDER_BLOCKING)return 1;return 0;} /* at a script that is not there yet */
 int web_parser_waits(web_page_t *p){ /* for the load event */
     struct web_parser *q=p->parser;if(!q)return 0;
     if(q->open||!p->interactive)return 1;
@@ -168,7 +170,7 @@ int web_parser_start(web_page_t *p,char *text,size_t n){
     struct web_parser *q=calloc(1,sizeof(*q));if(!q){free(text);return 0;}
     web_parser_free(p);p->parser=q;q->text=text;q->size=n;
     if(lxb_html_document_parse_chunk_begin(p->document))return 0;
-    q->open=1;lxb_html_parser_scripting_set(p->document->dom_document.parser,p->script!=NULL);return 1;
+    q->open=1;lxb_html_parser_scripting_set(p->document->dom_document.parser,web_page_talks(p));p->document->dom_document.scripting=web_page_talks(p);return 1;
 }
 void web_parser_restart(web_page_t *p,char *text){
     struct web_parser *q=p->parser;if(!q){free(text);return;}

@@ -348,7 +348,7 @@ FN(canvas_new){ /* (prototype, element or null, width, height, opaque) */
     WEB_SCRIPT(c);int32_t w=0,h=0;JS_ToInt32(c,&w,ARG(2));JS_ToInt32(c,&h,ARG(3));web_node_t *k=web_node_of(ARG(1));web_surface_t *to=NULL;
     if(k){web_extra_t *e=web_extra(k);if(!e)return JS_ThrowOutOfMemory(c);p=k->owner_document->user;if(!e->canvas)e->canvas=calloc(1,sizeof(*e->canvas));to=e->canvas;if(!to)return JS_ThrowOutOfMemory(c);}
     JSValue r=JS_NewObjectProtoClass(c,ARG(0),canvas_class);canvas_t *x=canvas_make(p,to,w,h);if(!x||JS_IsException(r)){JS_FreeValue(c,r);free(x);return JS_ThrowOutOfMemory(c);}
-    x->node=k;x->opaque=JS_ToBool(c,ARG(4))>0;if(x->opaque)for(int i=0;i<x->to->stride*x->to->height;i++)x->to->px[i]=0xff000000u;JS_SetOpaque(r,x);if(k)web_page_dirty(p,WEB_DIRTY_TREE);return r;
+    x->node=k;x->opaque=JS_ToBool(c,ARG(4))>0;if(x->opaque)for(int i=0;i<x->to->stride*x->to->height;i++)x->to->px[i]=0xff000000u;JS_SetOpaque(r,x);if(k)web_page_dirty(p,WEB_DIRTY_BOXES);return r;
 }
 FN(decode){ /* (prototype, bytes of a file, type) -> a context with the picture, null: it can't be read */
     WEB_SCRIPT(c);size_t z;uint8_t *b=web_bytes(c,ARG(1),&z);if(!b||!z)return JS_NULL;

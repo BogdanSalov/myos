@@ -60,7 +60,7 @@ static void set_cursor(web_page_t *p,const web_hit_t *h,const web_node_t *n){
 static int holds(const web_node_t *outer,const web_node_t *n){for(;n;n=up(n))if(n==outer)return 1;return 0;}
 static void over(web_page_t *p,web_node_t *n,const web_input_event_t *e){ /* the mouse goes to another element */
     web_node_t *old=p->hover;if(old==n)return;
-    p->hover=n;if(p->hover_rules)web_page_dirty(p,WEB_DIRTY_TREE);
+    p->hover=n;if(p->hover_rules)web_page_dirty(p,WEB_DIRTY_MARKS);
     if(!p->script)return;
     if(old){
         web_event_mouse(p,old,"pointerout",e,0,n);web_event_mouse(p,old,"mouseout",e,0,n);
@@ -193,7 +193,7 @@ void web_page_focus(web_page_t *p,web_node_t *n,int by_key){
         web_event_focus(p,old,"blur",n);web_event_focus(p,old,"focusout",n);
         if(p->focus)return; /* a listener chose another one */
     }
-    p->focus=n;p->focus_visible=(uint8_t)(by_key||(n&&web_field_editable(n)));web_page_dirty(p,WEB_DIRTY_TREE);web_view_changed(p->view);
+    p->focus=n;p->focus_visible=(uint8_t)(by_key||(n&&web_field_editable(n)));web_page_dirty(p,WEB_DIRTY_MARKS|WEB_DIRTY_PAINT);web_view_changed(p->view);
     if(n){
         if(by_key&&web_date_kind(n))web_date_focus(p,n,by_key>1);
         if(web_field_editable(n)){web_field_t *f=web_field(n);if(f){free(f->at_focus);f->at_focus=web_field_value(n);f->changed=0;if(by_key&&web_field_kind(n)==CONTROL_TEXT){f->anchor=0;f->caret=(uint32_t)(f->at_focus?strlen(f->at_focus):0);}}}
@@ -218,7 +218,7 @@ void web_input_window_focus(web_page_t *p,int on){
     if(p->window_focus==on)return;
     p->window_focus=(uint8_t)on;web_page_dirty(p,WEB_DIRTY_PAINT);web_event(p,NULL,on?"focus":"blur",0);
     for(web_page_t *f=p->frames;f;f=f->next_frame)web_input_window_focus(f,on);
-    if(!on){struct web_input *i=p->input;i->buttons=0;i->drag=DRAG_NONE;if(p->active){p->active=NULL;web_page_dirty(p,WEB_DIRTY_TREE);}}
+    if(!on){struct web_input *i=p->input;i->buttons=0;i->drag=DRAG_NONE;if(p->active){p->active=NULL;web_page_dirty(p,WEB_DIRTY_MARKS);}}
 }
 /* ---- scroll bars ---- */
 typedef struct { float x,y,w,h,from,size; const css_style_t *style; } bar_t; /* the strip, and the thumb in it along the axis; CSS pixels of the window */
@@ -238,19 +238,19 @@ static int box_bar(web_page_t *p,const web_box_t *k,int axis,bar_t *b){
     if(axis){*b=(bar_t){.x=x+w-BAR,.y=y,.w=BAR,.h=h,.style=k->style};return thumb(h,k->scroll_h,e?e->scroll_y:0,&b->from,&b->size);}
     *b=(bar_t){.x=x,.y=y+h-BAR,.w=w,.h=BAR,.style=k->style};return thumb(w,k->scroll_w,e?e->scroll_x:0,&b->from,&b->size);
 }
-static void bar_draw(web_page_t *p,web_surface_t *to,const bar_t *b,int axis,int held){
+static void bar_draw(web_page_t *p,web_surface_t *to,const web_clip_t *clip,const bar_t *b,int axis,int held){
     float z=p->scale,m=2*z,r[8];web_path_t q={0};for(int i=0;i<8;i++)r[i]=BAR*z/2-m/2;
     if(axis)web_path_round_rect(&q,b->x*z+m/2,(b->y+b->from)*z+m/2,b->w*z-m,b->size*z-m,r);else web_path_round_rect(&q,(b->x+b->from)*z+m/2,b->y*z+m/2,b->size*z-m,b->h*z-m,r);
-    web_clip_t all={to->x,to->y,to->x+to->width,to->y+to->height,NULL,0};web_matrix_t i=WEB_IDENTITY;uint32_t track=web_scrollbar_color(b->style,1,0);
+    web_clip_t all=*clip;web_matrix_t i=WEB_IDENTITY;uint32_t track=web_scrollbar_color(b->style,1,0);
     if(track>>24){web_path_t t={0};web_brush_t c=web_brush_color(track);web_path_rect(&t,b->x*z,b->y*z,b->w*z,b->h*z);web_fill_path(to,&all,&t,&i,0,&c,WEB_OP_OVER);web_path_free(&t);}
     web_brush_t c=web_brush_color(web_scrollbar_color(b->style,0,held?0xb0606060u:0x80707070u));web_fill_path(to,&all,&q,&i,0,&c,WEB_OP_OVER);web_path_free(&q);
 }
 static const web_box_t *scroller(web_page_t *p,const web_node_t *n,int axis){for(;n;n=up(n)){const web_box_t *b=web_tree_box(p->tree,n);if(b&&n!=web_page_root(p)&&web_box_scrolls(b,axis))return b;}return NULL;}
-void web_input_bars(web_page_t *p,web_surface_t *to){
+void web_input_bars(web_page_t *p,web_surface_t *to,const web_clip_t *clip){
     struct web_input *i=p->input;
-    for(int a=0;a<2;a++){bar_t b;if(root_bar(p,a,&b))bar_draw(p,to,&b,a,i->drag==DRAG_BAR&&!i->bar_node&&i->bar_axis==a);}
+    for(int a=0;a<2;a++){bar_t b;if(root_bar(p,a,&b))bar_draw(p,to,clip,&b,a,i->drag==DRAG_BAR&&!i->bar_node&&i->bar_axis==a);}
     /* Inside the page only what the mouse is over shows its bars. */
-    if(i->inside&&p->hover)for(int a=0;a<2;a++){const web_box_t *k=scroller(p,i->drag==DRAG_BAR&&i->bar_node?i->bar_node:p->hover,a);bar_t b;if(k&&box_bar(p,k,a,&b))bar_draw(p,to,&b,a,i->drag==DRAG_BAR&&i->bar_node==k->node&&i->bar_axis==a);}
+    if(i->inside&&p->hover)for(int a=0;a<2;a++){const web_box_t *k=scroller(p,i->drag==DRAG_BAR&&i->bar_node?i->bar_node:p->hover,a);bar_t b;if(k&&box_bar(p,k,a,&b))bar_draw(p,to,clip,&b,a,i->drag==DRAG_BAR&&i->bar_node==k->node&&i->bar_axis==a);}
 }
 static int bar_press(web_page_t *p,const web_node_t *n,float x,float y){
     struct web_input *i=p->input;
@@ -342,7 +342,7 @@ void web_input_mouse(web_page_t *p,const web_input_event_t *event){
     if(e.type==WEB_MOUSE_DOWN){web_page_t *k=p;while(k->up)k=k->up;k->activated=1;
         if(e.button==0&&bar_press(p,n,x,y))return;
         double now=web_clock();i->clicks=now-i->clicked<450&&fabsf(x-i->click_x)<5&&fabsf(y-i->click_y)<5&&i->button==e.button?i->clicks%3+1:1;i->clicked=now;i->click_x=x;i->click_y=y;i->button=e.button;i->buttons|=bit;p->buttons=(int)i->buttons;
-        p->active=n;i->pressed=n;if(p->hover_rules)web_page_dirty(p,WEB_DIRTY_TREE);
+        p->active=n;i->pressed=n;if(p->hover_rules)web_page_dirty(p,WEB_DIRTY_MARKS);
         int behind=h.box&&h.box->pseudo==CSS_PE_BACKDROP;web_event_mouse(p,n,"pointerdown",&e,0,NULL);if(p->top_count){web_top_dismiss(p,n);if(behind&&p->script)web_event(p,n,"-backdrop",0);}
         int no=web_event_mouse(p,n,"mousedown",&e,i->clicks,NULL);if(!web_connected(p,n))return;
         if(!no){
@@ -369,7 +369,7 @@ void web_input_mouse(web_page_t *p,const web_input_event_t *event){
         return;
     }
     i->buttons&=~bit;p->buttons=(int)i->buttons;int range=i->drag==DRAG_RANGE;if(e.button==0)i->drag=DRAG_NONE;
-    web_node_t *pressed=i->pressed;i->pressed=NULL;p->active=NULL;if(p->hover_rules)web_page_dirty(p,WEB_DIRTY_TREE);
+    web_node_t *pressed=i->pressed;i->pressed=NULL;p->active=NULL;if(p->hover_rules)web_page_dirty(p,WEB_DIRTY_MARKS);
     web_event_mouse(p,n,"pointerup",&e,0,NULL);web_event_mouse(p,n,"mouseup",&e,i->clicks,NULL);
     if(range&&pressed)web_event(p,pressed,"change",WEB_EVENT_BUBBLES);
     web_node_t *to=pressed&&web_connected(p,pressed)?common(n,pressed):NULL;if(!to)return;

@@ -109,7 +109,7 @@ void web_videos_tick(double now){
         web_media_picture_t k;int got=v->api->picture(v->m,&k);double n=v->api->next(v->m);v->due=n==INFINITY?INFINITY:web_clock()+n;
         if(got!=2)continue;
         v->frame=(web_surface_t){.width=k.width,.height=k.height,.stride=k.width,.px=(uint32_t *)(uintptr_t)k.px};
-        if(!v->shown){v->shown=1;web_page_dirty(v->page,WEB_DIRTY_TREE|WEB_DIRTY_PAINT);web_event(v->page,v->node,"-media",0);} /* it may have another size than the poster */
+        if(!v->shown){v->shown=1;web_page_dirty(v->page,WEB_DIRTY_BOXES|WEB_DIRTY_PAINT);web_event(v->page,v->node,"-media",0);} /* it may have another size than the poster */
         else if(v->page->up)web_page_dirty(v->page,WEB_DIRTY_PAINT);
         else v->page->dirty|=WEB_DIRTY_VIDEO;
         web_event(v->page,v->node,"-media-picture",0);if(!alive(v))return;
@@ -137,7 +137,7 @@ void web_video_close(web_node_t *n){
     v->fetch=NULL;if(v->m)v->api->close(v->m);
     e->video=NULL;web_video_t **k=&videos;while(*k&&*k!=v)k=&(*k)->next;if(*k)*k=v->next;
     for(size_t i=0;i<v->blocks;i++)free(v->block[i]);
-    free(v->block);free(v->fill);free(v->url);if(v->whole.px)web_surface_free(&v->whole);pthread_mutex_destroy(&v->lock);pthread_cond_destroy(&v->cond);web_page_dirty(v->page,WEB_DIRTY_TREE|WEB_DIRTY_PAINT);free(v);
+    free(v->block);free(v->fill);free(v->url);if(v->whole.px)web_surface_free(&v->whole);pthread_mutex_destroy(&v->lock);pthread_cond_destroy(&v->cond);web_page_dirty(v->page,WEB_DIRTY_BOXES|WEB_DIRTY_PAINT);free(v);
 }
 void web_videos_leave(web_page_t *p){for(web_video_t *v=videos,*n;v;v=n){n=v->next;if(v->page==p)web_video_close(v->node);}}
 web_media_t *web_video_player(web_video_t *v,const web_media_api_t **api){*api=v->api;return v->m;}

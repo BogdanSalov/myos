@@ -18,6 +18,8 @@ typedef struct {
     char *(*control_text)(void *,const lxb_dom_node_t *); /* of a date: \1 around its parts */
     /* The place of an element in the top layer, from 1; 0: it isn't there. */
     unsigned (*top)(void *,const lxb_dom_node_t *);
+    /* A style from before is used for another layout; 0: it has to be made again. */
+    int (*keep)(void *,const lxb_dom_node_t *,int pseudo);
 } web_host_t;
 
 typedef struct web_box web_box_t;
@@ -41,7 +43,7 @@ struct web_box {
     web_box_t *holder; /* of a block inside an inline box: that inline box; of the inline box: the block around */
     const css_style_t *style; const lxb_dom_node_t *node; css_style_t *anonymous_style;
     uint8_t inner,pseudo,control;
-    uint8_t is_inline:1,anonymous:1,bfc:1,lines_only:1,out:1,floats:1,no_start:1,no_end:1,list_item:1,empty_known:1,empty:1,stretched:1,collapsed_borders:1,hidden:1,is_root:1,ellipsed:1;
+    uint8_t is_inline:1,anonymous:1,bfc:1,lines_only:1,out:1,floats:1,no_start:1,no_end:1,list_item:1,empty_known:1,empty:1,stretched:1,collapsed_borders:1,hidden:1,is_root:1,ellipsed:1,anonymous_kinds:1; /* kinds: anonymous_style is only the last one */
     /* text */
     const char *text; uint32_t length; uint8_t space_before;
     const char *marker; /* of a list item; drawn outside when list_position says so */
@@ -70,12 +72,13 @@ struct web_box {
 typedef struct {
     web_arena_t arena; web_box_t *root; web_map_t boxes; /* node -> first box */
     const lxb_dom_node_t *(*above)(const lxb_dom_node_t *); /* css_state_t.above; the styler may be gone before the tree */
-    const web_host_t *host; css_styler_t *styler; float width,height; /* of the viewport */ uint8_t old; /* the page has: 2 no doctype, 1 an old one; images in table cells have no gap below then */
+    const web_host_t *host; css_styler_t *styler; css_reuse_t *reuse; /* NULL: the styles belong to this tree */ float width,height; /* of the viewport */ uint8_t old; /* the page has: 2 no doctype, 1 an old one; images in table cells have no gap below then */
     struct web_width_cache *widths; web_box_t **absolute; size_t absolute_count,absolute_capacity;
     int failed;
 } web_tree_t;
 
-web_tree_t *web_tree_build(css_styler_t *,const lxb_dom_node_t *root,const web_host_t *,float width,float height);
+struct web_svg *web_tree_drawing(web_tree_t *,const lxb_dom_node_t *,const css_style_t *); /* of an <svg>; css_styler_enter() was called for it */
+web_tree_t *web_tree_build(css_styler_t *,css_reuse_t *,const lxb_dom_node_t *root,const web_host_t *,float width,float height);
 void web_tree_layout(web_tree_t *);
 void web_tree_free(web_tree_t *);
 web_box_t *web_tree_box(const web_tree_t *,const lxb_dom_node_t *);
@@ -100,6 +103,7 @@ static inline float box_hpad(const web_box_t *b){return b->padding[1]+b->padding
 static inline float box_vpad(const web_box_t *b){return b->padding[0]+b->padding[2]+b->border[0]+b->border[2];}
 static inline float content_x(const web_box_t *b){return b->padding[3]+b->border[3];}
 static inline float content_y(const web_box_t *b){return b->padding[0]+b->border[0];}
+int web_tree_restyled(web_box_t *); /* what is only painted changed in the style of a box: the anonymous ones in it follow; 0: the tree has to be made again */
 css_style_t *web_anonymous_style(web_tree_t *,web_box_t *parent,int display);
 web_box_t *web_box_new(web_tree_t *,int inner,const css_style_t *,const lxb_dom_node_t *);
 void web_box_append(web_box_t *parent,web_box_t *);

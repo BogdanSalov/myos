@@ -69,7 +69,7 @@ void web_scopes_make(web_page_t *p,css_styler_t *outer,void (*add)(css_styler_t 
         if(r!=last){end=&e->own;while(*end)end=&(*end)->along;last=r;}
         s->along=NULL;*end=s;end=&s->along;
     }
-    for(struct web_scope *k=p->scopes;k;k=k->next)k->used=0;
+    css_styler_part(outer);for(struct web_scope *k=p->scopes;k;k=k->next)k->used=0;
     for(size_t i=0;i<p->root_count;i++){
         web_node_t *r=p->roots[i];web_extra_t *e=web_extra_of(r);if(!web_connected(p,r))continue;
         struct web_scope *k=calloc(1,sizeof(*k)),*same;if(!k)return;

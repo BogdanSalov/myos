@@ -1,10 +1,10 @@
 LIBWEB_C := $(addprefix lib/libweb/,base/arena.c page/dates.c \
-    $(addprefix style/,animate.c color.c kept.c mix.c props.c selector.c sheet.c styler.c syntax.c ua.c values.c) \
+    $(addprefix style/,animate.c color.c kept.c mix.c props.c reuse.c selector.c sheet.c styler.c syntax.c ua.c values.c) \
     $(addprefix layout/,build.c flex.c flow.c geometry.c grid.c inline.c table.c) \
     $(addprefix paint/,box.c filter.c paint.c path.c raster.c svg.c svgfilter.c text.c) \
     $(addprefix gl/,compile.c draw.c lex.c run.c state.c texture.c) \
     wasm/compile.c wasm/run.c text/font.c security/csp.c network/loader.c network/url.c \
-    $(addprefix page/,engine.c forms.c input.c load.c media.c moves.c print.c page.c parse.c shadow.c snap.c view.c) \
+    $(addprefix page/,engine.c forms.c input.c load.c media.c moves.c print.c page.c parse.c shadow.c snap.c update.c view.c) \
     $(addprefix script/,canvas.c core.c cssom.c db.c dom.c keys.c media.c native.c net.c ports.c storage.c wasm.c webgl.c))
 LIBWEB_OBJ := $(LIBWEB_C:%.c=$(MUSL_OBJ)/%.o)
 $(eval $(call musl_shlib,web,$(LIBWEB_C),curl.so.4 lexbor.so.3 gd_rgba quickjs.so.0 mbedtls z.so.1 freetype.so.6 webpdemux.so.2))

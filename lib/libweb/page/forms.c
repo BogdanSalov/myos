@@ -79,17 +79,17 @@ char *web_field_value(web_node_t *n){
     }
     return v?v:calloc(1,1);
 }
-static void touched(web_page_t *p){web_page_dirty(p,WEB_DIRTY_PAINT|(p->hover_rules?WEB_DIRTY_TREE:0));}
+static void touched(web_page_t *p){web_page_dirty(p,WEB_DIRTY_PAINT|WEB_DIRTY_CONTROLS);}
 static void edits_free(web_edit_t **e){while(*e){web_edit_t *n=(*e)->next;free((*e)->text);free(*e);*e=n;}}
 void web_field_set(web_page_t *p,web_node_t *n,const char *value){
     web_field_t *f=web_field(n);if(!f)return;
-    if(web_is(n,LXB_TAG_SELECT)){web_node_t *hit=NULL;for(web_node_t *o=NULL;!hit&&(o=web_option_next(n,o));){char *v=option_value(o);if(v&&!strcmp(v,value))hit=o;free(v);}for(web_node_t *o=NULL;(o=web_option_next(n,o));){web_field_t *k=web_field(o);if(k){k->checked_set=1;k->checked=o==hit;}}f->select_set=1;web_page_dirty(p,WEB_DIRTY_TREE);return;}
+    if(web_is(n,LXB_TAG_SELECT)){web_node_t *hit=NULL;for(web_node_t *o=NULL;!hit&&(o=web_option_next(n,o));){char *v=option_value(o);if(v&&!strcmp(v,value))hit=o;free(v);}for(web_node_t *o=NULL;(o=web_option_next(n,o));){web_field_t *k=web_field(o);if(k){k->checked_set=1;k->checked=o==hit;}}f->select_set=1;web_page_dirty(p,WEB_DIRTY_BOXES|WEB_DIRTY_CONTROLS);return;}
     int kind=web_field_kind(n);if(kind==CONTROL_FILE){if(!*value){free(f->files);f->files=NULL;touched(p);}return;}
     if(web_is(n,LXB_TAG_INPUT)&&(kind==CONTROL_CHECKBOX||kind==CONTROL_RADIO||kind==CONTROL_BUTTON||kind==CONTROL_NONE)){web_attr_set(p,n,"value",value,strlen(value));return;}
     char *v=clean(n,strdup(value));if(!v)return;
     if(f->value&&!strcmp(f->value,v)){free(v);return;}
     if(f->parts){free(f->parts);f->parts=NULL;}
-    if(kind==CONTROL_DATE)web_page_dirty(p,WEB_DIRTY_TREE);
+    if(kind==CONTROL_DATE)web_page_dirty(p,WEB_DIRTY_BOXES|WEB_DIRTY_CONTROLS);
     free(f->value);f->value=v;f->anchor=f->caret=(uint32_t)strlen(v);f->scroll_x=f->scroll_y=0;edits_free(&f->undo);edits_free(&f->redo);f->typing=0;touched(p);
 }
 int web_field_checked(const web_node_t *n){const web_field_t *f=known(n);return f&&f->checked_set?f->checked:web_has(n,"checked");}
@@ -290,7 +290,7 @@ static int still(about_t *a){return web_page_alive(a->p)&&a->p->document&&web_co
 void web_select_choose(web_page_t *p,web_node_t *s,web_node_t *o,int add){
     int many=web_has(s,"multiple"),change=0;
     for(web_node_t *k=NULL;(k=web_option_next(s,k));){web_field_t *f=web_field(k);if(!f)continue;int was=web_option_on(k)||(!many&&web_select_option(s)==k),now=k==o?(many&&add?!was:1):many&&add?was:0;if(was!=now)change=1;f->checked_set=1;f->checked=(uint8_t)now;}
-    web_page_dirty(p,WEB_DIRTY_TREE);if(change){web_event(p,s,"input",WEB_EVENT_BUBBLES);web_event(p,s,"change",WEB_EVENT_BUBBLES);}
+    web_page_dirty(p,WEB_DIRTY_BOXES|WEB_DIRTY_CONTROLS);if(change){web_event(p,s,"input",WEB_EVENT_BUBBLES);web_event(p,s,"change",WEB_EVENT_BUBBLES);}
 }
 static void selected(void *ctx,int ok,const char *text){
     about_t *a=ctx;if(still(a)&&ok&&text){int line=atoi(text);web_node_t *s=a->n;for(web_node_t *k=web_next(s,s);k;k=web_next(k,s))if((web_is(k,LXB_TAG_OPTION)||web_is(k,LXB_TAG_OPTGROUP))&&line--==0){if(web_is(k,LXB_TAG_OPTION)&&!web_field_disabled(k))web_select_choose(a->p,s,k,0);break;}}
@@ -438,7 +438,7 @@ void web_form_reset(web_page_t *p,web_node_t *form){
         web_field_t *f=known(n);if(f){free(f->value);f->value=NULL;free(f->files);f->files=NULL;f->checked_set=f->mixed=0;f->anchor=f->caret=0;}
         if(web_is(n,LXB_TAG_SELECT))for(web_node_t *o=NULL;(o=web_option_next(n,o));){web_field_t *k=known(o);if(k)k->checked_set=0;}
     }
-    web_page_dirty(p,WEB_DIRTY_TREE);
+    web_page_dirty(p,WEB_DIRTY_BOXES|WEB_DIRTY_CONTROLS);
 }
 /* ---- contenteditable: plain text only ---- */
 static web_node_t *text_here(web_page_t *p,web_node_t *host,uint32_t *at){
@@ -453,7 +453,7 @@ static void replace(web_page_t *p,web_node_t *n,uint32_t from,uint32_t to,const 
     lxb_dom_character_data_t *d=(lxb_dom_character_data_t *)n;size_t k=d->data.length,t=strlen(s);if(to>k)to=(uint32_t)k;if(from>to)from=to;
     char *o=malloc(k-(to-from)+t+1);if(!o)return;
     memcpy(o,d->data.data,from);memcpy(o+from,s,t);memcpy(o+from+t,d->data.data+to,k-to);lxb_dom_character_data_replace(d,(const lxb_char_t *)o,k-(to-from)+t,0,k);free(o);
-    p->anchor=p->caret=(web_point_t){n,from+(uint32_t)t};web_page_changed(p,n,2);
+    p->anchor=p->caret=(web_point_t){n,from+(uint32_t)t};web_page_text_changed(p,n);
 }
 void web_edit_text(web_page_t *p,web_node_t *n,const char *s){
     uint32_t at;web_node_t *host=n;while(host->parent&&!web_has(host,"contenteditable"))host=host->parent;

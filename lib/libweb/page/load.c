@@ -300,7 +300,7 @@ static void decoded(web_page_t *p,web_picture_t *k,const char *data,size_t n,con
             k->image=none?web_image_from_rgba(none,(int)w,(int)h):NULL;free(none);if(k->image)k->moves=web_moves_start(d,n,k->image,&ok);
         }else if(!gd_rgba_decode_limit(data,n,40u*1000u*1000u,&g)&&g.rgba){k->image=web_image_from_rgba(g.rgba,(int)g.width,(int)g.height);ok=k->image!=NULL;if(ok)k->moves=web_moves_start((const uint8_t *)data,n,k->image,NULL);}gd_rgba_free(&g);
     }
-    k->state=ok?1:2;if(ok)web_page_dirty(p,WEB_DIRTY_TREE);
+    k->state=ok?1:2;if(ok)web_page_dirty(p,WEB_DIRTY_BOXES);if(k->svg&&p->reuse)css_reuse_drawings_drop(p->reuse); /* <use> may have waited for it */
     release(p,k,ok);
 }
 static void picture_done(void *ctx,web_fetch_t *f,int event){
@@ -369,7 +369,7 @@ void web_img_start(web_page_t *p,web_node_t *n){ /* src= and the like are new */
     web_extra_t *e=web_extra(n);if(!e)return;
     char *old=e->picture_url;e->picture_url=NULL;e->picture=0;const char *url=web_img_url(p,n);
     if(url&&old&&!strcmp(url,old)&&e->loaded!=0){free(old);return;}
-    free(old);e->loaded=0;web_page_dirty(p,WEB_DIRTY_TREE);
+    free(old);e->loaded=0;web_page_dirty(p,WEB_DIRTY_BOXES);
     if(!url){if(web_has(n,"src")&&web_is(n,LXB_TAG_IMG))e->loaded=2;return;}
     if(web_attr_is(n,"loading","lazy")&&p->scripts){e->loaded=3;return;} /* web_img_near() */
     web_page_picture(p,url,n);
