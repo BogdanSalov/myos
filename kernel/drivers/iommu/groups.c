@@ -83,24 +83,21 @@ void iommu_groups_init(void) {
                 e->flags|=IOMMU_GROUP_FW_POLICY;
             int irq=iommu_irq_requester_reserved(d->segment,e->route.requester);
             int alias_irq=iommu_irq_requester_reserved(d->segment,e->route.alias);
-            if(irq>0 || alias_irq>0) e->flags|=IOMMU_GROUP_FW_POLICY;
-            if(irq<0 || alias_irq<0) e->flags|=IOMMU_GROUP_UNKNOWN;
+            if(irq || alias_irq) e->flags|=IOMMU_GROUP_IRQ_SOURCE;
         }
-        iommu_reserved_t regions[16];
-        int reserved=iommu_pci_reserved(d->segment,d->bus,d->dev,d->func,regions,16);
+        iommu_reserved_t regions[IOMMU_RESERVED_MAX];
+        int reserved=iommu_pci_reserved(d->segment,d->bus,d->dev,d->func,regions,IOMMU_RESERVED_MAX);
         if(reserved>0) {
             e->flags|=IOMMU_GROUP_RESERVED;
-            if(reserved>16) e->flags|=IOMMU_GROUP_MEMORY_UNVERIFIED;
-            for(int n=0;n<reserved && n<16;n++) {
-                if(regions[n].evidence==BOOT_DMA_CONFLICT || regions[n].evidence==BOOT_DMA_INVALID) {
+            if(reserved>(int)IOMMU_RESERVED_MAX) e->flags|=IOMMU_GROUP_MEMORY_UNVERIFIED;
+            for(int n=0;n<reserved && n<(int)IOMMU_RESERVED_MAX;n++) {
+                if(regions[n].evidence==BOOT_DMA_CONFLICT || regions[n].evidence==BOOT_DMA_INVALID)
                     e->flags|=IOMMU_GROUP_MEMORY_CONFLICT;
-                    printk(KERN_WARNING "iommu: firmware DMA range conflicts with boot memory seg=%u rid=%04x base=0x%lx last=0x%lx\n",
-                           (unsigned)d->segment,(unsigned)e->route.requester,regions[n].base,regions[n].last);
-                } else if(regions[n].evidence!=BOOT_DMA_RESERVED)
+                else if(regions[n].evidence!=BOOT_DMA_RESERVED)
                     e->flags|=IOMMU_GROUP_MEMORY_UNVERIFIED;
             }
         } else if(reserved<0) e->flags|=IOMMU_GROUP_UNKNOWN;
-        if(!d->ecam || !pci_find_cap(d,0x10) || ndev==PCI_MAX_DEVICES)
+        if(!d->ecam || ndev==PCI_MAX_DEVICES)
             e->flags|=IOMMU_GROUP_UNKNOWN;
         /* Walk actual parent links, not just the outer bridge's bus range. */
         uint8_t bus=d->bus;
@@ -120,6 +117,10 @@ void iommu_groups_init(void) {
             if(!parent) {
                 pci_dev_t tmp=*d; tmp.bus=bus;
                 if(!root_bus(&tmp)) e->flags|=IOMMU_GROUP_UNKNOWN;
+                /* A conventional PCI function sends its own requester ID only
+                 * without a bridge: a PCIe-to-PCI bridge replaces it. */
+                if(!pci_find_cap(d,0x10))
+                    e->flags|=depth?IOMMU_GROUP_UNKNOWN:IOMMU_GROUP_LEGACY_PCI;
                 break;
             }
             if(!acs_enabled(parent)) e->flags|=IOMMU_GROUP_NO_ACS;
@@ -159,7 +160,7 @@ void iommu_groups_init(void) {
     unsigned total=0, eligible=0;
     for(unsigned i=0;i<ndev;i++) if(group_members[i]) {
         total++;
-        if(group_members[i]==1 && !group_flags[i]) eligible++;
+        if(group_members[i]==1 && !(group_flags[i]&~IOMMU_GROUP_LEGACY_PCI)) eligible++;
         printk(KERN_DEBUG "iommu: group %u members=%u flags=0x%x\n",i,group_members[i],group_flags[i]);
     }
     printk(KERN_INFO "iommu: %u PCI groups, %u singleton candidates\n",total,eligible);

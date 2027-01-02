@@ -11,8 +11,8 @@ experiment. Not validated on hardware yet, so it is opt-in.
    stays off until the file is removed or `amdgpu=force` is given. Without a
    writable `/config` the GPU isn't started.
 2. **DMA domain** (`memory/dma_domain.c`): translated when the kernel runs the
-   IOMMU. If the IOMMU code found every unit idle and left it off (its startup
-   policy: IVMD ranges, firmware DMA protection), direct DMA like all other
+   IOMMU, which it does by default. If the IOMMU code found every unit idle and
+   left it off (`iommu=probe`, a missing feature), direct DMA like all other
    devices. A unit that is active, failed or unknown stops the start, and so does
    direct DMA with `iommu=strict`.
    Then the bring-up: SMU (GFXOFF disallowed), GART, PSP, TMR, SDMA firmware, the
@@ -764,8 +764,8 @@ is retained for the boot lifetime; runtime detach/reset is not implemented.
 Use `iommu=auto amdgpu=max` (auto is the default). The trusted kernel AMD GPU
 can attach with a distinct requester on a known multifunction or non-ACS
 group. This does not establish peer isolation; userspace attachment remains
-singleton-only. Aliases, unknown routing, firmware policy, enabled ATS/PRI/
-PASID, SR-IOV/ARI and invalid reserved ranges still block translated attach.
+singleton-only. Aliases, unknown routing and enabled virtual functions still
+block translated attach. Firmware ranges are mapped, ATS/PRI/PASID turned off.
 No direct fallback is allowed on an active or requested-but-unsupported
 remapper. Direct DMA is available when the platform has no remapper or an
 explicit recovery mode leaves it confirmed inactive. Physical validation of
@@ -799,6 +799,6 @@ stream also invalidates shader caches before executing the new shader text.
 
 Translated boot submissions now drain IOMMU fault events at publication and
 completion boundaries, and periodically while waiting for a GPU fence.
-A faulting requester or an event-log overflow prevents additional DMA;
-its pages remain pinned. The graphics preamble validates CLEAR_STATE
+A refused access of the GPU prevents additional DMA; its pages remain
+pinned. The graphics preamble validates CLEAR_STATE
 and initializes the index-type state before the first draw.

@@ -15,6 +15,11 @@ ${CC:-clang} -std=gnu99 -Wall -Wextra -Werror -fsanitize=address,undefined \
     test/iommu-amd-control-test.c -o "$tmp/iommu-amd-control"
 "$tmp/iommu-amd-control"
 echo "AMD IOMMU ownership regression tests passed"
+${CC:-clang} -std=gnu99 -g -fno-builtin -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -fno-sanitize-recover=all -D__MYOS_KERNEL__ -Ikernel/include -Ikernel/include/shared \
+    test/iommu-amd-unit-test.c -o "$tmp/iommu-amd-unit"
+"$tmp/iommu-amd-unit"
+echo "AMD IOMMU unit model tests passed"
 # Compile every driver translation unit using the real kernel headers.
 # This catches integration errors outside the subset linked by host tests.
 for source in "$amd"/*/*.c; do

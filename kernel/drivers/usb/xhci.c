@@ -1165,6 +1165,19 @@ static void ext_caps(xhci_t *xc) {
     }
 }
 
+/* The controller took its interrupts and rings but doesn't work. With translated
+ * DMA that may be the reason: the probe fails, and the PCI code tries once more
+ * with direct DMA. Otherwise the controller stays, for the list of devices. */
+static int not_started(xhci_t *xc) {
+    xc->dead = 1;
+    if(!xc->pci->dma_domain)
+        return 0;
+    wr32(xc->op, OP_USBCMD, rd32(xc->op, OP_USBCMD) & ~(CMD_RUN | CMD_INTE));
+    wait_reg(xc->op, OP_USBSTS, STS_HCH, STS_HCH, 100);
+    nctrls--;
+    return -1;
+}
+
 static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
     (void) id;
     if(nctrls >= MAX_CTRL)
@@ -1269,6 +1282,8 @@ static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
         }
         xc->dcbaa[0] = arr_phys;
     }
+    // Before the addresses: a write of ERSTBA makes the controller read the table
+    if(pci_enable_busmaster(pci)) return -1;
     wr32(xc->op, OP_CONFIG, (rd32(xc->op, OP_CONFIG) & ~0xFFu) | xc->max_slots);
     wr64(xc->op, OP_DCBAAP, xc->dcbaa_phys);
     wr64(xc->op, OP_CRCR, xc->cmd.phys | CRCR_RCS);
@@ -1296,22 +1311,19 @@ static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
         irq_set_name(xc->vector, "xHCI");
         wr32(ir0(xc), IR_IMAN, IMAN_IE | IMAN_IP);
     }
-    if(pci_enable_busmaster(pci)) return -1;
     nctrls++;
 
     wr32(xc->op, OP_USBCMD, CMD_RUN | (xc->vector ? CMD_INTE : 0) | CMD_HSEE);
     if(!wait_reg(xc->op, OP_USBSTS, STS_HCH, 0, 100)) {
         printk(KERN_ERR "xHCI: %02x:%02x.%x: the controller doesn't start\n", pci->bus, pci->dev, pci->func);
-        xc->dead = 1;
-        return 0;
+        return not_started(xc);
     }
     // The rings work?
     int cc = command(xc, 0, TRB_TYPE(TRB_NOOP_CMD), NULL);
     if(cc != CC_SUCCESS) {
         printk(KERN_ERR "xHCI: %02x:%02x.%x: no answer to a command (code %d), controller disabled\n",
                pci->bus, pci->dev, pci->func, cc);
-        xc->dead = 1;
-        return 0;
+        return not_started(xc);
     }
     printk("xHCI: %02x:%02x.%x: version %x.%02x, %u ports, %u slots, %u byte contexts, %u scratchpad pages, %s; %s\n",
            pci->bus, pci->dev, pci->func, xc->version >> 8, xc->version & 0xFF, xc->max_ports, xc->max_slots,

@@ -429,6 +429,20 @@ void pci_irq_detach(pci_dev_t *d,uint8_t vector) {
     if(quarantine) irq_quarantine_vector(vector);
 }
 
+/* The interrupts of a driver whose probe failed; their vectors are free again */
+void pci_irq_detach_all(pci_dev_t *d) {
+    for(;;) {
+        uint8_t vector=0;
+        uint64_t f=spin_lock_irqsave(&msi_lock);
+        for(int i=0;i<n_msi_routes && !vector;i++)
+            if(msi_routes[i].dev==d) vector=msi_routes[i].vector;
+        spin_unlock_irqrestore(&msi_lock,f);
+        if(!vector) return;
+        pci_irq_detach(d,vector);
+        irq_free_vector(vector);
+    }
+}
+
 /* ------------------------------------------------------------------------- */
 /* Taking a device away from its driver                                      */
 /* ------------------------------------------------------------------------- */
@@ -714,7 +728,7 @@ int pci_register_driver(pci_driver_t *drv) {
             continue;
         const pci_id_t *id = pci_match(drv, d);
         if(id && !left_to_user(d)) {
-            if(drv->probe(d,id)==0) {
+            if(drv->probe(d,id)==0 || (pci_dma_fall_back(d)==0 && drv->probe(d,id)==0)) {
                 d->driver=drv->name;
                 taken++;
             } else if(d->dma_domain) {

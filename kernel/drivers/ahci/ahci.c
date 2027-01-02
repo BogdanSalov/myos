@@ -372,7 +372,8 @@ static void ata_string(char *out, uint16_t *id, int first, int words) {
 }
 
 /**
- * Sets up a port with a SATA disk and registers it. Returns 1 on success
+ * Sets up a port with a SATA disk and registers it. Returns 1 on success, -1: there
+ * is a disk, but it doesn't answer
  */
 static int setup_port(pci_dev_t *pci,volatile uint8_t *hba, int p, uint32_t cap, int irq) {
     volatile uint8_t *port = hba + 0x100 + p * 0x80;
@@ -429,7 +430,7 @@ static int setup_port(pci_dev_t *pci,volatile uint8_t *hba, int p, uint32_t cap,
 
     if(!ahci_command(d, ATA_IDENTIFY, 0, 0, d->buf_dma, 512, 0)) {
         printk(KERN_ERR "AHCI: port %d: IDENTIFY failed\n", p);
-        return 0;
+        return -1;
     }
     uint16_t *id = (uint16_t *) d->buf;
     device_t *dev = &devs[ndisks];
@@ -526,9 +527,21 @@ static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
         wr(hba, HBA_IS, 0xFFFFFFFF);
         wr(hba, HBA_GHC, rd(hba, HBA_GHC) | GHC_IE);
     }
-    for(int p = 0; p < 32; p++)
-        if(pi & (1u << p))
-            setup_port(pci,hba, p, cap, c->vector != 0);
+    int disks_ok = 0, silent = 0;
+    for(int p = 0; p < 32; p++) {
+        int r = (pi & (1u << p)) ? setup_port(pci,hba, p, cap, c->vector != 0) : 0;
+        disks_ok += r > 0;
+        silent += r < 0;
+    }
+    if(pci->dma_domain && silent && !disks_ok) {
+        // Maybe because of the translation: the PCI code tries once more without it
+        wr(hba, HBA_GHC, rd(hba, HBA_GHC) & ~GHC_IE);
+        for(int p = 0; p < 32; p++)
+            if(pi & (1u << p))
+                port_stop(hba + 0x100 + p * 0x80);
+        nctrls--;
+        return -1;
+    }
     printk("AHCI: %02x:%02x.%x: %s\n", pci->bus, pci->dev, pci->func,
            c->vector ? "interrupts with MSI" : "polled (no MSI)");
     return 0;
