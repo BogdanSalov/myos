@@ -7,12 +7,17 @@ set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-# run name [driver files]: kernel/drivers/net/mt7921e_<file>.c
+# run name [files]: kernel/drivers/net/mt7921e_<file>.c, or kernel/lib/<file>.c for lib/<file>
 run() {
     name=$1
     shift
     sources=
-    for file; do sources="$sources kernel/drivers/net/mt7921e_$file.c"; done
+    for file; do
+        case $file in
+        lib/*) sources="$sources kernel/$file.c" ;;
+        *) sources="$sources kernel/drivers/net/mt7921e_$file.c" ;;
+        esac
+    done
     ${CC:-clang} -std=gnu99 -O1 -g -ffreestanding -fno-builtin -Wall -Wextra -Werror -no-pie \
         -Wl,--unresolved-symbols=ignore-all \
         -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -21,7 +26,9 @@ run() {
     "$tmp/$name" || { echo "MT7921 $name: FAILED ($?)"; exit 1; }
     echo "MT7921 $name: passed"
 }
-run wpa2 crypto ccmp ccmp_frame wpa2 link tx assoc mcu_sta resources net
+run sae sae lib/p256 lib/sha256 lib/aes
+run wpa2 lib/aes lib/sha256 crypto ccmp ccmp_frame wpa2 link tx assoc mcu_sta resources net \
+    rsn phy regdom ba
 run dma
-run scan assoc dma scan mcu_sta regdom
+run scan assoc dma scan mcu_sta regdom rsn phy
 run tx tx

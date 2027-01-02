@@ -42,14 +42,14 @@ static uint64_t get_be64(const uint8_t *p) {
 
 
 int mt7921e_wpa2_validate_message1(
-    const mt7921e_eapol_key_t *key, int have_previous_replay,
+    const mt7921e_rsn_t *rsn, const mt7921e_eapol_key_t *key, int have_previous_replay,
     uint64_t previous_replay_counter, uint64_t *replay_counter,
     uint8_t anonce[32]) {
     if(replay_counter != NULL)
         *replay_counter = 0U;
     if(anonce != NULL)
         memset(anonce, 0, 32U);
-    if(key == NULL || replay_counter == NULL || anonce == NULL ||
+    if(rsn == NULL || key == NULL || replay_counter == NULL || anonce == NULL ||
        (have_previous_replay != 0 && have_previous_replay != 1) ||
        key->eapol == NULL || key->eapol_length != EAPOL_HEADER_SIZE +
                                                    EAPOL_KEY_FIXED +
@@ -65,11 +65,11 @@ int mt7921e_wpa2_validate_message1(
 
     uint16_t info = key->key_info;
     /*
-     * M1 is descriptor-v2 | pairwise | ACK (0x008a); Secure may be set when
+     * M1 is version | pairwise | ACK (0x008a for WPA2); Secure may be set when
      * the AP rekeys the PTK. Anything else (MIC, install, error) is not M1.
      */
     if((info & ~MT7921E_EAPOL_KEY_INFO_SECURE) !=
-       (2U | MT7921E_EAPOL_KEY_INFO_PAIRWISE | MT7921E_EAPOL_KEY_INFO_ACK))
+       (mt7921e_wpa2_key_version(rsn) | MT7921E_EAPOL_KEY_INFO_PAIRWISE | MT7921E_EAPOL_KEY_INFO_ACK))
         return -1;
 
     if(have_previous_replay &&
@@ -141,7 +141,7 @@ int mt7921e_wpa2_build_eapol_mpdu(
  * before any pairwise/group key is installed or the controlled port is opened.
  */
 int mt7921e_wpa2_process_message1(
-    const mt7921e_eapol_key_t *key,
+    const mt7921e_rsn_t *rsn, const mt7921e_eapol_key_t *key,
     const uint8_t pmk[32], const uint8_t authenticator[6],
     const uint8_t supplicant[6], const uint8_t snonce[32],
     int have_previous_replay, uint64_t previous_replay_counter,
@@ -149,7 +149,7 @@ int mt7921e_wpa2_process_message1(
     void *mpdu, size_t mpdu_capacity, uint64_t *replay_counter,
     uint8_t ptk[64]) {
     uint8_t anonce[32];
-    uint8_t eapol[MT7921E_WPA2_EAPOL_M2_SIZE];
+    uint8_t eapol[MT7921E_WPA2_EAPOL_M2_MAX];
     uint64_t accepted_replay = 0U;
     int frame_length = -1;
 
@@ -168,19 +168,19 @@ int mt7921e_wpa2_process_message1(
        sequence_number > 0x0fffU)
         goto out;
 
-    if(mt7921e_wpa2_validate_message1(key, have_previous_replay,
+    if(mt7921e_wpa2_validate_message1(rsn, key, have_previous_replay,
                                       previous_replay_counter,
                                       &accepted_replay, anonce) < 0)
         goto out;
 
-    if(mt7921e_wpa2_build_message2(pmk, authenticator, supplicant,
-                                   anonce, snonce, accepted_replay,
-                                   eapol, ptk) != (int)sizeof(eapol))
+    int eapol_length = mt7921e_wpa2_build_message2(
+        rsn, pmk, authenticator, supplicant, anonce, snonce, accepted_replay, eapol, ptk);
+    if(eapol_length < 0)
         goto out;
 
     frame_length = mt7921e_wpa2_build_eapol_mpdu(
         mpdu, mpdu_capacity, authenticator, supplicant,
-        sequence_number, eapol, sizeof(eapol));
+        sequence_number, eapol, (size_t)eapol_length);
     if(frame_length < 0) {
         frame_length = -1;
         goto out;
@@ -372,11 +372,11 @@ void mt7921e_wpa2_rx_queue_clear(void) {
 
 
 /*
- * Message 4 confirms installation of the pairwise/group keys. The caller is
- * responsible for validating M3 and installing both keys before invoking it.
+ * Message 4, and message 2 of the group key handshake, confirm that the keys
+ * are installed: the caller has validated the message with them before.
  */
-int mt7921e_wpa2_build_message4(
-    const uint8_t kck[16], const uint8_t authenticator[6],
+static int build_key_reply(
+    const mt7921e_rsn_t *rsn, uint16_t key_info, const uint8_t kck[16], const uint8_t authenticator[6],
     const uint8_t supplicant[6], uint64_t replay_counter,
     uint16_t sequence_number, void *mpdu, size_t mpdu_capacity) {
     uint8_t eapol[MT7921E_WPA2_M4_EAPOL_SIZE];
@@ -385,7 +385,7 @@ int mt7921e_wpa2_build_message4(
     memset(eapol, 0, sizeof(eapol));
     if(mpdu != NULL && mpdu_capacity != 0U)
         mt7921e_crypto_wipe(mpdu, mpdu_capacity);
-    if(kck == NULL || authenticator == NULL || supplicant == NULL ||
+    if(rsn == NULL || kck == NULL || authenticator == NULL || supplicant == NULL ||
        mpdu == NULL || mpdu_capacity < MT7921E_WPA2_M4_MPDU_MAX ||
        sequence_number > 0x0fffU)
         goto out;
@@ -405,13 +405,14 @@ int mt7921e_wpa2_build_message4(
     eapol[2] = 0U;
     eapol[3] = 95U;
     eapol[4] = 2U;
-    eapol[5] = 0x03U; /* v2 | pairwise | MIC | secure. */
-    eapol[6] = 0x0aU;
-    eapol[7] = 0U; /* M4 key length is zero. */
+    key_info |= mt7921e_wpa2_key_version(rsn);
+    eapol[5] = (uint8_t)(key_info >> 8);
+    eapol[6] = (uint8_t)key_info;
+    eapol[7] = 0U; /* The key length is zero. */
     eapol[8] = 0U;
     for(unsigned i = 0; i < 8U; i++)
         eapol[9U + i] = (uint8_t)(replay_counter >> (56U - 8U * i));
-    if(mt7921e_wpa2_eapol_mic(kck, eapol, sizeof(eapol),
+    if(mt7921e_wpa2_eapol_mic(rsn, kck, eapol, sizeof(eapol),
                               eapol + 4U + 77U) < 0)
         goto out;
 
@@ -430,32 +431,53 @@ out:
     return result;
 }
 
+int mt7921e_wpa2_build_message4(
+    const mt7921e_rsn_t *rsn, const uint8_t kck[16], const uint8_t authenticator[6],
+    const uint8_t supplicant[6], uint64_t replay_counter,
+    uint16_t sequence_number, void *mpdu, size_t mpdu_capacity) {
+    return build_key_reply(rsn, MT7921E_EAPOL_KEY_INFO_PAIRWISE | MT7921E_EAPOL_KEY_INFO_MIC |
+                           MT7921E_EAPOL_KEY_INFO_SECURE, kck, authenticator, supplicant,
+                           replay_counter, sequence_number, mpdu, mpdu_capacity);
+}
+
+int mt7921e_wpa2_build_group_message2(
+    const mt7921e_rsn_t *rsn, const uint8_t kck[16], const uint8_t authenticator[6],
+    const uint8_t supplicant[6], uint64_t replay_counter,
+    uint16_t sequence_number, void *mpdu, size_t mpdu_capacity) {
+    int length = build_key_reply(rsn, MT7921E_EAPOL_KEY_INFO_MIC | MT7921E_EAPOL_KEY_INFO_SECURE,
+                                 kck, authenticator, supplicant, replay_counter,
+                                 sequence_number, mpdu, mpdu_capacity);
+    if(length > 0)
+        ((uint8_t *)mpdu)[1] |= 0x40U; /* the pairwise key is in use by now */
+    return length;
+}
+
 /*
- * M3: v2 | pairwise | install | ack | MIC | encrypted key data. Secure is
- * set by RSN authenticators but not required; error/request/SMK must be 0.
+ * M3: pairwise | install | ack | MIC | encrypted key data. Secure is set by
+ * RSN authenticators but not required; error/request/SMK must be 0. Message 1
+ * of the group key handshake is the same without pairwise and install.
  */
-#define MT7921E_WPA2_M3_KEY_INFO 0x11caU
-#define MT7921E_WPA2_M3_KEY_INFO_MASK 0x3dcfU
+#define MT7921E_WPA2_M3_KEY_INFO 0x11c8U
+#define MT7921E_WPA2_GROUP_KEY_INFO 0x1180U
+#define MT7921E_WPA2_KEY_INFO_MASK 0x3dcfU
 #define MT7921E_WPA2_EAPOL_MIC_OFFSET 81U
 #define MT7921E_WPA2_M3_EAPOL_MAX 1024U
 #define MT7921E_WPA2_M3_WRAPPED_MAX 256U
 
-int mt7921e_wpa2_validate_message3(const mt7921e_eapol_key_t *key,
-                                  const uint8_t kck[16],
-                                  const uint8_t expected_anonce[32],
-                                  uint64_t previous_replay) {
+static int validate_key_message(const mt7921e_rsn_t *rsn, const mt7921e_eapol_key_t *key,
+                                uint16_t key_info, const uint8_t kck[16],
+                                uint64_t previous_replay) {
     uint8_t packet[MT7921E_WPA2_M3_EAPOL_MAX];
-    if(key == NULL || kck == NULL || expected_anonce == NULL ||
+    if(rsn == NULL || key == NULL || kck == NULL ||
        key->eapol == NULL || key->nonce == NULL ||
        key->mic == NULL || key->key_data == NULL ||
        key->eapol_length < 4U + EAPOL_KEY_FIXED + 8U ||
        key->eapol_length > sizeof(packet) ||
        key->eapol_version < 1U || key->eapol_version > 3U ||
        key->descriptor_type != 2U ||
-       (key->key_info & MT7921E_WPA2_M3_KEY_INFO_MASK) !=
-           MT7921E_WPA2_M3_KEY_INFO ||
-       key->key_length != 16U || key->replay_counter <= previous_replay ||
-       memcmp(key->nonce, expected_anonce, 32U) != 0 ||
+       (key->key_info & MT7921E_WPA2_KEY_INFO_MASK) !=
+           (key_info | mt7921e_wpa2_key_version(rsn)) ||
+       key->replay_counter <= previous_replay ||
        key->key_data_length == 0U ||
        (key->key_data_length & 7U) != 0U ||
        key->key_data_length > MT7921E_WPA2_M3_WRAPPED_MAX ||
@@ -469,28 +491,80 @@ int mt7921e_wpa2_validate_message3(const mt7921e_eapol_key_t *key,
     memcpy(packet, key->eapol, key->eapol_length);
     memset(packet + MT7921E_WPA2_EAPOL_MIC_OFFSET, 0, 16U);
     int valid = mt7921e_wpa2_eapol_mic_verify(
-        kck, packet, key->eapol_length, key->mic) == 0;
+        rsn, kck, packet, key->eapol_length, key->mic) == 0;
     mt7921e_crypto_wipe(packet, sizeof(packet));
     return valid ? 0 : -1;
 }
 
-/* Caller must first pass the frame through mt7921e_wpa2_validate_message3(). */
-int mt7921e_wpa2_extract_message3_gtk(const mt7921e_eapol_key_t *key,
-                                      const uint8_t kek[16],
-                                      uint8_t gtk[16], uint8_t *gtk_id) {
+int mt7921e_wpa2_validate_message3(const mt7921e_rsn_t *rsn, const mt7921e_eapol_key_t *key,
+                                  const uint8_t kck[16],
+                                  const uint8_t expected_anonce[32],
+                                  uint64_t previous_replay) {
+    if(key == NULL || key->nonce == NULL || expected_anonce == NULL || key->key_length != 16U ||
+       memcmp(key->nonce, expected_anonce, 32U) != 0)
+        return -1;
+    return validate_key_message(rsn, key, MT7921E_WPA2_M3_KEY_INFO, kck, previous_replay);
+}
+
+int mt7921e_wpa2_validate_group_message1(const mt7921e_rsn_t *rsn, const mt7921e_eapol_key_t *key,
+                                         const uint8_t kck[16], uint64_t previous_replay) {
+    return validate_key_message(rsn, key, MT7921E_WPA2_GROUP_KEY_INFO, kck, previous_replay);
+}
+
+static uint64_t get_le48(const uint8_t *p) {
+    uint64_t value = 0;
+    for(unsigned i = 6U; i > 0U; i--)
+        value = value << 8 | p[i - 1U];
+    return value;
+}
+
+/* One element (or KDE) of the unwrapped key data; -1 when it must not be there. */
+static int take_key_element(mt7921e_wpa2_keys_t *keys, const uint8_t *ie, size_t total,
+                            const mt7921e_rsn_info_t *ap) {
+    static const uint8_t kde[3] = { 0x00U, 0x0fU, 0xacU };
+    if(ap != NULL && ie[0] == 48U) {
+        /* A beacon is not authenticated: one that offered less than the access
+         * point really has would be an attack on the choice made from it. */
+        keys->rsne_checked = total == ap->rsne_length && memcmp(ie, ap->rsne, total) == 0;
+        return keys->rsne_checked ? 0 : -1;
+    }
+    if(ap != NULL && ie[0] == 244U)
+        return total == ap->rsnxe_length && memcmp(ie, ap->rsnxe, total) == 0 ? 0 : -1;
+    if(ie[0] != 0xddU || total < 6U || memcmp(ie + 2, kde, sizeof(kde)) != 0)
+        return 0; /* vendor elements: authentic, but not needed here */
+    if(ie[5] == 1U) {
+        /* GTK KDE: key id and TX bit, reserved, 16-byte CCMP group key. */
+        if(total != 24U || (ie[6] & 0xf8U) != 0U || ie[7] != 0U || keys->has_gtk)
+            return -1;
+        keys->gtk_id = ie[6] & 0x03U;
+        memcpy(keys->gtk, ie + 8U, 16U);
+        keys->has_gtk = 1U;
+    } else if(ie[5] == 9U) {
+        /* IGTK KDE: key id (4 or 5), packet number, key. */
+        unsigned id = get_le16(ie + 6U);
+        if(total != 30U || id < 4U || id > 5U || keys->has_igtk)
+            return -1;
+        keys->igtk_id = (uint8_t)id;
+        keys->igtk_pn = get_le48(ie + 8U);
+        memcpy(keys->igtk, ie + 14U, 16U);
+        keys->has_igtk = 1U;
+    }
+    return 0;
+}
+
+/* Caller must first validate the message. */
+int mt7921e_wpa2_extract_keys(const mt7921e_eapol_key_t *key, const uint8_t kek[16],
+                              const mt7921e_rsn_info_t *ap, mt7921e_wpa2_keys_t *keys) {
     uint8_t plaintext[MT7921E_WPA2_M3_WRAPPED_MAX - 8U];
     size_t plaintext_length = 0U;
-    uint8_t selected_key_id = 0U;
-    int found_gtk = 0;
     int result = -1;
 
-    if(gtk != NULL) mt7921e_crypto_wipe(gtk, 16U);
-    if(gtk_id != NULL) *gtk_id = 0U;
-    if(key == NULL || kek == NULL || gtk == NULL || gtk_id == NULL ||
+    if(keys != NULL) memset(keys, 0, sizeof(*keys));
+    if(key == NULL || kek == NULL || keys == NULL ||
        key->key_data == NULL || key->key_data_length < 24U ||
        key->key_data_length > MT7921E_WPA2_M3_WRAPPED_MAX ||
        (key->key_data_length & 7U) != 0U)
-        goto out;
+        return -1;
 
     if(mt7921e_aes128_key_unwrap(kek, key->key_data,
                                   key->key_data_length,
@@ -502,59 +576,26 @@ int mt7921e_wpa2_extract_message3_gtk(const mt7921e_eapol_key_t *key,
     while(offset < plaintext_length) {
         size_t remaining = plaintext_length - offset;
         /* WPA key-data padding: 0xdd followed only by zero octets. */
-        if(plaintext[offset] == 0xddU && remaining >= 2U &&
-           plaintext[offset + 1U] == 0U) {
+        if(plaintext[offset] == 0xddU && (remaining < 2U || plaintext[offset + 1U] == 0U)) {
             uint8_t padding_bits = 0U;
             for(size_t i = offset + 1U; i < plaintext_length; i++)
                 padding_bits |= plaintext[i];
             if(padding_bits != 0U) goto out;
-            offset = plaintext_length;
             break;
         }
         if(remaining < 2U) goto out;
-        uint8_t element_id = plaintext[offset];
-        size_t element_length = plaintext[offset + 1U];
-        size_t total = element_length + 2U;
-        if(total > remaining) goto out;
-
-        if(element_id == 48U) {
-            /* RSN IE: structurally bounded here; negotiated policy is elsewhere. */
-        } else if(element_id == 0xddU && element_length >= 4U &&
-                  plaintext[offset + 2U] == 0x00U &&
-                  plaintext[offset + 3U] == 0x0fU &&
-                  plaintext[offset + 4U] == 0xacU &&
-                  plaintext[offset + 5U] == 1U) {
-            /* GTK KDE: key info, reserved, 16-byte CCMP group key. */
-            const uint8_t *ie = plaintext + offset;
-            if(element_length != 22U)
-                goto out;
-            uint8_t key_info = ie[6];
-            if((key_info & 0xf8U) != 0U || ie[7] != 0U || found_gtk)
-                goto out;
-            selected_key_id = key_info & 0x03U;
-            memcpy(gtk, ie + 8U, 16U);
-            found_gtk = 1;
-        } else {
-            /*
-             * Other KDEs (IGTK, MAC address, ...) and vendor elements (the
-             * WPA IE of WPA/WPA2 mixed-mode APs) are authenticated by the
-             * M3 MIC but not needed here: skip them like wpa_supplicant.
-             */
-        }
+        size_t total = plaintext[offset + 1U] + 2U;
+        if(total > remaining || take_key_element(keys, plaintext + offset, total, ap) < 0)
+            goto out;
         offset += total;
     }
-
-    if(found_gtk) {
-        *gtk_id = selected_key_id;
+    keys->gtk_pn = get_le48(key->key_rsc);
+    if(keys->has_gtk && (ap == NULL || keys->rsne_checked))
         result = 0;
-    }
 
 out:
-    if(result < 0) {
-        mt7921e_crypto_wipe(gtk, 16U);
-        *gtk_id = 0U;
-    }
+    if(result < 0)
+        mt7921e_crypto_wipe(keys, sizeof(*keys));
     mt7921e_crypto_wipe(plaintext, sizeof(plaintext));
     return result;
 }
-

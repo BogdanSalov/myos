@@ -5,8 +5,8 @@
 #define CH_5G(n) {{2, (n)}, MT7921E_CHAN_NO_IR}
 #define CH_5G_DFS(n) {{2, (n)}, MT7921E_CHAN_NO_IR | MT7921E_CHAN_RADAR}
 
-/* Conservative world domain for discovery. No DFS handling or country-specific
- * exceptions are available. Leave channel 14 and 6 GHz out of this profile. */
+/* Conservative world domain: what Linux has for "00", without channel 14 and
+ * without 6 GHz. */
 static const mt7921e_reg_channel_t world_channels[] = {
     CH_2G(1), CH_2G(2), CH_2G(3), CH_2G(4), CH_2G(5), CH_2G(6),
     CH_2G(7), CH_2G(8), CH_2G(9), CH_2G(10), CH_2G(11),
@@ -61,8 +61,11 @@ int mt7921e_reg_channel(const char country[2], int band_5ghz,
     return -1;
 }
 
+/*
+ * A channel without own transmissions (NO-IR, radar) may be used as soon as an
+ * access point sends there: it watches for radar and orders a channel switch.
+ */
 int mt7921e_reg_can_connect(const char country[2], int band_5ghz,
                              mt7921e_scan_channel_t channel) {
-    int flags = mt7921e_reg_channel(country, band_5ghz, channel);
-    return flags >= 0 && !(flags & (MT7921E_CHAN_NO_IR | MT7921E_CHAN_RADAR));
+    return mt7921e_reg_channel(country, band_5ghz, channel) >= 0;
 }

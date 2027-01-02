@@ -9,43 +9,32 @@
 #include <drivers/net/mt7921e_mcu.h>
 #include <drivers/net/mt7921e_crypto.h>
 
-/*
- * Connac2 channel-switch request. For the station join path MyOS currently
- * uses 20 MHz, one primary/center channel, and the single-band PHY (band_idx 0).
- * CHANNEL_SWITCH is EXT_CID 0xed / ext command 0x08.
- */
-int mt7921e_mcu_build_channel_width(
-    void *output, size_t capacity, uint8_t band, uint8_t channel,
-    uint8_t center,uint8_t spatial_streams) {
-    if(output == NULL || capacity < MT7921E_MCU_CHANNEL_SWITCH_PAYLOAD_SIZE ||
-       (band != 1U && band != 2U) || spatial_streams == 0U ||
-       spatial_streams > 4U)
-        return -1;
-    if((band == 1U && (channel < 1U || channel > 14U)) ||
-       (band == 2U && (channel < 32U || channel > 177U)))
-        return -1;
+/* The distance of the center from the primary channel fits the width. */
+static int valid_channel(uint8_t band, uint8_t channel, uint8_t center, uint8_t width) {
+    int distance = center > channel ? center - channel : channel - center;
+    if(band == 1U ? channel < 1U || channel > 14U : band != 2U || channel < 32U || channel > 177U)
+        return 0;
+    return width == MT7921E_WIDTH_20 ? distance == 0 :
+           width == MT7921E_WIDTH_40 ? distance == 2 :
+           width == MT7921E_WIDTH_80 && band == 2U && (distance == 2 || distance == 6);
+}
 
-    int wide=center!=channel;
-    if(wide && (band!=2U || ((int)center-(int)channel!=2 && (int)channel-(int)center!=2)))
+/* Connac2 CHANNEL_SWITCH: EXT_CID 0xed / ext command 0x08, single-band PHY. */
+int mt7921e_mcu_build_channel_switch(void *output, size_t capacity, const mt7921e_mcu_channel_t *c) {
+    if(output == NULL || capacity < MT7921E_MCU_CHANNEL_SWITCH_PAYLOAD_SIZE ||
+       c->spatial_streams == 0U || c->spatial_streams > 4U ||
+       !valid_channel(c->band, c->channel, c->center, c->width))
         return -1;
     uint8_t *p = (uint8_t *)output;
     memset(p, 0, MT7921E_MCU_CHANNEL_SWITCH_PAYLOAD_SIZE);
-    p[0] = channel;             /* control_ch */
-    p[1] = center;
-    p[2] = wide?1U:0U;          /* CMD_CBW_40MHZ or CMD_CBW_20MHZ */
-    p[3] = spatial_streams;     /* tx_streams_num */
-    p[4] = spatial_streams;     /* rx_streams: stream count for CHANNEL_SWITCH */
-    p[5] = 0U;                  /* CH_SWITCH_NORMAL */
-    p[6] = 0U;                  /* primary PHY band index */
-    p[8] = 0U;                  /* CAC case */
-    p[9] = 0U;
-    p[10] = (uint8_t)(band - 1U); /* MT7921 channel_band: 0=2GHz, 1=5GHz */
+    p[0] = c->channel;          /* control_ch */
+    p[1] = c->center;
+    p[2] = c->width;            /* CMD_CBW_20MHZ, 40, 80 */
+    p[3] = c->spatial_streams;  /* tx_streams_num */
+    p[4] = c->spatial_streams;  /* rx_streams: stream count for CHANNEL_SWITCH */
+    p[5] = c->listen_only ? 5U : 0U;    /* CH_SWITCH_DFS, CH_SWITCH_NORMAL */
+    p[10] = (uint8_t)(c->band - 1U);    /* MT7921 channel_band: 0=2GHz, 1=5GHz */
     return (int)MT7921E_MCU_CHANNEL_SWITCH_PAYLOAD_SIZE;
-}
-
-int mt7921e_mcu_build_channel_switch(void *output,size_t capacity,uint8_t band,
-                                       uint8_t channel,uint8_t streams) {
-    return mt7921e_mcu_build_channel_width(output,capacity,band,channel,channel,streams);
 }
 
 #define STA_KEY_ENTRY_SIZE 36U
@@ -71,29 +60,80 @@ static void put_le32(uint8_t *p, uint32_t value) {
 }
 
 /* Separate UNI BSS_INFO_RLM command: keep firmware BSS width in sync with RF. */
-int mt7921e_mcu_build_rlm(void *output,size_t capacity,const mt7921e_mcu_bss_config_t *c) {
-    if(!output||!c||capacity<MT7921E_MCU_RLM_SIZE||
-       (c->channel_band!=1U&&c->channel_band!=2U)||!c->primary_channel||
-       !c->spatial_streams||c->spatial_streams>2U)return -1;
-    int delta=(int)c->center_channel-c->primary_channel;
-    if(delta && (c->channel_band!=2U||(delta!=2&&delta!=-2)))return -1;
-    uint8_t *p=output;memset(p,0,MT7921E_MCU_RLM_SIZE);
-    p[0]=c->bss_index;put_le16(p+4,2U);put_le16(p+6,16U);
-    p[8]=c->primary_channel;p[9]=c->center_channel;p[11]=delta?1U:0U;
-    p[12]=c->spatial_streams;p[13]=(uint8_t)((1U<<c->spatial_streams)-1U);
-    p[14]=1U;p[15]=delta?4U:0U;p[16]=delta>0?1U:delta<0?3U:0U;
-    p[17]=c->channel_band-1U;return MT7921E_MCU_RLM_SIZE;
+int mt7921e_mcu_build_rlm(void *output, size_t capacity, const mt7921e_mcu_bss_config_t *c) {
+    if(!output || !c || capacity < MT7921E_MCU_RLM_SIZE || !c->spatial_streams ||
+       c->spatial_streams > 2U ||
+       !valid_channel(c->channel_band, c->primary_channel, c->center_channel, c->channel_width))
+        return -1;
+    int wide = c->channel_width != MT7921E_WIDTH_20;
+    uint8_t *p = output;
+    memset(p, 0, MT7921E_MCU_RLM_SIZE);
+    p[0] = c->bss_index;
+    put_le16(p + 4, 2U);
+    put_le16(p + 6, 16U);
+    p[8] = c->primary_channel;
+    p[9] = c->center_channel;
+    p[11] = c->channel_width;
+    p[12] = c->spatial_streams;
+    p[13] = (uint8_t) ((1U << c->spatial_streams) - 1U);
+    p[14] = 1U;                             /* short slots */
+    p[15] = wide ? 4U : 0U;                 /* HT operation: any width */
+    p[16] = !wide ? 0U : c->primary_channel < c->center_channel ? 1U : 3U;
+    p[17] = c->channel_band - 1U;
+    return MT7921E_MCU_RLM_SIZE;
+}
+
+/* UNI_BSS_INFO_HE_BASIC (5) and UNI_BSS_INFO_BSS_COLOR (4). */
+int mt7921e_mcu_build_bss_he(void *output, size_t capacity, const mt7921e_mcu_bss_config_t *c) {
+    if(capacity < MT7921E_MCU_BSS_HE_SIZE)
+        return -1;
+    uint8_t *p = output;
+    memset(p, 0, MT7921E_MCU_BSS_HE_SIZE);
+    p[0] = c->bss_index;
+    put_le16(p + 4, 5U);
+    put_le16(p + 6, 16U);
+    put_le16(p + 8, 1023U);                 /* RTS by duration: off */
+    p[10] = 4U;                             /* packet extension of 16 us */
+    put_le16(p + 12, c->he_tx_mcs);
+    put_le16(p + 20, 4U);
+    put_le16(p + 22, 8U);
+    p[24] = !(c->he_color & 0x80U) && (c->he_color & 63U);
+    p[25] = c->he_color & 63U;
+    return MT7921E_MCU_BSS_HE_SIZE;
+}
+
+/* The firmware's order of the access categories: VI, VO, BE, BK. */
+static const uint8_t edca_slot[4] = { 2U, 3U, 0U, 1U };
+
+/* CE SET_MU_EDCA_PARMS. The contention windows stay exponents here. */
+int mt7921e_mcu_build_mu_edca(void *output, size_t capacity, uint8_t bss, uint8_t wmm,
+                              const mt7921e_mu_edca_t mu[4]) {
+    if(capacity < MT7921E_MCU_MU_EDCA_SIZE)
+        return -1;
+    uint8_t *p = output;
+    memset(p, 0, MT7921E_MCU_MU_EDCA_SIZE);
+    p[4] = bss;
+    p[5] = 1U;
+    p[6] = wmm;
+    for(unsigned i = 0; i < 4U; i++) {
+        uint8_t *e = p + 8U + 8U * edca_slot[i];
+        e[0] = mu[i].ecw & 15U;
+        e[1] = mu[i].ecw >> 4;
+        e[2] = mu[i].aifsn_aci & 15U;
+        e[3] = (mu[i].aifsn_aci >> 4) & 1U;
+        e[4] = mu[i].timer;
+    }
+    return MT7921E_MCU_MU_EDCA_SIZE;
 }
 
 /* CE SET_EDCA uses firmware slot order VI, VO, BE, BK. */
 int mt7921e_mcu_build_edca(void *output,size_t capacity,uint8_t bss,uint8_t wmm,
                            const mt7921e_edca_ac_t ac[4]) {
     if(!output||!ac||capacity<MT7921E_MCU_EDCA_SIZE)return -1;
-    static const uint8_t map[]={2U,3U,0U,1U};
     uint8_t *p=output;memset(p,0,MT7921E_MCU_EDCA_SIZE);
     for(unsigned i=0;i<4;i++) {
         if(ac[i].cw_min>ac[i].cw_max||ac[i].aifsn<2U||ac[i].aifsn>15U||ac[i].acm>1U)return -1;
-        uint8_t *e=p+10U*map[i];
+        uint8_t *e=p+10U*edca_slot[i];
         put_le16(e,ac[i].cw_min);put_le16(e+2,ac[i].cw_max);
         put_le16(e+4,ac[i].txop);put_le16(e+6,ac[i].aifsn);e[9]=ac[i].acm;
     }
@@ -206,6 +246,11 @@ int mt7921e_mcu_build_sta_basic(void *output, size_t capacity,
 #define WTBL_HT              2U
 #define WTBL_SMPS            13U
 #define WTBL_HT_SIZE         12U
+#define WTBL_VHT             3U
+#define WTBL_VHT_SIZE        12U
+#define WTBL_BA              8U
+#define WTBL_BA_SIZE         28U
+#define WTBL_SET             2U
 #define WTBL_SMPS_SIZE       8U
 #define WTBL_RX              1U
 #define WTBL_HDR_TRANS       6U
@@ -260,52 +305,195 @@ static size_t put_sta_wtbl(uint8_t *t, uint16_t wlan_index,
     return length;
 }
 
+static uint8_t *put_tlv(uint8_t **p, uint16_t tag, uint16_t length) {
+    uint8_t *tlv = *p;
+    memset(tlv, 0, length);
+    put_le16(tlv, tag);
+    put_le16(tlv + 2, length);
+    *p += length;
+    return tlv;
+}
+
+/* Capability bits of STA_REC_HE from those of the HE element. */
+static uint32_t he_record_capability(const mt7921e_he_info_t *he) {
+    static const struct {
+        uint8_t byte, mask, bit;    /* byte: 0-5 MAC, from 6 on PHY */
+    } map[] = {
+        { 0, 0x01, 0 },             /* HE variant of HT control */
+        { 4, 0x04, 1 },             /* bandwidth query reports */
+        { 2, 0x08, 2 },             /* buffer status reports */
+        { 3, 0x02, 3 },             /* operating mode control */
+        { 4, 0x40, 4 },             /* A-MSDU in A-MPDU */
+        { 6 + 1, 0x20, 6 },         /* LDPC */
+        { 6 + 9, 0x02, 7 },         /* CQI feedback without trigger */
+        { 6 + 6, 0x20, 8 },         /* partial bandwidth, extended range */
+        { 6 + 2, 0x04, 9 },         /* STBC up to 80 MHz: TX, RX */
+        { 6 + 2, 0x08, 10 },
+        { 6 + 1, 0x40, 13 },        /* LTF and guard interval combinations */
+        { 6 + 7, 0x04, 14 },
+        { 6 + 8, 0x10, 15 },
+        { 6 + 8, 0x01, 16 },
+        { 6 + 2, 0x02, 17 },
+        { 6 + 0, 0x60, 18 },        /* 242-tone RU for 20 MHz */
+        { 6 + 9, 0x04, 19 },        /* 1024-QAM below 242 tones: TX, RX */
+        { 6 + 9, 0x08, 20 },
+    };
+    uint32_t capability = 0;
+    for(unsigned i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+        uint8_t byte = map[i].byte < 6U ? he->mac[map[i].byte] : he->phy[map[i].byte - 6U];
+        if(byte & map[i].mask)
+            capability |= 1U << map[i].bit;
+    }
+    return capability;
+}
+
+/* STA_REC_HE (14) and STA_REC_HE_V2 (25). */
+static void put_he(uint8_t **p, const mt7921e_he_info_t *he) {
+    uint8_t *t = put_tlv(p, 14U, 28U);
+    put_le32(t + 4, he_record_capability(he));
+    t[8] = (he->mac[1] >> 2) & 3U;          /* padding after a trigger frame */
+    t[9] = (he->mac[3] >> 3) & 3U;          /* longer A-MPDUs */
+    t[10] = he->phy[0] >> 1;                /* channel widths */
+    t[11] = (he->phy[1] >> 4) & 1U;         /* class A */
+    t[12] = he->phy[3] & 3U;                /* DCM: TX, RX, largest RU */
+    t[13] = (he->phy[3] >> 2) & 1U;
+    t[14] = (he->phy[3] >> 3) & 3U;
+    t[15] = (he->phy[3] >> 5) & 1U;
+    t[16] = he->phy[8] >> 6;
+    t[17] = he->phy[1] & 15U;               /* punctured preambles */
+    t[18] = 2U;                             /* packet extension of 16 us */
+    put_le16(t + 20, he->rx_mcs);
+
+    t = put_tlv(p, 25U, 28U);
+    memcpy(t + 4, he->mac, sizeof(he->mac));
+    memcpy(t + 10, he->phy, sizeof(he->phy));
+    t[21] = 2U;
+    put_le16(t + 22, he->rx_mcs);
+}
+
 int mt7921e_mcu_build_sta_rec(void *output, size_t capacity,
                               const mt7921e_mcu_station_config_t *config) {
     if(!config || capacity < MT7921E_MCU_STA_REC_PAYLOAD_MAX)
         return -1;
-    int ht = config->ht.present && config->connection_state == MT7921E_MCU_CONN_STATE_CONNECT;
-    if(ht && (!config->qos || (config->band!=1U && config->band!=2U) || !config->ht.mcs[0]))
+    const mt7921e_ht_info_t *ht_info = &config->phy.ht;
+    const mt7921e_vht_info_t *vht = &config->phy.vht;
+    int ht = ht_info->present && config->connection_state == MT7921E_MCU_CONN_STATE_CONNECT;
+    if(ht && (!config->qos || (config->band != 1U && config->band != 2U) || !ht_info->mcs[0]))
         return -1;
     int length = mt7921e_mcu_build_sta_basic(output, capacity, config);
     if(length < 0 ||
        config->connection_state == MT7921E_MCU_CONN_STATE_PORT_SECURE)
         return length;
 
-    uint8_t *p = (uint8_t *)output;
-    unsigned tlvs=2U;
+    uint8_t *start = (uint8_t *)output, *p = start + length, *t;
+    unsigned tlvs = 2U;
     if(ht) {
-        /* Connac2 STA_REC_HT (9), PHY (21), RA (1), STATE (7). */
-        uint8_t *t=p+length;memset(t,0,48U);
-        put_le16(t,9U);put_le16(t+2,8U);put_le16(t+4,config->ht.capability);
-        t+=8U;put_le16(t,21U);put_le16(t+2,12U);
-        put_le16(t+4,config->basic_rates);
-        t[6]=(config->band==1U?0x03U:0x08U)|0x10U;
-        t[7]=config->ht.ampdu;t[9]=config->rcpi;
-        t+=12U;put_le16(t,1U);put_le16(t+2,16U);
-        put_le16(t+4,config->legacy_rates);memcpy(t+6,config->ht.mcs,10U);
-        t+=16U;put_le16(t,7U);put_le16(t+2,12U);t[8]=2U; /* ASSOC */
-        length+=48U;tlvs+=4U;
+        t = put_tlv(&p, 9U, 8U);                            /* STA_REC_HT */
+        put_le16(t + 4, ht_info->capability);
+        if(vht->present) {
+            t = put_tlv(&p, 10U, 16U);                      /* STA_REC_VHT */
+            put_le32(t + 4, vht->capability);
+            put_le16(t + 8, vht->rx_mcs);
+            put_le16(t + 10, vht->tx_mcs);
+            tlvs++;
+        }
+        if(config->phy.he.present) {
+            put_he(&p, &config->phy.he);
+            tlvs += 2U;
+        }
+        t = put_tlv(&p, 21U, 12U);                          /* STA_REC_PHY */
+        put_le16(t + 4, config->basic_rates);
+        t[6] = (config->band == 1U ? 0x03U : 0x08U) | 0x10U |
+               (vht->present ? 0x20U : 0U) | (config->phy.he.present ? 0x40U : 0U);
+        t[7] = ht_info->ampdu;
+        t[9] = config->rcpi;
+        t = put_tlv(&p, 1U, 16U);                           /* STA_REC_RA */
+        put_le16(t + 4, config->legacy_rates);
+        memcpy(t + 6, ht_info->mcs, sizeof(ht_info->mcs));
+        t = put_tlv(&p, 7U, 12U);                           /* STA_REC_STATE */
+        t[8] = 2U;                                          /* associated */
+        t[9] = (uint8_t) (config->width | (ht_info->mcs[1] ? 1U : 0U) << 4);
+        tlvs += 4U;
     }
-    uint8_t *wtbl=p+length;
-    length += (int)put_sta_wtbl(wtbl, config->wlan_index,
-                                config->peer_address, config->omac_index,
-                                config->qos, config->association_id,
-                                config->connection_state !=
-                                MT7921E_MCU_CONN_STATE_DISCONNECT);
+    uint8_t *wtbl = p;
+    p += put_sta_wtbl(wtbl, config->wlan_index,
+                      config->peer_address, config->omac_index,
+                      config->qos, config->association_id,
+                      config->connection_state !=
+                      MT7921E_MCU_CONN_STATE_DISCONNECT);
     if(ht) {
-        uint8_t *t=p+length;memset(t,0,WTBL_HT_SIZE+WTBL_SMPS_SIZE);
-        put_le16(t,WTBL_HT);put_le16(t+2,WTBL_HT_SIZE);
-        t[4]=1U;t[5]=!!(config->ht.capability&MT7921E_HT_CAP_LDPC);
-        t[6]=config->ht.ampdu&3U;t[7]=(config->ht.ampdu>>2)&7U;
-        t+=WTBL_HT_SIZE;put_le16(t,WTBL_SMPS);put_le16(t+2,WTBL_SMPS_SIZE);
-        t[4]=(config->ht.capability&0x000cU)==0x0004U;
-        length+=WTBL_HT_SIZE+WTBL_SMPS_SIZE;
-        put_le16(wtbl+2,52U+WTBL_HT_SIZE+WTBL_SMPS_SIZE);
-        put_le16(wtbl+6,5U); /* nested count */
+        unsigned nested = 5U;
+        uint8_t ampdu = ht_info->ampdu & 3U;
+        if(vht->present) {
+            uint8_t exponent = (uint8_t) ((vht->capability & MT7921E_VHT_CAP_AMPDU) >>
+                                          MT7921E_VHT_CAP_AMPDU_SHIFT);
+            ampdu = exponent > ampdu ? exponent : ampdu;
+        }
+        t = put_tlv(&p, WTBL_HT, WTBL_HT_SIZE);
+        t[4] = 1U;
+        t[5] = !!(ht_info->capability & MT7921E_HT_CAP_LDPC);
+        t[6] = ampdu;
+        t[7] = (ht_info->ampdu >> 2) & 7U;
+        if(vht->present) {
+            t = put_tlv(&p, WTBL_VHT, WTBL_VHT_SIZE);
+            t[4] = !!(vht->capability & MT7921E_VHT_CAP_RXLDPC);
+            t[6] = 1U;
+            nested++;
+        }
+        t = put_tlv(&p, WTBL_SMPS, WTBL_SMPS_SIZE);
+        t[4] = (ht_info->capability & MT7921E_HT_CAP_SMPS) == 0x0004U;
+        put_le16(wtbl + 2, (uint16_t) (p - wtbl));
+        put_le16(wtbl + 6, (uint16_t) nested);
     }
-    put_le16(p + 2U, (uint16_t)tlvs);
-    return length;
+    put_le16(start + 2U, (uint16_t)tlvs);
+    return (int) (p - start);
+}
+
+int mt7921e_mcu_build_block_ack(void *output, size_t capacity,
+                                const mt7921e_mcu_ba_config_t *c, int record) {
+    if(capacity < MT7921E_MCU_BA_MAX || !valid_wlan_index(c->wlan_index) || c->tid > 7U ||
+       c->window > 256U || c->start > 0x0fffU)
+        return -1;
+    uint8_t *start = output, *p = start + STA_HEADER_SIZE;
+    uint8_t type = c->transmit ? 1U : 2U;
+    memset(start, 0, STA_HEADER_SIZE);
+    start[0] = c->bss_index;
+    start[1] = (uint8_t) c->wlan_index;
+    put_le16(start + 2, 1U);
+    start[4] = 1U;
+    start[5] = c->omac_index;
+    start[6] = (uint8_t) ((c->wlan_index >> 8) & 7U);
+    if(record) {
+        uint8_t *t = put_tlv(&p, 6U, 12U);                  /* STA_REC_BA */
+        t[4] = c->tid;
+        t[5] = type;
+        t[6] = c->amsdu;
+        t[7] = (uint8_t) (c->enable ? 1U << c->tid : 0U);
+        put_le16(t + 8, c->start);
+        put_le16(t + 10, c->window);
+        return (int) (p - start);
+    }
+    uint8_t *t = put_tlv(&p, MT7921E_MCU_STA_REC_WTBL,
+                         TLV_HEADER_SIZE + WTBL_HEADER_SIZE + WTBL_BA_SIZE);
+    t[4] = (uint8_t) c->wlan_index;
+    t[5] = WTBL_SET;
+    put_le16(t + 6, 1U);
+    t[8] = (uint8_t) ((c->wlan_index >> 8) & 7U);
+    t += TLV_HEADER_SIZE + WTBL_HEADER_SIZE;
+    put_le16(t, WTBL_BA);
+    put_le16(t + 2, WTBL_BA_SIZE);
+    t[4] = c->tid;
+    t[5] = type;
+    if(c->transmit) {
+        put_le16(t + 8, c->enable ? c->start : 0U);
+        t[10] = c->enable;
+    } else {
+        memcpy(t + 14, c->peer, 6U);
+        t[20] = c->tid;
+        t[22] = 1U;                                         /* reset the scoreboard */
+    }
+    put_le16(t + 12, c->enable ? c->window : 0U);
+    return (int) (p - start);
 }
 
 int mt7921e_mcu_build_bmc_wtbl(void *output, size_t capacity,

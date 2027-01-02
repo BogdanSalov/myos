@@ -80,6 +80,20 @@
 #define MT7921E_RX_RING4_EXT_CTRL    (MT7921E_WFDMA0_BASE + 0x690U)
 #define MT7921E_RX_RING5_EXT_CTRL    (MT7921E_WFDMA0_BASE + 0x694U)
 
+/* MAC: receive path (MDP, DMA) and transmit timing (TMAC) of band 0. */
+#define MT7921E_MDP_DCR0             0x820cd000U
+#define MT7921E_MDP_DEAGGREGATE      (1U << 15)
+#define MT7921E_MDP_TRANSLATE_HEADER (1U << 19)
+#define MT7921E_MDP_DCR1             0x820cd004U
+#define MT7921E_WF_DMA_DCR0          0x820e7000U
+#define MT7921E_RXD_GROUP5_EN        (1U << 23)
+#define MT7921E_RX_LENGTH_MASK       0xfff8U
+#define MT7921E_RX_LENGTH_MAX        (1536U << 3)
+#define MT7921E_TMAC_CTCR0           0x820e40f4U
+#define MT7921E_TMAC_DELIMITER_TIME  0x3fU
+#define MT7921E_TMAC_DELIMITER_EN    (1U << 17)
+#define MT7921E_TMAC_DELIMITER_VHT_EN (1U << 18)
+
 /* GLO_CFG: enable bits and their corresponding engine-busy status bits. */
 #define MT7921E_GLO_TX_DMA_EN        (1U << 0)
 #define MT7921E_GLO_TX_DMA_BUSY      (1U << 1)
@@ -199,6 +213,19 @@ static int l1_fixed_bar_offset(uint32_t address, uint32_t *offset) {
     }
     if(address >= 0x7c060000U && address < 0x7c070000U) {
         *offset = 0x000e0000U + (address - 0x7c060000U);
+        return 1;
+    }
+    /* Blocks of the MAC: MDP, and TMAC and DMA of band 0. */
+    if(address >= 0x820cd000U && address < 0x820ce000U) {
+        *offset = 0x0000f000U + (address - 0x820cd000U);
+        return 1;
+    }
+    if(address >= 0x820e4000U && address < 0x820e4400U) {
+        *offset = 0x00021000U + (address - 0x820e4000U);
+        return 1;
+    }
+    if(address >= 0x820e7000U && address < 0x820e7200U) {
+        *offset = 0x00021e00U + (address - 0x820e7000U);
         return 1;
     }
     return 0;
@@ -994,7 +1021,7 @@ int mt7921e_rx_decode(const void *packet, size_t received, const uint8_t **mpdu,
         return -1;
     }
 
-    if(received - offset < 24U)
+    if(received - offset < 16U)          /* a Block Ack request has 20 bytes */
         return -1;
     *channel = (uint8_t)((rxd3 >> 8) & 0xffU);
     *mpdu = raw + offset;
@@ -1254,6 +1281,25 @@ int mt7921e_dma_start(void) {
         return -1;
     }
     return 0;
+}
+
+/*
+ * MAC settings of Linux mt7921_mac_init(), with one difference: A-MSDUs and
+ * 802.11 headers stay as they came, because the driver parses whole MPDUs.
+ */
+int mt7921e_mac_setup(void) {
+    int failed = 0;
+    failed |= l1_update(MT7921E_MDP_DCR1, MT7921E_RX_LENGTH_MASK & ~MT7921E_RX_LENGTH_MAX,
+                        MT7921E_RX_LENGTH_MAX);
+    failed |= l1_update(MT7921E_MDP_DCR0,
+                        MT7921E_MDP_DEAGGREGATE | MT7921E_MDP_TRANSLATE_HEADER, 0);
+    /* Delimiters between the MPDUs of an aggregate leave time for the peer. */
+    failed |= l1_update(MT7921E_TMAC_CTCR0, 0, MT7921E_TMAC_DELIMITER_TIME |
+                        MT7921E_TMAC_DELIMITER_EN | MT7921E_TMAC_DELIMITER_VHT_EN);
+    failed |= l1_update(MT7921E_WF_DMA_DCR0,
+                        (MT7921E_RX_LENGTH_MASK & ~MT7921E_RX_LENGTH_MAX) | MT7921E_RXD_GROUP5_EN,
+                        MT7921E_RX_LENGTH_MAX);
+    return failed ? -1 : 0;
 }
 
 int mt7921e_dma_stop(void) {

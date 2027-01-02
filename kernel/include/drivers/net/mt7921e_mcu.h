@@ -61,17 +61,19 @@ int mt7921e_mcu_build_command(void *output, size_t capacity,
 /* Query and validate the NIC capability TLV response from firmware. */
 int mt7921e_mcu_get_capabilities(mt7921e_mcu_capabilities_t *capabilities);
 
-/* Build the Connac2 CHANNEL_SWITCH request for a 20 MHz primary channel. */
+/* One channel of up to 80 MHz; without a width, center is the primary channel. */
+typedef struct {
+    uint8_t band;               /* 1: 2.4 GHz, 2: 5 GHz */
+    uint8_t channel, center;
+    uint8_t width;              /* MT7921E_WIDTH_* */
+    uint8_t spatial_streams;
+    uint8_t listen_only;        /* radar or no own beacons: nothing is sent first */
+} mt7921e_mcu_channel_t;
+
 #define MT7921E_MCU_CHANNEL_SWITCH_PAYLOAD_SIZE 76U
-int mt7921e_mcu_build_channel_switch(
-    void *output, size_t capacity, uint8_t band, uint8_t channel,
-    uint8_t spatial_streams);
-int mt7921e_mcu_build_channel_width(void *,size_t,uint8_t band,uint8_t channel,
-                                    uint8_t center,uint8_t spatial_streams);
-int mt7921e_mcu_set_channel_width(uint8_t band,uint8_t channel,uint8_t center,
-                                  uint8_t spatial_streams,uint32_t timeout_ms);
-int mt7921e_mcu_set_channel(uint8_t band, uint8_t channel,
-                            uint8_t spatial_streams, uint32_t timeout_ms);
+int mt7921e_mcu_build_channel_switch(void *output, size_t capacity,
+                                     const mt7921e_mcu_channel_t *channel);
+int mt7921e_mcu_set_channel(const mt7921e_mcu_channel_t *channel, uint32_t timeout_ms);
 /* Initialize the RX path on a passive-safe 2.4 GHz home channel. */
 int mt7921e_mcu_set_rx_path(uint8_t band, uint8_t channel,
                             uint8_t spatial_streams, uint32_t timeout_ms);

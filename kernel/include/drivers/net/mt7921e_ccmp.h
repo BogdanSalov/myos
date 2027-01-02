@@ -19,6 +19,8 @@ typedef struct {
  * incremented before use. RX accepts only strictly increasing PNs per TID.
  */
 void mt7921e_ccmp_pn_init(mt7921e_ccmp_pn_state_t *state);
+/* A group key that is in use already: only newer frames count. */
+void mt7921e_ccmp_pn_start(mt7921e_ccmp_pn_state_t *state, uint64_t pn);
 int mt7921e_ccmp_pn_next(mt7921e_ccmp_pn_state_t *state, uint64_t *pn);
 int mt7921e_ccmp_pn_accept(mt7921e_ccmp_pn_state_t *state,
                            uint8_t tid, uint64_t pn);

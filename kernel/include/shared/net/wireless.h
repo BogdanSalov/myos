@@ -75,9 +75,12 @@ typedef struct {
     uint8_t channel;
     int8_t rssi_dbm;
     uint8_t security;        /* WIFI_SECURITY_* bitmask */
+    uint8_t generation;      /* Wi-Fi 4, 5, 6; 0 for 802.11a/b/g */
+    uint8_t width_mhz;       /* of its channel: 20, 40, 80 */
 } wifi_scan_result_t;
 
-/* Connect to an open (zero passphrase length) or WPA2-PSK BSS from the latest scan. */
+/* Connect to an open (zero passphrase length), WPA2-Personal or WPA3-Personal
+ * BSS from the latest scan; WPA3 is used wherever the access point has it. */
 #define WIFI_CONNECT_PASSPHRASE_MAX 63U
 typedef struct {
     uint32_t index;
@@ -91,6 +94,10 @@ typedef struct {
     uint8_t bssid[6];
     uint16_t failed_stage;   /* WIFI_CONNECT_* state at failure, or zero;
                                 CONNECTED: an established link was lost */
+    /* Of the access point; the link itself from CONNECTED on. */
+    uint8_t band, channel;
+    uint8_t security;        /* one of WIFI_SECURITY_*, 0: open */
+    uint8_t generation, width_mhz;
 } wifi_connect_status_t;
 
 #endif

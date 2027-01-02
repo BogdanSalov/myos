@@ -12,6 +12,9 @@ static void ccmp_put_le16(uint8_t *p, uint16_t v) {
 void mt7921e_ccmp_pn_init(mt7921e_ccmp_pn_state_t *state) {
     if(state) memset(state,0,sizeof(*state));
 }
+void mt7921e_ccmp_pn_start(mt7921e_ccmp_pn_state_t *state,uint64_t pn) {
+    for(unsigned i=0;i<MT7921E_CCMP_TID_COUNT;i++) state->rx_pn[i]=pn;
+}
 int mt7921e_ccmp_pn_next(mt7921e_ccmp_pn_state_t *state,uint64_t *pn) {
     if(!state || !pn || state->tx_pn>=MT7921E_CCMP_PN_MAX) return -1;
     state->tx_pn++;

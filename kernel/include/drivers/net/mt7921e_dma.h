@@ -26,6 +26,8 @@ int mt7921e_wait_firmware_power(uint32_t timeout_ms);
 int mt7921e_wait_firmware_ready(uint32_t timeout_ms);
 /* Enable WFDMA RX/TX after PCI bus mastering and ring setup. */
 int mt7921e_dma_start(void);
+/* Receive and aggregation settings of the MAC, once the firmware runs. */
+int mt7921e_mac_setup(void);
 /* Disable both WFDMA directions and wait until hardware reports idle. */
 int mt7921e_dma_stop(void);
 /* Initialization-only WFDMA0/DMASHDL reset; leaves DMA disabled. */
