@@ -157,9 +157,9 @@ void web_session_begin_document(web_session_t *s,const char *base,int passive) {
 }
 void web_session_set_csp(web_session_t *s,const web_csp_t *p){if(s)s->csp=p?*p:(web_csp_t){0};}
 static int session_csp(web_session_t *s,const char *url,web_resource_kind_t kind){
-    /* Script elements and module imports check their specific authorization
-     * before entering the cache (including nonce metadata). */
-    return kind==WEB_RESOURCE_SCRIPT||web_csp_allow(&s->csp,kind==WEB_RESOURCE_STYLE?CSP_STYLE:kind==WEB_RESOURCE_FONT?CSP_FONT:CSP_IMAGE,s->base,url,NULL,0,NULL,0);
+    /* Script and stylesheet elements and module imports check their specific
+     * authorization before entering the cache (including nonce metadata). */
+    return kind==WEB_RESOURCE_SCRIPT||kind==WEB_RESOURCE_STYLE||web_csp_allow(&s->csp,kind==WEB_RESOURCE_FONT?CSP_FONT:CSP_IMAGE,s->base,url,NULL,0,NULL,0);
 }
 int web_resource_allowed(const char *base,const char *url,web_resource_kind_t kind,int passive) {
     if(kind!=WEB_RESOURCE_STYLE && kind!=WEB_RESOURCE_IMAGE && kind!=WEB_RESOURCE_SCRIPT && kind!=WEB_RESOURCE_FONT) return 0;

@@ -74,8 +74,11 @@ static int rel_contains(const char *s,size_t n,const char *word){
 static int stylesheet_rel(const char *s,size_t len){
     return rel_contains(s,len,"stylesheet")&&!rel_contains(s,len,"alternate");
 }
+/* The only place where CSP authorizes a linked sheet: its nonce is known here. */
 static char *stylesheet_url(parser_t *p,lxb_dom_node_t *n){
     char *url=url_attr(p,n,"href");
+    size_t nl=0;const char *nonce=attr(n,"nonce",&nl);
+    if(url&&!web_csp_allow(p->csp,CSP_STYLE,p->base,url,nonce,nl,NULL,0)){p->page->resources_failed++;free(url);return NULL;}
     if(url&&!web_same_origin(p->base,url)){
         lxb_dom_element_t *el=lxb_dom_interface_element(n);
         if(lxb_dom_element_has_attribute(el,(const lxb_char_t *)"integrity",9)||
@@ -87,7 +90,7 @@ static int resource(parser_t *p,const char *url,web_resource_kind_t kind,web_res
     memset(r,0,sizeof(*r));
     if((!p->load && !p->session) || !url || p->requests>=WEB_RESOURCE_MAX ||
        (!p->session && !web_same_origin(p->base,url))) return -1;
-    if(kind!=WEB_RESOURCE_SCRIPT&&!web_csp_allow(p->csp,kind==WEB_RESOURCE_STYLE?CSP_STYLE:kind==WEB_RESOURCE_FONT?CSP_FONT:CSP_IMAGE,p->base,url,NULL,0,NULL,0)){p->page->resources_failed++;return -1;}
+    if(kind!=WEB_RESOURCE_SCRIPT&&kind!=WEB_RESOURCE_STYLE&&!web_csp_allow(p->csp,kind==WEB_RESOURCE_FONT?CSP_FONT:CSP_IMAGE,p->base,url,NULL,0,NULL,0)){p->page->resources_failed++;return -1;}
     p->requests++;
     int rc=p->session?(p->cache_only?web_session_cached(p->session,p->base,url,kind,r):web_session_resource(p->session,p->base,url,kind,p->cancel,r)):p->load(p->base,url,p->ctx,r);
     if(rc || !r->body || !r->url ||
@@ -634,7 +637,7 @@ int web_document_computed_script(web_script_t *s,lxb_dom_node_t *node,web_style_
         if(n==65)return -1;
         chain[n++]=cur;
     }
-    web_style_t style={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1};
+    web_style_t style={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1,.font_px=16};
     while(n){
         if(web_script_budget_expired(s))return -1;
         lxb_dom_node_t *cur=chain[--n];uintptr_t tag=cur->local_name;
@@ -736,7 +739,7 @@ static int geometry_fallback(web_script_t *s) {
     page->document=d;page->background=0xffffff;
     parser_t *p=calloc(1,sizeof(*p));
     if(!p){page->document=NULL;return -1;}
-    web_style_t normal={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1};
+    web_style_t normal={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1,.font_px=16};
     *p=(parser_t){.page=page,.base=d->base,.session=s->session,.style=normal,.cache_only=1,.csp=&d->csp};
     render_html(p,d->dom,normal);
     int failed=p->failed;free(p);
@@ -925,7 +928,7 @@ static int parse(const web_response_t *r,web_resource_loader_t load,void *ctx,we
     if(!out) return -1;
     memset(out,0,sizeof(*out)); out->background=0xffffff;
     if(!r || !r->body || r->size>WEB_BODY_MAX) return -1;
-    web_style_t normal={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1};
+    web_style_t normal={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1,.font_px=16};
     parser_t p={.page=out,.base=r->url,.load=load,.ctx=ctx,.session=session,.cancel=cancel,.style=normal,.defer_images=defer_images};
     if(r->mime && !strncasecmp(r->mime,"image/",6)) {
         if(decode_image(r->body,r->size,r->mime,WEB_IMAGE_PIXELS,&out->image)) return -1;
@@ -1029,7 +1032,7 @@ static int redraw(web_page_t *page,web_session_t *session,const int *cancel,int 
         if(!geometry_contains(lxb_dom_interface_node(d->dom),d->focus))d->focus=NULL;
     }
     web_page_t replacement={.background=0xffffff,.script_errors=page->script_errors,.document=d};
-    web_style_t normal={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1};
+    web_style_t normal={.color=0x20242b,.background=WEB_TRANSPARENT,.scale=1,.font_px=16};
     parser_t p={.page=&replacement,.base=d->base,.session=session,.cancel=cancel,.style=normal,.cache_only=cached,.csp=&d->csp};
     render_html(&p,d->dom,normal);
     if(!replacement.title) replacement.title=strdup(d->base?d->base:"Document");
