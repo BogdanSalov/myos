@@ -197,8 +197,10 @@ static int element(const lxb_dom_node_t *n){return n&&n->type==LXB_DOM_NODE_TYPE
 static const lxb_dom_node_t *before(const lxb_dom_node_t *n){do n=n->prev;while(n&&!element(n));return n;}
 static const lxb_dom_node_t *after(const lxb_dom_node_t *n){do n=n->next;while(n&&!element(n));return n;}
 const char *css_attr(const lxb_dom_node_t *n,const char *name_,size_t *len){
-    size_t k=0;const lxb_dom_attr_t *a=lxb_dom_element_attr_by_name((lxb_dom_element_t *)(uintptr_t)n,(const lxb_char_t *)name_,strlen(name_));
-    if(!a)return NULL;
+    const lxb_dom_attr_t *a=((const lxb_dom_element_t *)n)->first_attr;if(!a)return NULL;
+    size_t k=0,m=0;int other=0;for(;name_[m];m++)other|=name_[m]>='A'&&name_[m]<='Z'; /* Lexbor asks a table of all names, which takes longer than these few */
+    for(;a;a=a->next){const char *t=(const char *)lxb_dom_attr_local_name((lxb_dom_attr_t *)(uintptr_t)a,&k);if(k==m&&t&&!memcmp(t,name_,m))break;other|=a->qualified_name!=0;}
+    if(!a&&(!other||!(a=lxb_dom_element_attr_by_name((lxb_dom_element_t *)(uintptr_t)n,(const lxb_char_t *)name_,m))))return NULL;
     const char *v=(const char *)lxb_dom_attr_value((lxb_dom_attr_t *)(uintptr_t)a,&k);if(len)*len=v?k:0;return v?v:"";
 }
 static int has(const lxb_dom_node_t *n,const char *name_){return css_attr(n,name_,NULL)!=NULL;}

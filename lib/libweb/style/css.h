@@ -200,7 +200,7 @@ typedef struct css_style {
     const css_counter_t *counter_reset,*counter_set,*counter_increment;
     const css_anim_t *transition,*animation; const char *container_name;
     /* filled while styling */
-    float em_parent; uint8_t pseudo,was_inline,inherits,outer,native; /* inherits: takes something from its parent that is not inherited by itself; outer: the display that children see, past display:contents; native: a control without a background and border of the page */
+    float em_parent; uint8_t pseudo,was_inline,inherits,outer,native,styled; uint16_t pseudos; /* styled: of an element; pseudos: those that have rules, a bit for each;  inherits: takes something from its parent that is not inherited by itself; outer: the display that children see, past display:contents; native: a control without a background and border of the page */
 } css_style_t;
 
 /* ---- syntax ---- */
@@ -402,6 +402,7 @@ enum { CSS_DIFF_PAINT=1, CSS_DIFF_LAYOUT=2, CSS_DIFF_DOWN=4, CSS_DIFF_OWN=8, CSS
 unsigned css_style_diff(const css_style_t *,const css_style_t *);
 css_reuse_t *css_reuse_create(void); void css_reuse_free(css_reuse_t *);
 void css_reuse_clear(css_reuse_t *); /* all of them may be wrong; the old ones stay in memory until css_reuse_settle() */
+void css_reuse_drop_old(css_reuse_t *);
 void css_reuse_settle(css_reuse_t *,css_styler_t *); /* the layout with the new styles is there */
 void css_reuse_spoil(css_reuse_t *); /* the next css_reuse_run() gives up */
 /* The style as css_styler_style() makes it, from before if it is there; stays at its place until css_reuse_clear(). keep: called for one from before. */

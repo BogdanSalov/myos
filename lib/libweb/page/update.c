@@ -115,6 +115,7 @@ static int containers(web_page_t *p,const web_tree_t *t,const web_tree_t *old){ 
 static void lay_out(web_page_t *p,int full){ /* full: no style stays */
     css_context_t *c=css_styler_context(p->styler);web_tree_t *old=p->tree;p->tree=NULL;
     if(full)css_reuse_clear(p->reuse);
+    if(!css_styler_containers(p->styler)){web_tree_free(old);old=NULL;css_reuse_drop_old(p->reuse);} /* nobody asks for the sizes of the last time */
     for(int pass=0;;pass++){
         c->container_ctx=old;web_tree_t *t=web_tree_build(p->styler,p->reuse,web_page_root(p),&p->host,p->width,p->height);if(!t)break;
         web_tree_layout(t);if(pass||!css_styler_containers(p->styler)||!containers(p,t,old)){p->tree=t;break;}

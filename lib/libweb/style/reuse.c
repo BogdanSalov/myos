@@ -23,6 +23,7 @@ css_reuse_t *css_reuse_create(void){return calloc(1,sizeof(css_reuse_t));}
 void css_reuse_clear(css_reuse_t *r){
     web_map_free(&r->map);memset(&r->map,0,sizeof(r->map));web_arena_free(&r->old);r->old=r->arena;memset(&r->arena,0,sizeof(r->arena));web_map_free(&r->check);memset(&r->check,0,sizeof(r->check));web_map_free(&r->has);memset(&r->has,0,sizeof(r->has));r->arena.limit=512u<<20;r->root=NULL;r->limit=0;r->count=0;r->all=0;
 }
+void css_reuse_drop_old(css_reuse_t *r){web_arena_free(&r->old);memset(&r->old,0,sizeof(r->old));}
 void css_reuse_spoil(css_reuse_t *r){r->all=1;}
 void css_reuse_free(css_reuse_t *r){if(r){css_reuse_clear(r);web_arena_free(&r->old);free(r->marked);free(r);}}
 int css_reuse_pending(const css_reuse_t *r){return r->all||r->count||r->check.count;}
@@ -260,7 +261,7 @@ static void has_checks(css_reuse_t *r,css_styler_t *y){
     web_map_free(&done);web_map_free(&r->check);memset(&r->check,0,sizeof(r->check));
 }
 void css_reuse_settle(css_reuse_t *r,css_styler_t *y){
-    web_arena_free(&r->old);memset(&r->old,0,sizeof(r->old));if(r->limit)return;
+    css_reuse_drop_old(r);if(r->limit)return;
     r->limit=r->arena.used*2+ROOM;
     if(css_styler_asks_inside(y))for(size_t i=0;i<r->map.capacity;i++)if(r->map.values&&r->map.values[i]){const lxb_dom_node_t *n=r->map.keys[i];uintptr_t asked,v=has_of(y,n,&asked);if(asked)web_map_set(&r->has,n,(void *)v);}
 }
