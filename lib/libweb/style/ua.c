@@ -22,7 +22,7 @@ const char css_ua_sheet[]=
 "thead{display:table-header-group;vertical-align:middle}tbody{display:table-row-group;vertical-align:middle}tfoot{display:table-footer-group;vertical-align:middle}tr{display:table-row;vertical-align:inherit}"
 "td,th{display:table-cell;vertical-align:inherit;padding:1px}th{text-align:-internal-center}caption{display:table-caption;text-align:-webkit-center}col{display:table-column}colgroup{display:table-column-group}"
 "table[rules] :is(td,th){border:1px solid}"
-"img,video,canvas,iframe,embed,object,svg:not(:root){overflow:clip}audio[controls]{width:300px;height:54px}"
+"img,video,canvas,iframe,embed,object{overflow:clip}svg:not(:root){overflow:hidden}audio[controls]{width:300px;height:54px}"
 "iframe{border:2px inset;width:300px;height:150px}video{width:auto;height:auto;object-fit:contain}"
 "fieldset{margin-inline:2px;border:2px groove #c0c0c0;padding:.35em .75em .625em;min-width:min-content}legend{padding-inline:2px;width:fit-content}"
 "summary{display:list-item;list-style:disclosure-closed inside}details[open]>summary{list-style-type:disclosure-open}details:not([open])>:not(summary:first-of-type){display:none}"

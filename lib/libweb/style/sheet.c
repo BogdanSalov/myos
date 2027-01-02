@@ -399,7 +399,8 @@ void css_hints(css_decls_t *d,const lxb_dom_node_t *n){
     switch(tag){
     case LXB_TAG_IMG:case LXB_TAG_VIDEO:case LXB_TAG_IFRAME:case LXB_TAG_CANVAS:case LXB_TAG_EMBED:case LXB_TAG_OBJECT:case LXB_TAG_INPUT:case LXB_TAG_SVG:{
         if(tag==LXB_TAG_INPUT){v=css_attr(n,"type",&k);if(!v||!css_word(v,k,"image"))return;}
-        if(tag!=LXB_TAG_CANVAS){hint_size(d,n,"width","width");hint_size(d,n,"height","height");}
+        if(tag==LXB_TAG_SVG){if((v=css_attr(n,"width",&k)))hint(d,"width",v,k);if((v=css_attr(n,"height",&k)))hint(d,"height",v,k);}
+        else if(tag!=LXB_TAG_CANVAS){hint_size(d,n,"width","width");hint_size(d,n,"height","height");}
         if(tag!=LXB_TAG_SVG){
             /* The shape is known before the picture is there. */
             size_t kw=0,kh=0;const char *w=css_attr(n,"width",&kw),*h=css_attr(n,"height",&kh);

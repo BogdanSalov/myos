@@ -222,7 +222,7 @@ static int parse_value(int p,css_cur_t *c,web_arena_t *a,const char *base,css_va
         if(p==P(LIST_TYPE)&&w<0){css_tok_t t=css_next_solid(c);if(t.t==CSS_T_STRING){v->p=css_dup(a,t.s,t.n);return kw(v,CSS_LIST_STRING);}if(t.t==CSS_T_IDENT&&css_end(*c))return kw(v,CSS_LIST_DECIMAL);return 0;}
         if(p==P(POSITION)&&w==5)w=CSS_STICKY;
         if((p==P(OVERFLOW_X)||p==P(OVERFLOW_Y))&&w==5)w=CSS_OVERFLOW_AUTO;
-        if(p==P(TEXT_ALIGN)&&w>=7)w=w==7?CSS_TA_CENTER:w==8?CSS_TA_LEFT:w==9?CSS_TA_RIGHT:CSS_TA_HEADER;
+        if(p==P(TEXT_ALIGN)&&w>=7)w=w==7?CSS_TA_CENTER|CSS_TA_BLOCKS:w==8?CSS_TA_LEFT|CSS_TA_BLOCKS:w==9?CSS_TA_RIGHT|CSS_TA_BLOCKS:CSS_TA_HEADER;
         return kw(v,w);
     case CSS_TYPE_DISPLAY:
         w=word_index(c,d->words);
@@ -307,6 +307,7 @@ static int parse_value(int p,css_cur_t *c,web_arena_t *a,const char *base,css_va
         return any?kw(v,bits):0;
     }
     case CSS_TYPE_IDENT:{css_tok_t t=css_next_solid(c);if(t.t!=CSS_T_IDENT)return 0;v->t=CSS_V_PTR;v->p=css_is(&t,"none")?NULL:css_dup(a,t.s,t.n);while(css_peek(*c).t==CSS_T_IDENT)css_next_solid(c);return 1;}
+    case CSS_TYPE_CONTENT:w=word_index(c,"normal|none");if(w>=0)return kw(v,w);return structure(p,c,a,base,v);
     case CSS_TYPE_ANY:while(css_next(c).t!=CSS_T_END){}v->t=CSS_V_NONE;return 1;
     default:return structure(p,c,a,base,v);
     }
@@ -781,6 +782,7 @@ void css_apply(css_style_t *s,int p,const css_value_t *v,const css_style_t *pare
         return;
     case CSS_TYPE_RATIO:s->ratio=(float)v->n;s->ratio_auto=(uint8_t)v->kw;return;
     case CSS_TYPE_CLAMP:s->line_clamp=(int)v->n;return;
+    case CSS_TYPE_CONTENT:if(t==CSS_V_KW){s->content=NULL;s->content_kind=(uint8_t)v->kw;return;}s->content_kind=2;break;
     case CSS_TYPE_ANY:return;
     default:break;
     }
@@ -888,7 +890,7 @@ int css_serialize(const css_style_t *s,int p,char *buffer,size_t cap){
     switch(d->type){
     case CSS_TYPE_KW:
         if(p==P(LIST_TYPE)&&s->list_type==CSS_LIST_STRING)out_string(o,s->list_string);
-        else out_word(o,d->words,byte);
+        else{if(p==P(TEXT_ALIGN)&&byte&CSS_TA_BLOCKS){out(o,"-webkit-");byte&=15;}out_word(o,d->words,byte);}
         break;
     case CSS_TYPE_DISPLAY:case CSS_TYPE_CURSOR:case CSS_TYPE_ALIGN:out_word(o,d->words,byte);break;
     case CSS_TYPE_DECORATION:if(!byte)out(o,"none");else{const char *sep="";for(int i=0;i<3;i++)if(byte&(1<<i)){out(o,"%s",sep);out_word(o,"underline|overline|line-through",i);sep=" ";}}break;

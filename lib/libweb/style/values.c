@@ -382,7 +382,7 @@ static int areas(css_cur_t *c,web_arena_t *a,const void **out){
         unsigned cols=0;
         for(size_t i=0;i<t.n;){
             while(i<t.n&&(t.s[i]==' '||t.s[i]=='\t'||t.s[i]=='\n'))i++;
-            size_t at=i;while(i<t.n&&t.s[i]!=' '&&t.s[i]!='\t'&&t.s[i]!='\n')i++;
+            size_t at=i;int dots=i<t.n&&t.s[i]=='.';while(i<t.n&&t.s[i]!=' '&&t.s[i]!='\t'&&t.s[i]!='\n'&&(t.s[i]=='.')==dots)i++;
             if(i==at)break;
             if(n==1024)return 0;
             cells[n++]=t.s[at]=='.'?NULL:web_arena_strndup(a,t.s+at,i-at);cols++;

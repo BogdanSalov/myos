@@ -130,7 +130,7 @@ typedef enum {
     CSS_LONGHANDS
 } css_prop_t;
 
-enum { CSS_TA_START, CSS_TA_END, CSS_TA_LEFT, CSS_TA_RIGHT, CSS_TA_CENTER, CSS_TA_JUSTIFY, CSS_TA_MATCH, CSS_TA_HEADER }; /* HEADER: centred unless the parent says otherwise */
+enum { CSS_TA_START, CSS_TA_END, CSS_TA_LEFT, CSS_TA_RIGHT, CSS_TA_CENTER, CSS_TA_JUSTIFY, CSS_TA_MATCH, CSS_TA_HEADER, CSS_TA_BLOCKS=16 }; /* HEADER: centred unless the parent says otherwise; BLOCKS: a bit, blocks are aligned too */
 enum { CSS_WS_NORMAL, CSS_WS_NOWRAP, CSS_WS_PRE, CSS_WS_PRE_WRAP, CSS_WS_PRE_LINE, CSS_WS_BREAK_SPACES };
 enum { CSS_LIST_DISC, CSS_LIST_NONE, CSS_LIST_CIRCLE, CSS_LIST_SQUARE, CSS_LIST_DECIMAL, CSS_LIST_ZERO, CSS_LIST_LOWER_ALPHA, CSS_LIST_UPPER_ALPHA, CSS_LIST_LOWER_LATIN, CSS_LIST_UPPER_LATIN, CSS_LIST_LOWER_ROMAN, CSS_LIST_UPPER_ROMAN, CSS_LIST_OPEN, CSS_LIST_CLOSED, CSS_LIST_GREEK, CSS_LIST_STRING };
 enum { CSS_D_INLINE, CSS_D_BLOCK, CSS_D_NONE, CSS_D_INLINE_BLOCK, CSS_D_FLEX, CSS_D_INLINE_FLEX, CSS_D_GRID, CSS_D_INLINE_GRID, CSS_D_TABLE, CSS_D_INLINE_TABLE, CSS_D_ROW, CSS_D_ROW_GROUP, CSS_D_HEADER_GROUP, CSS_D_FOOTER_GROUP, CSS_D_CELL, CSS_D_COLUMN, CSS_D_COLUMN_GROUP, CSS_D_CAPTION, CSS_D_LIST_ITEM, CSS_D_FLOW_ROOT, CSS_D_CONTENTS, CSS_D_WEBKIT_BOX, CSS_D_WEBKIT_INLINE_BOX };
@@ -182,7 +182,7 @@ typedef struct css_style {
     const css_counter_t *counter_reset,*counter_set,*counter_increment;
     const css_anim_t *transition,*animation; const char *container_name;
     /* filled while styling */
-    float em_parent; uint8_t pseudo,native; /* native: a control without a background and border of the page */
+    float em_parent; uint8_t pseudo,was_inline,outer,native; /* outer: the display that children see, past display:contents; native: a control without a background and border of the page */
 } css_style_t;
 
 /* ---- syntax ---- */
