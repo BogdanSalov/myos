@@ -11,7 +11,7 @@
 #include <strings.h>
 
 #define FN(name) static WEB_FN(name)
-typedef struct word { struct word *next; size_t size; uint8_t data[]; } word_t;
+typedef struct word { struct word *next; size_t size; int text; uint8_t data[]; } word_t; /* text: from C, not a packed value */
 /* script NULL: on the way to another thread; channel: of a BroadcastChannel, which has no other end */
 struct web_port { struct web_port *next; uint32_t id,other; char *channel; web_script_t *script; web_view_t *view; word_t *first,**last; };
 struct web_worker { struct web_worker *next; web_view_t *view; web_engine_t *engine; uint32_t id,port; int refs; char *key; }; /* key: of a SharedWorker, those are in the list of the engine */
@@ -35,19 +35,23 @@ static void arrived(void *x){
     pthread_mutex_unlock(&e->port_lock);
     for(word_t *w=l,*n;w;w=n){
         n=w->next;pthread_mutex_lock(&e->port_lock);k=port_of(e,q->id);int here=k&&k->script==s;pthread_mutex_unlock(&e->port_lock); /* a message may close or send away the port */
-        if(here){web_script_enter(s);JSValue a[2]={JS_NewUint32(s->ctx,q->id),web_value_read(s->ctx,w->data,w->size)};if(JS_IsException(a[1])){web_report(s);web_script_leave(s);}else{JS_FreeValue(s->ctx,web_call_hook(s,HOOK_port,2,a));web_reactions(s);web_script_leave(s);}}
+        if(here){web_script_enter(s);JSValue a[2]={JS_NewUint32(s->ctx,q->id),w->text?JS_NewStringLen(s->ctx,(char *)w->data,w->size):web_value_read(s->ctx,w->data,w->size)};if(JS_IsException(a[1])){web_report(s);web_script_leave(s);}else{JS_FreeValue(s->ctx,web_call_hook(s,HOOK_port,2,a));web_reactions(s);web_script_leave(s);}}
         free(w);
     }
     free(q);
 }
 static void wake(web_engine_t *e,struct web_port *k){call_t *q=k->view?malloc(sizeof(*q)):NULL;if(!q)return;*q=(call_t){e,k->id};web_view_post(k->view,arrived,q);}
-static void put(web_engine_t *e,struct web_port *k,const uint8_t *b,size_t n){word_t *w=malloc(sizeof(*w)+n);if(!w)return;w->next=NULL;w->size=n;memcpy(w->data,b,n);int first=!k->first;*k->last=w;k->last=&w->next;if(first)wake(e,k);}
+static void put(web_engine_t *e,struct web_port *k,const void *b,size_t n,int text){word_t *w=malloc(sizeof(*w)+n);if(!w)return;w->next=NULL;w->size=n;w->text=text;memcpy(w->data,b,n);int first=!k->first;*k->last=w;k->last=&w->next;if(first)wake(e,k);}
 static void port_post(web_engine_t *e,uint32_t from,const uint8_t *b,size_t n){
     pthread_mutex_lock(&e->port_lock);struct web_port *k=port_of(e,from);
-    if(k&&k->channel){for(struct web_port *o=e->ports;o;o=o->next)if(o!=k&&o->channel&&!strcmp(o->channel,k->channel))put(e,o,b,n);}
-    else if(k&&(k=port_of(e,k->other)))put(e,k,b,n);
+    if(k&&k->channel){for(struct web_port *o=e->ports;o;o=o->next)if(o!=k&&o->channel&&!strcmp(o->channel,k->channel))put(e,o,b,n,0);}
+    else if(k&&(k=port_of(e,k->other)))put(e,k,b,n,0);
     pthread_mutex_unlock(&e->port_lock);
 }
+/* For other files: a port that only C writes to. */
+uint32_t web_port_make(web_script_t *s){web_engine_t *e=s->page->engine;uint32_t id=new_id();pthread_mutex_lock(&e->port_lock);struct web_port *k=port_new(e,id,0);if(k){k->script=s;k->view=s->page->view;}pthread_mutex_unlock(&e->port_lock);return id;}
+void web_port_tell(web_engine_t *e,uint32_t id,const char *t){pthread_mutex_lock(&e->port_lock);struct web_port *k=port_of(e,id);if(k)put(e,k,t,strlen(t),1);pthread_mutex_unlock(&e->port_lock);}
+void web_port_end(web_engine_t *e,uint32_t id){pthread_mutex_lock(&e->port_lock);struct web_port *k=port_of(e,id);if(k)port_drop(e,k);pthread_mutex_unlock(&e->port_lock);}
 #define ID(i) ({uint32_t id_=0;JS_ToUint32(c,&id_,ARG(i));id_;})
 FN(port_pair){WEB_SCRIPT(c);web_engine_t *e=p->engine;uint32_t x=new_id(),y=new_id();pthread_mutex_lock(&e->port_lock);port_new(e,x,y);port_new(e,y,x);pthread_mutex_unlock(&e->port_lock);JSValue r=JS_NewArray(c);JS_SetPropertyUint32(c,r,0,JS_NewUint32(c,x));JS_SetPropertyUint32(c,r,1,JS_NewUint32(c,y));return r;}
 FN(port_take){WEB_SCRIPT(c);web_engine_t *e=p->engine;uint32_t id=ID(0);pthread_mutex_lock(&e->port_lock);struct web_port *k=port_of(e,id);if(k&&!k->script){k->script=s;k->view=p->view;if(k->first)wake(e,k);}pthread_mutex_unlock(&e->port_lock);return JS_UNDEFINED;} /* its messages come to this page from now on */

@@ -87,7 +87,7 @@ static void rejection(JSContext *c,JSValueConst promise,JSValueConst reason,JS_B
 /* ---- the prelude: compiled once, every page loads the result ---- */
 __asm__(".section .rodata\n.global web_prelude_start\n.hidden web_prelude_start\nweb_prelude_start:\n.ascii \"(function(N,G){'use strict';\"\n"
     ".incbin \"lib/libweb/script/js/base.js\"\n.incbin \"lib/libweb/script/js/dom.js\"\n.incbin \"lib/libweb/script/js/html.js\"\n.incbin \"lib/libweb/script/js/css.js\"\n"
-    ".incbin \"lib/libweb/script/js/net.js\"\n.incbin \"lib/libweb/script/js/window.js\"\n.incbin \"lib/libweb/script/js/zones.js\"\n.incbin \"lib/libweb/script/js/intl.js\"\n.incbin \"lib/libweb/script/js/canvas.js\"\n.incbin \"lib/libweb/script/js/worker.js\"\n"
+    ".incbin \"lib/libweb/script/js/net.js\"\n.incbin \"lib/libweb/script/js/window.js\"\n.incbin \"lib/libweb/script/js/zones.js\"\n.incbin \"lib/libweb/script/js/intl.js\"\n.incbin \"lib/libweb/script/js/canvas.js\"\n.incbin \"lib/libweb/script/js/db.js\"\n.incbin \"lib/libweb/script/js/worker.js\"\n"
     ".ascii \"return H})\"\n.byte 0\n.global web_prelude_end\n.hidden web_prelude_end\nweb_prelude_end:\n.previous\n");
 static struct { pthread_mutex_t lock; uint8_t *code; size_t size; } prelude={.lock=PTHREAD_MUTEX_INITIALIZER};
 static JSValue load_prelude(JSContext *c){
@@ -269,7 +269,7 @@ web_script_t *web_script_create(web_page_t *p){
     s->svg=JS_UNDEFINED;for(int i=0;i<PROTO_COUNT;i++)s->proto[i]=JS_UNDEFINED;
     JSContext *c=s->ctx=JS_NewContext(h->rt);if(!c){web_script_free(s);return NULL;}
     JS_SetContextOpaque(c,s);p->script=s;web_script_enter(s); /* the prelude makes the object of the document */
-    JSValue f=load_prelude(c),g=JS_GetGlobalObject(c),o=JS_NewObject(c);web_add_dom(c,o);web_add_cssom(c,o);web_add_native(c,o);web_add_net(c,o);web_add_canvas(c,o);web_add_keys(c,o);web_add_ports(c,o);
+    JSValue f=load_prelude(c),g=JS_GetGlobalObject(c),o=JS_NewObject(c);web_add_dom(c,o);web_add_cssom(c,o);web_add_native(c,o);web_add_net(c,o);web_add_canvas(c,o);web_add_keys(c,o);web_add_ports(c,o);web_add_db(c,o);
     JSValue a[2]={o,g},r=JS_IsException(f)?JS_EXCEPTION:JS_Call(c,f,g,2,a);
     if(JS_IsException(r)){JSValue e=JS_GetException(c),k=JS_GetPropertyStr(c,e,"stack");const char *t=JS_ToCString(c,e),*w=JS_ToCString(c,k);web_page_log(p,"error","The Web API did not start: %s\n%s",t?t:"",w?w:"");JS_FreeCString(c,t);JS_FreeCString(c,w);JS_FreeValue(c,e);JS_FreeValue(c,k);}
     else{
@@ -289,7 +289,7 @@ void web_script_free(web_script_t *s){
     if(!s)return;
     JSContext *c=s->ctx;web_heap_t *h=s->heap;s->ready=0;
     if(c){
-        web_ports_free(s);web_net_free(s);web_blobs_free(s);web_afters_free(s);JS_FreeValue(c,s->svg);web_cssom_free(s);JS_SetContextOpaque(c,NULL);
+        web_db_leave(s);web_ports_free(s);web_net_free(s);web_blobs_free(s);web_afters_free(s);JS_FreeValue(c,s->svg);web_cssom_free(s);JS_SetContextOpaque(c,NULL);
         for(size_t i=0;i<s->page->extra_count;i++){web_extra_t *e=s->page->extras[i];if(e->wrapper){JSValue v=JS_MKPTR(JS_TAG_OBJECT,e->wrapper);JS_SetOpaque(v,NULL);e->wrapper=NULL;JS_FreeValue(c,v);}}
         for(size_t i=0;i<s->timer_count;i++){JS_FreeValue(c,s->timers[i].fn);JS_FreeValue(c,s->timers[i].args);}
         for(size_t i=0;i<s->rejection_count;i++){JS_FreeValue(c,s->rejections[i].promise);JS_FreeValue(c,s->rejections[i].reason);}

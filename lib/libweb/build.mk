@@ -4,7 +4,7 @@ LIBWEB_C := $(addprefix lib/libweb/,base/arena.c \
     $(addprefix paint/,box.c filter.c paint.c path.c raster.c svg.c svgfilter.c text.c) \
     text/font.c security/csp.c network/loader.c network/url.c \
     $(addprefix page/,engine.c forms.c input.c load.c media.c page.c parse.c shadow.c view.c) \
-    $(addprefix script/,canvas.c core.c cssom.c dom.c keys.c native.c net.c ports.c storage.c))
+    $(addprefix script/,canvas.c core.c cssom.c db.c dom.c keys.c native.c net.c ports.c storage.c))
 LIBWEB_OBJ := $(LIBWEB_C:%.c=$(MUSL_OBJ)/%.o)
 $(eval $(call musl_shlib,web,$(LIBWEB_C),curl.so.4 lexbor.so.3 gd_rgba quickjs.so.0 mbedtls z.so.1 freetype.so.6))
 

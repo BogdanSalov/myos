@@ -23,11 +23,11 @@ typedef struct web_sheet web_sheet_t;
 typedef lxb_dom_node_t web_node_t;
 struct web_engine {
     web_loader_t *loader; web_font_file_t *fonts; size_t font_count; char *storage,*languages; void (*log)(const char *,const char *);
-    pthread_mutex_t lock,port_lock; struct web_port *ports; struct web_worker *shared; /* script/ports.c */ struct web_blob *blobs; struct web_store *stores; /* localStorage, script/storage.c */
+    pthread_mutex_t lock,port_lock,db_lock; struct web_db *dbs; /* script/db.c */ struct web_port *ports; struct web_worker *shared; /* script/ports.c */ struct web_blob *blobs; struct web_store *stores; /* localStorage, script/storage.c */
     char agent[200];
 };
 /* The page of a worker: no picture and no window, script/ports.c. */
-struct web_worker_scope { int shared; uint32_t port; char *name,*origin; struct web_module *module; }; void web_worker_scope_free(struct web_worker_scope *); void web_ports_end(web_engine_t *);
+struct web_worker_scope { int shared; uint32_t port; char *name,*origin; struct web_module *module; }; void web_worker_scope_free(struct web_worker_scope *); void web_ports_end(web_engine_t *); void web_dbs_free(web_engine_t *);
 void web_stores_free(web_engine_t *); void web_stores_leave(web_engine_t *,web_view_t *); /* sessionStorage of a closed tab */
 uint64_t web_now(void); /* milliseconds, steady */
 double web_clock(void); /* the same with fractions */
