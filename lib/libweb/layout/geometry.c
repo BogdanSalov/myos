@@ -49,6 +49,7 @@ int web_tree_container(void *tree,const lxb_dom_node_t *n,const char *name,int a
     while((n=t->above?t->above(n):n->parent)&&n->type==LXB_DOM_NODE_TYPE_ELEMENT){
         const web_box_t *b=web_tree_box(t,n);if(!b||!b->style->container_type||(axis==2&&b->style->container_type!=1))continue;
         if(name&&(!b->style->container_name||strcmp(b->style->container_name,name)))continue;
+        if(b->inner==BOX_INLINE||(b->inner>=BOX_TABLE&&b->inner!=BOX_CAPTION))return 0; /* their sizes come from what they hold */
         *w=b->w-box_hpad(b);*h=b->style->container_type==1?b->h-box_vpad(b):-1;return 1;
     }
     return 0;

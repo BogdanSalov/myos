@@ -173,12 +173,20 @@ static void tell(web_view_t *v){
     s.loading=v->next||(p&&!p->loaded);s.can_back=v->at>0;s.can_forward=v->at+1<v->count;s.loads=v->documents;if(v->message[0]&&!s.status[0])snprintf(s.status,sizeof(s.status),"%s",v->message);
     pthread_mutex_lock(&v->lock);s.frames=v->frames;int same=!memcmp(&s,&v->state,sizeof(s));if(!same)v->state=s;pthread_mutex_unlock(&v->lock);if(!same)wake(v);
 }
-static void publish(web_view_t *v,const web_surface_t *w){
+static int differ(const uint32_t *a,const uint32_t *b,int n){ /* memcmp() goes byte by byte */
+    int i=0;for(;i+16<=n;i+=16){uint32_t d=0;for(int k=0;k<16;k++)d|=a[i+k]^b[i+k];if(d)return 1;}
+    for(;i<n;i++)if(a[i]!=b[i])return 1;
+    return 0;
+}
+static void publish(web_view_t *v,const web_surface_t *w,web_clip_t c){ /* c: what was drawn */
     pthread_mutex_lock(&v->lock);
-    if(v->front.width!=w->width||v->front.height!=w->height){web_surface_free(&v->front);if(!web_surface_init(&v->front,w->width,w->height)){pthread_mutex_unlock(&v->lock);return;}}
-    int y0=w->height,y1=0;for(int y=0;y<w->height;y++){uint32_t *a=v->front.px+(size_t)y*(size_t)v->front.stride;const uint32_t *b=w->px+(size_t)y*(size_t)w->stride;if(memcmp(a,b,(size_t)w->width*4)){memcpy(a,b,(size_t)w->width*4);if(y<y0)y0=y;y1=y+1;}}
-    if(!v->frames){y0=0;y1=w->height;}
-    if(y0<y1){if(v->damage[1]>=v->damage[3]){v->damage[1]=y0;v->damage[3]=y1;}else{if(y0<v->damage[1])v->damage[1]=y0;if(y1>v->damage[3])v->damage[3]=y1;}v->damage[0]=0;v->damage[2]=w->width;v->frames++;}
+    if(v->front.width!=w->width||v->front.height!=w->height){web_surface_free(&v->front);if(!web_surface_init(&v->front,w->width,w->height)){pthread_mutex_unlock(&v->lock);return;}c=(web_clip_t){0,0,w->width,w->height,NULL,0};}
+    int y0=w->height,y1=0;for(int y=c.y0;y<c.y1;y++){uint32_t *a=v->front.px+(size_t)y*(size_t)v->front.stride+c.x0;const uint32_t *b=w->px+(size_t)y*(size_t)w->stride+c.x0;if(differ(a,b,c.x1-c.x0)){memcpy(a,b,(size_t)(c.x1-c.x0)*4);if(y<y0)y0=y;y1=y+1;}}
+    if(!v->frames){c.x0=0;c.x1=w->width;y0=0;y1=w->height;}
+    if(y0<y1){
+        int *d=v->damage;if(d[1]>=d[3]){d[0]=c.x0;d[1]=y0;d[2]=c.x1;d[3]=y1;}else{if(c.x0<d[0])d[0]=c.x0;if(y0<d[1])d[1]=y0;if(c.x1>d[2])d[2]=c.x1;if(y1>d[3])d[3]=y1;}
+        v->frames++;
+    }
     pthread_mutex_unlock(&v->lock);if(y0<y1)v->state_changed=1;
 }
 /* ---- the thread ---- */
@@ -221,8 +229,8 @@ static void frame(web_view_t *v,double now){
     web_script_observe(p->script);if(v->page!=p)return;
     if(v->visible){
         if(p->work.width!=v->width||p->work.height!=v->height){web_surface_free(&p->work);if(!web_surface_init(&p->work,v->width,v->height))return;p->dirty|=WEB_DIRTY_PAINT;}
-        if(web_page_draw(p,&p->work))publish(v,&p->work);
-    }else p->dirty&=~(unsigned)(WEB_DIRTY_PAINT|WEB_DIRTY_VIDEO);
+        web_clip_t drawn;if(web_page_draw(p,&p->work,&drawn))publish(v,&p->work,drawn);
+    }else p->dirty&=~WEB_DIRTY_PICTURE;
 }
 static void *work(void *arg){
     web_view_t *v=arg;

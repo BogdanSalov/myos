@@ -16,5 +16,8 @@ int css_read_len(css_cur_t *,const css_env_t *,css_len_t *);
 int css_read_position(css_cur_t *,const css_env_t *,css_len_t *x,css_len_t *y);
 int css_read_image(css_cur_t *,const css_env_t *,web_arena_t *,const char *base,css_image_t *);
 int css_read_timing(css_cur_t *,css_timing_t *); void css_transform_make(css_transform_t *);
+/* Pseudo-classes, css_simple_t.pseudo. */
+enum { PC_HOVER, PC_ACTIVE, PC_FOCUS, PC_FOCUS_VISIBLE, PC_FOCUS_WITHIN, PC_TARGET, PC_LINK, PC_FIRST, PC_LAST, PC_ONLY, PC_FIRST_TYPE, PC_LAST_TYPE, PC_ONLY_TYPE, PC_EMPTY, PC_ROOT, PC_SCOPE,
+    PC_CHECKED, PC_DISABLED, PC_ENABLED, PC_REQUIRED, PC_OPTIONAL, PC_READ_ONLY, PC_READ_WRITE, PC_PLACEHOLDER, PC_VALID, PC_INVALID, PC_INDETERMINATE, PC_OPEN, PC_DEFINED, PC_TARGET_WITHIN, PC_ANCHOR, PC_LTR, PC_RTL, PC_POPOVER, PC_MODAL, PC_FULLSCREEN };
 int css_keyword(const css_tok_t *,const char *words); /* index in "a|b|c" or -1 */
 #endif

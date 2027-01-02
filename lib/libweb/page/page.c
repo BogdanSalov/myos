@@ -153,15 +153,17 @@ void web_node_left(web_page_t *p,web_node_t *root,web_node_t *parent){
         if(web_script_watches(p))web_script_element(p,n,1,NULL,NULL,NULL);
     }
 }
-void web_page_dirty(web_page_t *p,unsigned what){p->dirty|=what;for(web_page_t *u=p->up;u;u=u->up)u->dirty|=WEB_DIRTY_PAINT;}
-void web_page_changed(web_page_t *p,web_node_t *n,int what){
-    if(what!=2)p->version++;
-    if(!web_connected(p,n))return;
-    web_page_dirty(p,WEB_DIRTY_TREE);if(what==1)return;
-    web_node_t *e=n->type==LXB_DOM_NODE_TYPE_ELEMENT?n:n->parent;if(!e||e->type!=LXB_DOM_NODE_TYPE_ELEMENT)return;
-    if(e->local_name==LXB_TAG_STYLE)web_sheet_reload_text(p,e);
-    else if(web_is(e,LXB_TAG_TITLE))web_page_title(p);
-    else if(web_is(e,LXB_TAG_SCRIPT))web_script_prepare(p,e,0);
+void web_page_part(web_page_t *p,const web_clip_t *c){
+    web_clip_t o=web_clip_rect(*c,0,0,(int)ceilf(p->width*p->scale),(int)ceilf(p->height*p->scale)),*a=&p->part;if(web_clip_empty(&o))return;
+    if(p->dirty&WEB_DIRTY_PART){if(o.x0>a->x0)o.x0=a->x0;if(o.y0>a->y0)o.y0=a->y0;if(o.x1<a->x1)o.x1=a->x1;if(o.y1<a->y1)o.y1=a->y1;}
+    *a=o;web_page_dirty(p,WEB_DIRTY_PART);
+}
+void web_page_dirty(web_page_t *p,unsigned what){
+    p->dirty|=what;web_page_t *u=p->up;if(!u||u->dirty&WEB_DIRTY_PAINT)return;
+    /* Of the page around only the place of this frame changes, and nothing when it is out of sight. */
+    const web_box_t *b=u->scene&&u->tree&&p->frame_node?web_tree_box(u->tree,p->frame_node):NULL;web_clip_t c;web_look_t v=web_page_look(u);
+    if(u->scene&&!b)return;
+    int k=b?web_scene_covers(u->scene,&v,b,&c):-1;if(k>0)web_page_part(u,&c);else if(k<0)web_page_dirty(u,WEB_DIRTY_PAINT);
 }
 void web_element_changed(web_page_t *p,web_node_t *n,const char *a){
     int in=web_connected(p,n);
@@ -184,21 +186,21 @@ void web_element_changed(web_page_t *p,web_node_t *n,const char *a){
     if(a[0]=='o'&&a[1]=='n'&&web_page_talks(p))web_script_inline(p->script,n,a);
 }
 void web_attr_set(web_page_t *p,web_node_t *n,const char *name,const char *value,size_t k){
-    lxb_dom_element_t *e=lxb_dom_interface_element(n);int watched=web_script_watches(p);char *old=watched?web_attr(n,name):NULL,*now=watched&&value?strndup(value,k):NULL;
+    lxb_dom_element_t *e=lxb_dom_interface_element(n);int watched=web_script_watches(p);char *old=web_attr(n,name),*now=value?strndup(value,k):NULL;
     if(value)lxb_dom_element_set_attribute(e,(const lxb_char_t *)name,strlen(name),(const lxb_char_t *)value,k);
     else lxb_dom_element_remove_attribute(e,(const lxb_char_t *)name,strlen(name));
-    web_page_changed(p,n,1);web_element_changed(p,n,name);
+    web_page_attribute_changed(p,n,name,old,now);web_element_changed(p,n,name);
     if(watched){web_script_changed(p,n,1,name,old,NULL,NULL,NULL,NULL);web_script_element(p,n,2,name,old,now);}
     free(old);free(now);
 }
 void web_insert(web_page_t *p,web_node_t *parent,web_node_t *n,web_node_t *before){
     if(before)lxb_dom_node_insert_before_wo_events(before,n);else lxb_dom_node_insert_child_wo_events(parent,n);
-    web_page_changed(p,parent,0);if(web_script_watches(p))web_script_changed(p,parent,0,NULL,NULL,n,NULL,n->prev,n->next);
+    web_page_children_changed(p,parent,n,0);if(web_script_watches(p))web_script_changed(p,parent,0,NULL,NULL,n,NULL,n->prev,n->next);
     if(n->type==LXB_DOM_NODE_TYPE_ELEMENT&&web_connected(p,n))web_node_arrived(p,n);
 }
 void web_remove(web_page_t *p,web_node_t *n){
     web_node_t *parent=n->parent,*prev=n->prev,*next=n->next;if(!parent)return;
-    int in=web_connected(p,n);web_page_changed(p,parent,0);lxb_dom_node_remove_wo_events(n);
+    int in=web_connected(p,n);web_page_children_changed(p,parent,n,1);lxb_dom_node_remove_wo_events(n);
     if(web_script_watches(p))web_script_changed(p,parent,0,NULL,NULL,NULL,n,prev,next);
     if(in)web_node_left(p,n,parent);
 }
@@ -215,7 +217,7 @@ static lxb_dom_interface_t *made(lxb_dom_document_t *d,lxb_tag_id_t tag,lxb_ns_i
     return n;
 }
 void web_page_take(web_page_t *p){
-    size_t count=p->fresh_count;web_node_t **list=p->fresh;p->fresh=NULL;p->fresh_count=p->fresh_capacity=0;
+    size_t count=p->fresh_count;web_node_t **list=p->fresh;p->fresh=NULL;p->fresh_count=p->fresh_capacity=0;web_page_parsed(p,list,count);
     for(size_t i=0;i<count;i++){web_node_t *n=list[i];if(n->type!=LXB_DOM_NODE_TYPE_ELEMENT)continue;if(n->local_name==LXB_TAG_SCRIPT){web_extra_t *e=web_extra(n);if(e)e->parsed=1;}else if(n->local_name==LXB_TAG_LINK){web_extra_t *e=web_extra(n);if(e)e->parsed=1;}if(web_connected(p,n))arrive(p,n);}
     free(list);p->version++;web_shadow_templates(p);
 }
@@ -263,7 +265,7 @@ static web_image_t *image_of(void *x,const web_node_t *n,const char *url,int w,i
         web_page_t *f=e->frame;if(!f||w<1||h<1)return NULL;
         web_page_size(f,(float)w/p->scale,(float)h/p->scale,p->scale);web_page_update(f);
         if(f->work.width!=w||f->work.height!=h){web_surface_free(&f->work);if(!web_surface_init(&f->work,w,h))return NULL;f->dirty|=WEB_DIRTY_PAINT;}
-        web_page_draw(f,&f->work);return surface_image(&e->shown,&f->work);
+        web_page_draw(f,&f->work,NULL);return surface_image(&e->shown,&f->work);
     }else if(e&&n->local_name==LXB_TAG_VIDEO&&e->video&&!(e->poster&&e->picture_url)){web_surface_t *s=web_video_frame(e->video,w,h);if(s)return surface_image(&e->shown,s);}
     if(!url&&e&&e->picture_url){web_img_near(p,(web_node_t *)(uintptr_t)n);k=p->pictures;while(k&&strcmp(k->url,e->picture_url))k=k->next;}
     if(!k||k->state!=1)return NULL;
@@ -281,7 +283,7 @@ void web_page_open(web_page_t *p,const char *data,size_t n,const char *type,cons
     if(p->up&&web_url_is(p->url,"about")){free(p->base);p->base=strdup(p->up->base);if(p->up->csp.text)web_csp_add(&p->csp,p->up->csp.text,p->up->csp.length);}
     if(!p->up)web_view_committed(p->view,p);
     p->fonts=web_fonts_create();for(size_t i=0;i<p->engine->font_count;i++)web_fonts_install(p->fonts,p->engine->fonts[i].data,p->engine->fonts[i].size);
-    p->host=(web_host_t){.ctx=p,.width=width_of,.metrics=metrics_of,.letters=letters_of,.natural=natural_node,.drawing=drawing_of,.control_text=web_field_shown,.top=web_top_place};p->painter=(web_painter_t){.ctx=p,.fonts=p->fonts,.image=image_of,.natural=natural_url,.scroll=scroll_of,.control=web_field_control};
+    p->host=(web_host_t){.ctx=p,.width=width_of,.metrics=metrics_of,.letters=letters_of,.natural=natural_node,.drawing=drawing_of,.control_text=web_field_shown,.top=web_top_place,.keep=web_anims_keep};p->painter=(web_painter_t){.ctx=p,.fonts=p->fonts,.image=image_of,.natural=natural_url,.scroll=scroll_of,.control=web_field_control};
     p->document=lxb_html_document_create();if(!p->document)return;
     p->document->dom_document.user=p;p->create=p->document->dom_document.create_interface;p->document->dom_document.create_interface=made;
     char *text=NULL;size_t size=0;const char *t=p->type?p->type:"";
@@ -328,7 +330,7 @@ void web_page_free(web_page_t *p){
     p->closing=1;if(p->document&&p->script){if(p->loaded)web_event(p,NULL,"pagehide",0);web_event(p,NULL,"unload",0);}
     while(p->frames){web_page_t *f=p->frames;p->frames=f->next_frame;web_page_free(f);}
     web_videos_leave(p);web_parser_free(p);web_page_loads_free(p);web_script_free(p->script);p->script=NULL;web_page_loads_free(p);web_anims_free(p);
-    web_scene_free(p->scene);web_tree_free(p->tree);css_styler_destroy(p->styler);web_page_faces_free(p);web_fonts_free(p->fonts);
+    web_scene_free(p->scene);web_tree_free(p->tree);css_reuse_free(p->reuse);css_styler_destroy(p->styler);web_page_faces_free(p);web_fonts_free(p->fonts);
     web_scopes_free(p);free(p->roots);free(p->tops);free(p->templates);
     for(size_t i=0;i<p->extra_count;i++)web_extra_free(p->extras[i]);
     free(p->extras);if(p->fragments)lxb_html_parser_destroy(p->fragments);
@@ -360,7 +362,7 @@ void web_frame_load(web_page_t *p,web_node_t *n,const char *url,const char *doc)
     char *box=web_attr(n,"sandbox");if(box&&!strcasestr(box,"allow-scripts"))f->scripts=0;
     if(box&&!strcasestr(box,"allow-same-origin"))f->opaque=1;
     free(box);e->frame=f;f->next_frame=p->frames;p->frames=f;if(!p->loaded)p->waiting_other++;else f->late=1;
-    f->width=300;f->height=150;f->scale=p->scale;web_page_dirty(p,WEB_DIRTY_TREE);
+    f->width=300;f->height=150;f->scale=p->scale;web_page_dirty(p,WEB_DIRTY_BOXES);
     if(doc){free(f->url);f->url=strdup("about:srcdoc");web_page_open(f,doc,strlen(doc),"text/html;charset=utf-8",NULL,200);return;}
     web_csp_ask_t a={.url=url};
     if(web_url_is(url,"about")){web_page_open(f,"",0,"text/html;charset=utf-8",NULL,200);return;}
@@ -373,66 +375,21 @@ void web_page_size(web_page_t *p,float w,float h,float scale){
     p->width=w;p->height=h;p->scale=scale;web_page_dirty(p,WEB_DIRTY_MEDIA|WEB_DIRTY_TREE|WEB_DIRTY_PAINT);
     if(p->interactive)web_event(p,NULL,"resize",0);
 }
-static const css_cond_t *chain(web_sheet_t *s,const css_cond_t *up){if(!s->cond)return up;s->cond->up=up;return s->cond;}
-static void add_sheet(css_styler_t *y,web_sheet_t *s,const css_cond_t *up,const char *layer){
-    if(s->disabled)return;
-    const css_cond_t *c=chain(s,up);char full[300];const char *l=layer;
-    if(s->layer){snprintf(full,sizeof(full),"%s%s%s",layer?layer:"",layer?".":"",s->layer);l=full;}
-    for(web_sheet_t *k=s->imports;k;k=k->next)add_sheet(y,k,c,l);
-    if(s->sheet)css_styler_add(y,s->sheet,c,l);
-}
-static void add_scoped(css_styler_t *y,web_sheet_t *s){add_sheet(y,s,NULL,NULL);}
-static void rescope(web_page_t *p){if(p->root_count){web_scopes_hooks(p,css_styler_context(p->styler));web_scopes_make(p,p->styler,add_scoped);}}
-static void restyle(web_page_t *p){
-    css_context_t c={.quirks=web_page_quirks(p),.media=web_page_media(p),.base=p->base,.container=web_tree_container,.animate=web_anims_style,.animate_ctx=p};
-    web_sheets_fresh(p);c.state.control=web_field_state;c.state.control_ctx=p;css_styler_destroy(p->styler);p->styler=css_styler_create(&c);if(!p->styler)return;
-    for(web_sheet_t *s=p->sheets;s;s=s->next)if(!web_sheet_inside(s))add_sheet(p->styler,s,NULL,NULL);
-    css_styler_finish(p->styler);web_scopes_free(p);rescope(p);web_page_declare_fonts(p);
-}
-static void limit(web_page_t *p){
-    float w=0,h=0;if(p->scene)web_scene_extent(p->scene,&w,&h);
-    p->extent_w=max_f(w,p->width);p->extent_h=max_f(h,p->height);
-    if(p->scroll_x>p->extent_w-p->width)p->scroll_x=p->extent_w-p->width;
-    if(p->scroll_y>p->extent_h-p->height)p->scroll_y=p->extent_h-p->height;
-    if(p->scroll_x<0)p->scroll_x=0;
-    if(p->scroll_y<0)p->scroll_y=0;
-}
-int web_page_update(web_page_t *p){
-    if(!(p->dirty&~(unsigned)(WEB_DIRTY_PAINT|WEB_DIRTY_VIDEO))||!p->document||!p->fonts||p->updating){if(p->animations)web_anims_flush(p);return 0;}
-    web_node_t *root=web_page_root(p);if(!root)return 0;
-    web_anims_begin(p);p->updating=1;web_scene_free(p->scene);p->scene=NULL;
-    web_tree_t *old=p->tree;p->tree=NULL;
-    if(!p->styler||(p->dirty&(WEB_DIRTY_SHEETS|WEB_DIRTY_MEDIA)))restyle(p);
-    else if(p->dirty&WEB_DIRTY_SCOPES){web_sheets_fresh(p);rescope(p);}
-    p->dirty=(p->dirty&WEB_DIRTY_PAINT)|WEB_DIRTY_PAINT;
-    if(p->styler){
-        css_context_t *c=css_styler_context(p->styler);c->state.hover=p->hover;c->state.active=p->active;c->state.focus=p->focus;c->state.target=p->target;c->state.focus_visible=p->focus_visible;
-        for(int pass=0;pass<2;pass++){
-            c->container_ctx=old;p->restarted=(uint8_t)(!pass&&css_styler_containers(p->styler)); /* the first of two: only for the sizes */
-            web_tree_t *t=web_tree_build(p->styler,root,&p->host,p->width,p->height);if(!t)break;
-            web_tree_layout(t);if(pass||!css_styler_containers(p->styler)){p->tree=t;break;}
-            web_tree_free(old);old=t;
-        }
-        c->container_ctx=p->tree;p->restarted=0;web_anims_end(p);p->hover_rules=css_styler_states(p->styler)!=0;
-    }
-    web_tree_free(old);for(struct web_trash *t=p->trash,*n;t;t=n){n=t->next;css_sheet_free(t->sheet);free(t);}
-    p->trash=NULL;p->ticks++;
-    if(p->tree)p->scene=web_scene_create(p->tree,&p->painter);
-    limit(p);web_page_want_fonts(p);p->updating=0;if(p->scene)web_input_layout(p);
-    return 1;
-}
 web_look_t web_page_look(web_page_t *p){return (web_look_t){.zoom=p->scale,.scroll_x=p->scroll_x,.scroll_y=p->scroll_y,.canvas=p->up?0:0xffffffffu};}
-int web_page_draw(web_page_t *p,web_surface_t *to){
-    if(!(p->dirty&(WEB_DIRTY_PAINT|WEB_DIRTY_VIDEO))||!p->scene)return 0;
-    if(!(p->dirty&WEB_DIRTY_PAINT)){ /* only a film went on */
-        p->dirty&=~(unsigned)WEB_DIRTY_VIDEO;web_rect_t r={0};if(!p->painted||!web_moves_area(p,&r,web_videos_area(p,&r)))return 0;
-        float s=p->scale;web_clip_t c={(int)floorf(r.x*s),(int)floorf(r.y*s),(int)ceilf((r.x+r.w)*s),(int)ceilf((r.y+r.h)*s),NULL,0};if(c.x1<=0||c.y1<=0||c.x0>=to->width||c.y0>=to->height)return 0;
-        web_look_t look=web_page_look(p);web_input_selection(p,&look);web_scene_draw(p->scene,to,&c,&look);web_input_bars(p,to);return 1;
+int web_page_draw(web_page_t *p,web_surface_t *to,web_clip_t *drawn){
+    if(!(p->dirty&WEB_DIRTY_PICTURE)||!p->scene)return 0;
+    web_look_t look=web_page_look(p);web_clip_t all={to->x,to->y,to->x+to->width,to->y+to->height,NULL,0};
+    if(!(p->dirty&WEB_DIRTY_PAINT)&&p->painted){ /* only a film or an animation went on */
+        web_rect_t r={0};float s=p->scale;
+        if(p->dirty&WEB_DIRTY_VIDEO&&web_moves_area(p,&r,web_videos_area(p,&r)))web_page_part(p,&(web_clip_t){(int)floorf(r.x*s),(int)floorf(r.y*s),(int)ceilf((r.x+r.w)*s),(int)ceilf((r.y+r.h)*s),NULL,0});
+        int any=(p->dirty&WEB_DIRTY_PART)!=0;p->dirty&=~WEB_DIRTY_PICTURE;web_clip_t c=web_clip_rect(p->part,all.x0,all.y0,all.x1,all.y1);if(!any||web_clip_empty(&c))return 0;
+        web_input_selection(p,&look);web_scene_draw(p->scene,to,&c,&look);web_input_bars(p,to,&c);if(drawn)*drawn=c;
+        return 1;
     }
     /* A page whose first style sheets are still on the way would only flash. */
     if(!p->painted&&!p->interactive&&(p->waiting_sheets>0||!web_page_body(p))&&web_now()-p->started<3000)return 0;
-    p->dirty&=~(unsigned)(WEB_DIRTY_PAINT|WEB_DIRTY_VIDEO);web_look_t look=web_page_look(p);web_input_selection(p,&look);
-    web_scene_draw(p->scene,to,NULL,&look);web_input_bars(p,to);web_page_want_fonts(p);p->painted=1;return 1;
+    p->dirty&=~WEB_DIRTY_PICTURE;web_input_selection(p,&look);if(drawn)*drawn=all;
+    web_scene_draw(p->scene,to,NULL,&look);web_input_bars(p,to,&all);web_page_want_fonts(p);p->painted=1;return 1;
 }
 /* ---- places and scrolling ---- */
 int web_page_svg(web_page_t *p,const web_node_t *n,web_matrix_t *m,float box[4]){
@@ -455,7 +412,7 @@ int web_page_rect(web_page_t *p,const web_node_t *n,web_rect_t *o){
     return any;
 }
 void web_page_scroll(web_page_t *p,float x,float y){
-    web_page_update(p);float ox=p->scroll_x,oy=p->scroll_y;p->scroll_x=x;p->scroll_y=y;limit(p);p->scroll_x=roundf(p->scroll_x*p->scale)/p->scale;p->scroll_y=roundf(p->scroll_y*p->scale)/p->scale;
+    web_page_update(p);float ox=p->scroll_x,oy=p->scroll_y;p->scroll_x=x;p->scroll_y=y;web_page_limit(p);p->scroll_x=roundf(p->scroll_x*p->scale)/p->scale;p->scroll_y=roundf(p->scroll_y*p->scale)/p->scale;
     if(p->scroll_x!=ox||p->scroll_y!=oy){web_page_dirty(p,WEB_DIRTY_PAINT);web_input_layout(p);web_event(p,(web_node_t *)p->document,"scroll",WEB_EVENT_BUBBLES);}
 }
 int web_page_scroll_box(web_page_t *p,const web_box_t *b,float x,float y){
@@ -498,7 +455,7 @@ int web_page_fragment(web_page_t *p,const char *hash){
     if(!n&&*hash){char *s=strdup(hash);if(s){char *o=s;for(const char *c=hash;*c;c++){unsigned v;if(*c=='%'&&c[1]&&c[2]&&sscanf(c+1,"%2x",&v)==1){*o++=(char)v;c+=2;}else *o++=*c;}*o=0;n=web_by_id(p,s,strlen(s));
         if(!n){web_node_t *r=web_page_root(p);for(web_node_t *k=r;k&&!n;k=web_next(k,r))if(web_is(k,LXB_TAG_A)&&web_attr_is(k,"name",s))n=k;}free(s);}}
     if(n){p->target=n;ok=1;web_page_reveal(p,n,1);}
-    if(old!=p->target)web_page_dirty(p,WEB_DIRTY_TREE);
+    if(old!=p->target)web_page_dirty(p,WEB_DIRTY_MARKS);
     return ok;
 }
 void web_page_navigate(web_page_t *p,const char *url,const char *target,int replace,const web_load_request_t *post){

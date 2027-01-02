@@ -28,6 +28,9 @@ typedef struct { const web_box_t *box; float x,y; web_text_place_t text; } web_h
 int web_scene_hit(web_scene_t *,const web_look_t *,float x,float y,web_hit_t *); /* x, y: CSS pixels of the window; 0: only the canvas is there */
 /* Around the pieces of an element as they are on the screen, with transforms and scrolling, in CSS pixels of the window. */
 int web_scene_rect(web_scene_t *,const web_look_t *,const web_box_t *,web_rect_t *);
+/* What a box covers in the surface with all it holds, in pixels; 0: nothing that can be seen, -1: not known. */
+int web_scene_covers(web_scene_t *,const web_look_t *,const web_box_t *,web_clip_t *);
+int web_scene_restyled(web_scene_t *,const web_box_t *,const css_style_t *old); /* only the picture changed in the style of a box; 0: the scene has to be made again */
 void web_scene_extent(const web_scene_t *,float *w,float *h); /* what the page can be scrolled over */
 int web_box_scrolls(const web_box_t *,int axis); /* by the user: 1 if it has something to scroll */
 
@@ -56,7 +59,7 @@ typedef struct web_layer {
 } web_layer_t;
 struct web_scene {
     web_tree_t *tree; const web_painter_t *painter; web_arena_t arena; web_layer_t *root; web_space_node_t *window,*page;
-    web_space_node_t **nodes; size_t node_count,node_capacity; web_box_t *canvas; int outlines; uint32_t next_order,serial; float width,height;
+    web_space_node_t **nodes; size_t node_count,node_capacity; web_box_t *canvas; int outlines,filters; uint32_t next_order,serial; float width,height;
 };
 typedef struct {
     web_scene_t *s; const web_painter_t *p; const web_look_t *v; web_surface_t *to; web_space_node_t *base; web_clip_t base_clip;

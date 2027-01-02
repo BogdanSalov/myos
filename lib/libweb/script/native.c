@@ -115,7 +115,7 @@ FN(value){NODE(0,k);return web_take_str(c,web_field_value(k));}
 FN(set_value){NODE(0,k);TEXT(1,t);web_field_set(p,k,t);free(t);return JS_UNDEFINED;}
 FN(checked){NODE(0,k);return BOOL(web_field_checked(k));}
 FN(check){NODE(0,k);web_field_check(p,k,JS_ToBool(c,ARG(1))>0);return JS_UNDEFINED;}
-FN(mixed){NODE(0,k);web_field_t *f=web_field(k);if(!f)return JS_FALSE;if(n>1){f->mixed=JS_ToBool(c,a[1])>0;web_page_dirty(p,WEB_DIRTY_TREE);}return BOOL(f->mixed);}
+FN(mixed){NODE(0,k);web_field_t *f=web_field(k);if(!f)return JS_FALSE;if(n>1){f->mixed=JS_ToBool(c,a[1])>0;web_page_dirty(p,WEB_DIRTY_CONTROLS|WEB_DIRTY_PAINT);}return BOOL(f->mixed);}
 FN(option_on){NODE(0,k);return BOOL(web_option_on(k));}
 FN(choose){NODE(0,k);web_select_choose(p,k,web_node_of(ARG(1)),JS_ToBool(c,ARG(2))>0);return JS_UNDEFINED;}
 FN(chosen){NODE(0,k);return web_wrap(c,web_select_option(k));}
@@ -123,7 +123,7 @@ FN(form_of){NODE(0,k);return web_wrap(c,web_form_of(p,k));}
 FN(submit){NODE(0,k);web_form_submit(p,k,web_node_of(ARG(1)),JS_ToBool(c,ARG(2))>0);return JS_UNDEFINED;}
 FN(reset){NODE(0,k);web_form_reset(p,k);return JS_UNDEFINED;}
 FN(problem){NODE(0,k);char b[200]="";const char *q=web_field_problem(p,k,b,sizeof(b));if(!q)return JS_NULL;JSValue r=JS_NewArray(c);uint32_t u=0;PUSH(JS_NewString(c,q));PUSH(JS_NewString(c,b));return r;}
-FN(custom_error){NODE(0,k);web_field_t *f=web_field(k);char *t=web_js_dup(c,ARG(1));if(f){free(f->custom_error);f->custom_error=t&&*t?t:NULL;if(!f->custom_error)free(t);}else free(t);web_page_dirty(p,WEB_DIRTY_TREE);return JS_UNDEFINED;}
+FN(custom_error){NODE(0,k);web_field_t *f=web_field(k);char *t=web_js_dup(c,ARG(1));if(f){free(f->custom_error);f->custom_error=t&&*t?t:NULL;if(!f->custom_error)free(t);}else free(t);web_page_dirty(p,WEB_DIRTY_CONTROLS|WEB_DIRTY_PAINT);return JS_UNDEFINED;}
 FN(disabled){NODE(0,k);return BOOL(web_field_disabled(k));}
 static uint32_t to_bytes(const char *t,int32_t units){const char *q=t;while(*q&&units>0){unsigned char x=(unsigned char)*q;int k=x<0x80?1:x<0xe0?2:x<0xf0?3:4;units-=k==4?2:1;while(k--&&*q)q++;}return (uint32_t)(q-t);}
 static int32_t to_units(const char *t,uint32_t bytes){int32_t u=0;for(uint32_t i=0;t[i]&&i<bytes;){unsigned char x=(unsigned char)t[i];int k=x<0x80?1:x<0xe0?2:x<0xf0?3:4;u+=k==4?2:1;i+=(uint32_t)k;}return u;}

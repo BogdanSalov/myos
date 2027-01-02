@@ -200,7 +200,7 @@ typedef struct css_style {
     const css_counter_t *counter_reset,*counter_set,*counter_increment;
     const css_anim_t *transition,*animation; const char *container_name;
     /* filled while styling */
-    float em_parent; uint8_t pseudo,was_inline,outer,native; /* outer: the display that children see, past display:contents; native: a control without a background and border of the page */
+    float em_parent; uint8_t pseudo,was_inline,inherits,outer,native; /* inherits: takes something from its parent that is not inherited by itself; outer: the display that children see, past display:contents; native: a control without a background and border of the page */
 } css_style_t;
 
 /* ---- syntax ---- */
@@ -352,6 +352,7 @@ void css_hints(css_decls_t *,const lxb_dom_node_t *);
 /* ---- the cascade ---- */
 typedef struct css_styler css_styler_t;
 typedef struct {
+    css_style_t *place; /* where the style that is being made will stand in the end; NULL: where it is made */
     css_media_t media; css_state_t state;
     /* Size of the nearest container of the element with that name (NULL: any); 0 if there is none. */
     int (*container)(void *,const lxb_dom_node_t *,const char *name,int axis,float *w,float *h); void *container_ctx;
@@ -368,6 +369,15 @@ css_styler_t *css_styler_create(const css_context_t *);
 css_styler_t *css_styler_scoped(const css_context_t *); /* for shadow trees: only their own rules, used by the main one through inner() */
 void css_styler_destroy(css_styler_t *);
 css_context_t *css_styler_context(css_styler_t *);
+/* What has to be looked at again when a class, a state or a place among the siblings changes: the compounds of all selectors that name it. */
+enum { CSS_WATCH_CLASS, CSS_WATCH_ID, CSS_WATCH_ATTR, CSS_WATCH_STATE, CSS_WATCH_FIRST, CSS_WATCH_LAST, CSS_WATCH_NTH, CSS_WATCH_NTH_LAST, CSS_WATCH_NEXT, CSS_WATCH_FOLLOWING, CSS_WATCH_EMPTY, CSS_WATCH_HAS };
+/* Whose style it is, from the element that matches the compound: its own, of all in it, of the siblings after it, of all in them, of those around it, of any. */
+enum { CSS_SELF=1, CSS_INSIDE=2, CSS_AFTER=4, CSS_INSIDE_AFTER=8, CSS_AROUND=16 /* :has() of those around may see it */, CSS_ANY=32 };
+typedef struct css_watch { const struct css_watch *next; const css_simple_t *compound; uint32_t hash; uint8_t kind,where; } css_watch_t;
+const css_watch_t *css_styler_watch(const css_styler_t *,int kind,uint32_t hash); /* the first one of a list that holds others too; hash: of the name in lower case, a PC_ number, else 0 */
+int css_compound_has(const css_simple_t *,const lxb_dom_node_t *,css_state_t *); /* its :has() fit */
+int css_compound_may(const css_simple_t *,const lxb_dom_node_t *,int but); /* tag, id, classes and attributes fit; but: a CSS_S_ type that isn't looked at */
+int css_styler_asks_inside(const css_styler_t *); /* :has() is used: 1, and about siblings: 2 */
 /* Sheets in the order of the document; the styler borrows them. */
 int css_styler_add(css_styler_t *,const css_sheet_t *,const css_cond_t *,const char *layer);
 int css_styler_finish(css_styler_t *);
@@ -379,11 +389,38 @@ char *css_styler_kept(css_styler_t *,const lxb_dom_node_t *,int pseudo,int kept,
 void css_styler_enter(css_styler_t *,const lxb_dom_node_t *);
 void css_styler_leave(css_styler_t *,const lxb_dom_node_t *);
 const css_style_t *css_styler_initial(css_styler_t *);
-void css_styler_join(css_styler_t *,const css_styler_t *scoped); /* what its rules depend on counts for the main one too */
+void css_styler_part(css_styler_t *); /* before the scoped ones are joined (again): forgets those of the last time */
+void css_styler_join(css_styler_t *,css_styler_t *scoped); /* what its rules depend on counts for the main one too */
 const css_keyframes_t *css_styler_keyframes(css_styler_t *,const char *name);
 const css_font_face_t *css_styler_font(css_styler_t *,const css_font_face_t *after); /* iterates */
 unsigned css_styler_states(const css_styler_t *);
 int css_styler_containers(const css_styler_t *);
+/* ---- styles kept from one layout to the next: reuse.c ---- */
+typedef struct css_reuse css_reuse_t;
+/* What differs: the picture, the layout, what the children inherit, what they get only by `inherit`, a drawing in an <svg>. */
+enum { CSS_DIFF_PAINT=1, CSS_DIFF_LAYOUT=2, CSS_DIFF_DOWN=4, CSS_DIFF_OWN=8, CSS_DIFF_DRAWING=16 };
+unsigned css_style_diff(const css_style_t *,const css_style_t *);
+css_reuse_t *css_reuse_create(void); void css_reuse_free(css_reuse_t *);
+void css_reuse_clear(css_reuse_t *); /* all of them may be wrong; the old ones stay in memory until css_reuse_settle() */
+void css_reuse_settle(css_reuse_t *,css_styler_t *); /* the layout with the new styles is there */
+void css_reuse_spoil(css_reuse_t *); /* the next css_reuse_run() gives up */
+/* The style as css_styler_style() makes it, from before if it is there; stays at its place until css_reuse_clear(). keep: called for one from before. */
+css_style_t *css_reuse_style(css_reuse_t *,css_styler_t *,const lxb_dom_node_t *,int pseudo,const css_style_t *parent,int (*keep)(void *,const lxb_dom_node_t *,int pseudo),void *ctx);
+css_style_t *css_reuse_root(css_reuse_t *); /* a place for the style around the document */
+css_style_t *css_reuse_find(css_reuse_t *,const lxb_dom_node_t *); /* NULL: not made, or something about it is going to change */
+int css_reuse_has(const css_reuse_t *,const lxb_dom_node_t *); /* only the address is looked at */
+void **css_reuse_drawing(css_reuse_t *,const lxb_dom_node_t *,web_arena_t **); /* of an <svg>: made with its styles, in this memory, gone with them */
+void css_reuse_drawings_drop(css_reuse_t *);
+/* Changes of the document; they only make notes. 1: the boxes change too, whatever the styles say. */
+int css_reuse_attribute(css_reuse_t *,css_styler_t *,const lxb_dom_node_t *,const char *name,const char *before,const char *now); /* now and before: NULL for none */
+int css_reuse_children(css_reuse_t *,css_styler_t *,const lxb_dom_node_t *parent,const lxb_dom_node_t *child,int leaves); /* it stands in its place: after it came, before it goes */
+int css_reuse_text(css_reuse_t *,css_styler_t *,const lxb_dom_node_t *parent);
+void css_reuse_state(css_reuse_t *,css_styler_t *); /* compares hover, focus and so on with those of the last time */
+void css_reuse_controls(css_reuse_t *,css_styler_t *,const lxb_dom_node_t *root); /* fields were filled, checked, opened */
+void css_reuse_mark(css_reuse_t *,const lxb_dom_node_t *,int where); /* CSS_SELF and the others */
+int css_reuse_pending(const css_reuse_t *);
+/* Makes the noted styles again and tells of each that differs; `now` is in its place already. 0: too much changes, all of them have to go. */
+int css_reuse_run(css_reuse_t *,css_styler_t *,void (*changed)(void *,const lxb_dom_node_t *,int pseudo,const css_style_t *before,css_style_t *now,unsigned diff),void *);
 extern const char css_ua_sheet[],css_ua_quirks[];
 
 #endif

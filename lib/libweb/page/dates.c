@@ -114,7 +114,7 @@ static void store(web_page_t *p,web_node_t *n){ /* a whole date becomes the valu
         if(kind==WEB_DATE_TIME||kind==WEB_DATE_LOCAL)print_time(b+k,sizeof(b)-(size_t)k,((h*60+v[MINUTE])*60.0+(v[SECOND]>0?v[SECOND]:0))*1000);
         if(isnan(web_date_read(kind,b)))*b=0;
     }
-    char *was=web_field_value(n);web_page_dirty(p,WEB_DIRTY_TREE);
+    char *was=web_field_value(n);web_page_dirty(p,WEB_DIRTY_BOXES|WEB_DIRTY_CONTROLS);
     if(!was||strcmp(was,b)){free(f->value);f->value=strdup(b);web_event(p,n,"input",WEB_EVENT_BUBBLES);if(web_connected(p,n))web_event(p,n,"change",WEB_EVENT_BUBBLES);}
     free(was);
 }
@@ -145,7 +145,7 @@ int web_date_key(web_page_t *p,web_node_t *n,const web_input_event_t *e){
     int lo,hi,x=c-'0',us=!language(p);limits(part,us,&lo,&hi);int width=part==YEAR?6:2;if(f->typed&&v[part]>0)x+=v[part]*10;
     if(x>hi){x=c-'0';f->typed=0;}
     f->typed++;v[part]=x;
-    int full=f->typed>=width||(part!=YEAR&&x*10>hi);if(x<lo){if(full)v[part]=lo;else{web_page_dirty(p,WEB_DIRTY_TREE);return 1;}}
+    int full=f->typed>=width||(part!=YEAR&&x*10>hi);if(x<lo){if(full)v[part]=lo;else{web_page_dirty(p,WEB_DIRTY_BOXES|WEB_DIRTY_CONTROLS);return 1;}}
     if(full){f->typed=0;if(at+1<many)f->part++;}
     store(p,n);return 1;
 }
@@ -170,7 +170,7 @@ static void picked(void *ctx,int ok,const char *text){
         o=web_date_write(kind,t+of);
     }else o=web_date_write(kind,t);
     if(o&&strcmp(o,was)){web_field_set(p,n,o);web_event(p,n,"input",WEB_EVENT_BUBBLES);if(web_connected(p,n))web_event(p,n,"change",WEB_EVENT_BUBBLES);}
-    else if(o){free(f->parts);f->parts=NULL;web_page_dirty(p,WEB_DIRTY_TREE);}
+    else if(o){free(f->parts);f->parts=NULL;web_page_dirty(p,WEB_DIRTY_BOXES|WEB_DIRTY_CONTROLS);}
     free(o);free(was);
 }
 static char *day_of(int kind,const char *v){ /* a value as a date */

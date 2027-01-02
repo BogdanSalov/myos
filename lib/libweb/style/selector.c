@@ -4,8 +4,6 @@
 #include <lexbor/dom/interfaces/text.h>
 #include <strings.h>
 
-enum { PC_HOVER, PC_ACTIVE, PC_FOCUS, PC_FOCUS_VISIBLE, PC_FOCUS_WITHIN, PC_TARGET, PC_LINK, PC_FIRST, PC_LAST, PC_ONLY, PC_FIRST_TYPE, PC_LAST_TYPE, PC_ONLY_TYPE, PC_EMPTY, PC_ROOT, PC_SCOPE,
-    PC_CHECKED, PC_DISABLED, PC_ENABLED, PC_REQUIRED, PC_OPTIONAL, PC_READ_ONLY, PC_READ_WRITE, PC_PLACEHOLDER, PC_VALID, PC_INVALID, PC_INDETERMINATE, PC_OPEN, PC_DEFINED, PC_TARGET_WITHIN, PC_ANCHOR, PC_LTR, PC_RTL, PC_POPOVER, PC_MODAL, PC_FULLSCREEN };
 static const struct {const char *name;uint8_t id;} pseudo_classes[]={
     {"hover",PC_HOVER},{"active",PC_ACTIVE},{"focus",PC_FOCUS},{"focus-visible",PC_FOCUS_VISIBLE},{"-moz-focusring",PC_FOCUS_VISIBLE},{"focus-within",PC_FOCUS_WITHIN},{"target",PC_TARGET},{"target-within",PC_TARGET_WITHIN},
     {"link",PC_LINK},{"any-link",PC_LINK},{"-webkit-any-link",PC_LINK},{"first-child",PC_FIRST},{"last-child",PC_LAST},{"only-child",PC_ONLY},{"first-of-type",PC_FIRST_TYPE},{"last-of-type",PC_LAST_TYPE},{"only-of-type",PC_ONLY_TYPE},
@@ -400,4 +398,9 @@ int css_match_tree(const css_complex_t *c,const lxb_dom_node_t *n,const lxb_dom_
 int css_match_list(const css_selector_t *l,const lxb_dom_node_t *n,css_state_t *st){
     for(const css_complex_t *c=l->first;c;c=c->next)if(!c->pseudo&&css_match(c,n,st))return 1;
     return 0;
+}
+int css_compound_has(const css_simple_t *s,const lxb_dom_node_t *n,css_state_t *st){for(;s;s=s->next)if(s->type==CSS_S_HAS&&!simple_match(s,n,st))return 0;return 1;}
+int css_compound_may(const css_simple_t *s,const lxb_dom_node_t *n,int but){
+    for(;s;s=s->next)if((s->type==CSS_S_TAG||s->type==CSS_S_ID||s->type==CSS_S_CLASS||s->type==CSS_S_ATTR)&&s->type!=but&&!simple_match(s,n,NULL))return 0;
+    return 1;
 }

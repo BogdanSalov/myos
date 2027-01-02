@@ -24,8 +24,8 @@ static double determinant(const double *m){
     double d=0;for(int c=0;c<4;c++){double k[9];int n=0;for(int i=0;i<4;i++)if(i!=c)for(int r=1;r<4;r++)k[n++]=m[i*4+r];d+=(c&1?-1:1)*m[c*4]*minor3(k);}
     return d;
 }
-static web_space_node_t *space_move(web_scene_t *s,const web_box_t *b){
-    const css_style_t *k=b->style;web_space_node_t *n=space_new(s,SPACE_MOVE,b->space,b);if(n==b->space)return n;
+static web_space_node_t *space_move(web_scene_t *s,const web_box_t *b,web_space_node_t *n){ /* n: the one to fill again, NULL: a new one */
+    const css_style_t *k=b->style;if(!n&&(n=space_new(s,SPACE_MOVE,b->space,b))==b->space)return n;
     double own[16],m[16];css_mat_one(own);css_mat_one(m);const css_transform_t *lists[4]={k->translate,k->rotate,k->scale,k->transform};for(int i=0;i<4;i++)css_transform_apply(own,lists[i],b->w,b->h);
     const web_box_t *up=b->parent;while(up&&!up->node&&!up->is_root)up=up->parent;
     if(up&&keeps_depth(up->style)&&up->space->kind==SPACE_MOVE&&up->space->box==up&&up->space->full&&b->space==up->inside){memcpy(m,up->space->full,sizeof(m));n->parent=up->space->parent;n->deep=1;}
@@ -34,10 +34,10 @@ static web_space_node_t *space_move(web_scene_t *s,const web_box_t *b){
         around(m,up->ax+(o?css_len(&o->x,up->w):up->w/2),up->ay+(o?css_len(&o->y,up->h):up->h/2),0,q);
     }
     around(m,b->ax+(k->origin_set?css_len(&k->origin_x,b->w):b->w/2),b->ay+(k->origin_set?css_len(&k->origin_y,b->h):b->h/2),k->origin_z,own);
-    n->full=WEB_NEW_N(&s->arena,double,16);if(!n->full)return b->space;
+    if(!n->full&&!(n->full=WEB_NEW_N(&s->arena,double,16)))return b->space;
     memcpy(n->full,m,sizeof(m));if(!css_mat_flat(m))n->deep=1;
     double h[9]={m[0],m[4],m[12],m[1],m[5],m[13],m[3],m[7],m[15]},flat=minor3(h);
-    if(k->backface&&flat*determinant(m)<0)n->away=1;
+    n->away=n->warp=0;if(k->backface&&flat*determinant(m)<0)n->away=1;
     if(fabs(h[6])<1e-12&&fabs(h[7])<1e-12&&h[8]>0){for(int i=0;i<6;i++)h[i]/=h[8];n->own=(web_matrix_t){h[0],h[3],h[1],h[4],h[2],h[5]};}
     else{n->warp=1;memcpy(n->plane,h,sizeof(h));}
     return n;
@@ -83,6 +83,7 @@ static void prepare(web_scene_t *s,web_box_t *b,float px,float py,around_t a){
     if(text)return;
     if(!line){b->ax+=b->x;b->ay+=b->y;}
     if(k->outline_style>CSS_LINE_HIDDEN)s->outlines=1;
+    if(k->filter||k->backdrop)s->filters=1;
     web_layer_t *l=NULL;around_t in=a;
     if(!b->is_root){
         int placed=k->position!=CSS_STATIC,item=b->parent&&(b->parent->inner==BOX_FLEX||b->parent->inner==BOX_GRID);
@@ -100,7 +101,7 @@ static void prepare(web_scene_t *s,web_box_t *b,float px,float py,around_t a){
             if(n!=b->space){n->y0=v[0].t==CSS_AUTO?-FAR:b->ay+css_len(&v[0],0);n->x1=v[1].t==CSS_AUTO?FAR:b->ax+css_len(&v[1],0);n->y1=v[2].t==CSS_AUTO?FAR:b->ay+css_len(&v[2],0);n->x0=v[3].t==CSS_AUTO?-FAR:b->ax+css_len(&v[3],0);b->space=n;}
         }
         if(k->position==CSS_STICKY&&!line)b->space=space_new(s,SPACE_STICKY,b->space,b);
-        if(mv)b->space=space_move(s,b);
+        if(mv)b->space=space_move(s,b,NULL);
         b->inside=b->space;
         if(clips(s,b)){
             web_space_node_t *n=space_new(s,SPACE_CLIP,b->space,b);float x=b->ax+b->border[3],y=b->ay+b->border[0],w=b->w-b->border[1]-b->border[3],h=b->h-b->border[0]-b->border[2];
@@ -526,7 +527,7 @@ static void start(web_paint_t *p,web_scene_t *s,web_surface_t *to,const web_clip
 }
 static void finish(web_paint_t *p){for(size_t i=0;i<p->mask_count;i++)free(p->masks[i]);free(p->masks);}
 void web_scene_draw(web_scene_t *s,web_surface_t *to,const web_clip_t *clip,const web_look_t *v){
-    web_paint_t p;start(&p,s,to,clip,v);web_brush_t c=web_brush_color(v->canvas);web_fill_rect(to,&p.base_clip,p.base_clip.x0,p.base_clip.y0,p.base_clip.x1,p.base_clip.y1,&c,WEB_OP_OVER);
+    web_paint_t p;start(&p,s,to,clip,v);web_brush_t c=web_brush_color(v->canvas);web_fill_rect(to,&p.base_clip,p.base_clip.x0,p.base_clip.y0,p.base_clip.x1,p.base_clip.y1,&c,WEB_OP_COPY);
     if(s->canvas){
         use(&p,s->page);const web_box_t *r=s->tree->root->first;while(r&&!r->node)r=r->next;
         if(!r)r=s->canvas;
@@ -648,6 +649,36 @@ int web_scene_hit(web_scene_t *s,const web_look_t *v,float x,float y,web_hit_t *
 }
 static void outward(web_paint_t *p,web_space_node_t *n,float r[4]){ /* from pixels of the plane that n is in to those of the window */
     for(;n;n=n->parent)if(n->kind==SPACE_MOVE&&n->warp){double h[9];float o[4];if(plane_of(p,n,p->v->zoom,h,NULL)&&projected(h,r,o))memcpy(r,o,sizeof(o));}
+}
+/* ---- what changes between two pictures ---- */
+static void cover(web_paint_t *p,web_space_node_t *n,const float ink[4],float r[4]){
+    if(!n||ink[0]>ink[2]||ink[1]>ink[3])return; /* without a space: it is nowhere in the picture */
+    use(p,n);float q[4];device_box(&p->m,ink,q);
+    if(q[0]<(float)p->clip.x0)q[0]=(float)p->clip.x0;
+    if(q[1]<(float)p->clip.y0)q[1]=(float)p->clip.y0;
+    if(q[2]>(float)p->clip.x1)q[2]=(float)p->clip.x1;
+    if(q[3]>(float)p->clip.y1)q[3]=(float)p->clip.y1;
+    if(q[0]<q[2]&&q[1]<q[3]){outward(p,n,q);join(r,q);}
+}
+static void covers(web_paint_t *p,const web_box_t *b,float r[4]){ /* boxes without a layer are in the ink of the one around them */
+    for(const web_box_t *c=b->first;c;c=c->next){
+        if(c->layer){if(c->layer->line)cover(p,container_of(c)->inside,c->layer->ink,r);else cover(p,c->space,c->ink,r);}
+        covers(p,c,r);
+    }
+}
+int web_scene_covers(web_scene_t *s,const web_look_t *v,const web_box_t *b,web_clip_t *o){
+    for(const web_box_t *u=b;u;u=u->parent)if(u->style->opacity<=0&&u!=b)return 0;
+    if(s->filters)return -1;
+    web_paint_t p;start(&p,s,NULL,NULL,v);float r[4]={INFINITY,INFINITY,-INFINITY,-INFINITY};const web_box_t *c=container_of(b);if(!c)return -1;
+    cover(&p,c->space,c->ink,r);covers(&p,c,r);finish(&p);
+    *o=(web_clip_t){(int)max_f(r[0]-2,-1e6f),(int)max_f(r[1]-2,-1e6f),(int)min_f(r[2]+3,1e6f),(int)min_f(r[3]+3,1e6f),NULL,0};return r[0]<r[2]&&r[1]<r[3];
+}
+int web_scene_restyled(web_scene_t *s,const web_box_t *b,const css_style_t *old){
+    const css_style_t *k=b->style;int line=b->inner==BOX_INLINE;const web_box_t *c=container_of(b);if(c&&!c->space)return 1;
+    if(grouped(k)!=grouped(old)||moved(k)!=moved(old)||!k->blend!=!old->blend||k->filter||old->filter||k->backdrop||old->backdrop||k->box_shadow||old->box_shadow||k->outline_style>CSS_LINE_HIDDEN||(b->inside!=b->space&&memcmp(k->radius,old->radius,sizeof(k->radius))))return 0;
+    if(!moved(k)||line)return 1;
+    web_space_node_t *n=b->space;if(n->kind!=SPACE_MOVE||n->box!=b||n->deep||n->warp||k->keep_3d)return 0;
+    web_space_node_t *up=n->parent;space_move(s,b,n);return n->parent==up&&!n->deep&&!n->warp;
 }
 int web_scene_rect(web_scene_t *s,const web_look_t *v,const web_box_t *b,web_rect_t *o){
     web_paint_t p;start(&p,s,NULL,NULL,v);const web_box_t *c=container_of(b);float r[4]={INFINITY,INFINITY,-INFINITY,-INFINITY};int any=0;if(!c)return 0;

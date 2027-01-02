@@ -35,12 +35,25 @@ void web_box_remove(web_box_t *b){
 static void insert_before(web_box_t *b,web_box_t *at){
     b->parent=at->parent;b->prev=at->prev;b->next=at;if(at->prev)at->prev->next=b;else at->parent->first=b;at->prev=b;
 }
+static void passed_on(css_style_t *s,const css_style_t *up){css_style_inherit(s,up);for(int i=0;i<4;i++)s->border_color[i]=s->color;s->decoration_color=s->color;}
 css_style_t *web_anonymous_style(web_tree_t *t,web_box_t *p,int display){
     if(p->anonymous_style&&p->anonymous_style->display==display)return p->anonymous_style;
     css_style_t *s=WEB_NEW(&t->arena,css_style_t);if(!s){t->failed=1;return NULL;}
-    *s=*css_styler_initial(t->styler);css_style_inherit(s,p->style);s->display=(uint8_t)display;
-    for(int i=0;i<4;i++){s->border_width[i]=0;s->border_color[i]=s->color;}
-    s->outline_width=0;s->decoration_color=s->color;p->anonymous_style=s;return s;
+    *s=*css_styler_initial(t->styler);s->display=(uint8_t)display;
+    for(int i=0;i<4;i++)s->border_width[i]=0;
+    s->outline_width=0;passed_on(s,p->style);p->anonymous_kinds=p->anonymous_style!=NULL;p->anonymous_style=s;return s;
+}
+static int anonymous_in(web_box_t *b,const css_style_t *s){ /* those with this style: some of them stand in inline boxes */
+    for(web_box_t *k=b->first;k;k=k->next){
+        if(k->anonymous&&!k->node&&k->last&&k->last->node&&k->last->node->local_name==LXB_TAG_RT)return 0; /* ruby() made more of it */
+        if(k->style==s?!web_tree_restyled(k):k->inner==BOX_INLINE&&!anonymous_in(k,s))return 0;
+    }
+    return 1;
+}
+int web_tree_restyled(web_box_t *b){
+    if(b->anonymous_kinds)return 0;
+    if(b->anonymous_style)passed_on(b->anonymous_style,b->style);
+    return anonymous_in(b,b->anonymous_style);
 }
 static web_box_t *anonymous(web_tree_t *t,web_box_t *p,int inner,int display){
     css_style_t *s=web_anonymous_style(t,p,display);web_box_t *b=s?web_box_new(t,inner,s,NULL):NULL;if(b)b->anonymous=1;return b;
@@ -218,9 +231,26 @@ static int replaced(build_t *b,web_box_t *k,const lxb_dom_node_t *n){
     }
     return 1;
 }
+static css_style_t *style_of(build_t *b,const lxb_dom_node_t *n,int which,const css_style_t *up){
+    web_tree_t *t=b->t;if(t->reuse)return css_reuse_style(t->reuse,b->s,n,which,up,t->host->keep,t->host->ctx);
+    size_t k=0;const char *in=which?NULL:css_attr(n,"style",&k);return css_styler_style(b->s,n,which,up,in,k,&t->arena);
+}
+web_svg_t *web_tree_drawing(web_tree_t *t,const lxb_dom_node_t *n,const css_style_t *s){
+    web_arena_t *a=&t->arena;void **at=t->reuse?css_reuse_drawing(t->reuse,n,&a):NULL;if(!at)a=&t->arena;
+    if(at&&*at){
+        if(t->host->keep)for(const lxb_dom_node_t *k=n;k;){ /* what moves in it goes on */
+            t->host->keep(t->host->ctx,k,0);if(k->first_child){k=k->first_child;continue;}
+            while(k!=n&&!k->next)k=k->parent;
+            k=k==n?NULL:k->next;
+        }
+        return *at;
+    }
+    web_svg_t *g=web_svg_build(t->styler,n,s,a,t->host);if(at)*at=g;
+    return g;
+}
 static web_box_t *children(build_t *,web_box_t *,const lxb_dom_node_t *,const css_style_t *);
 static web_box_t *pseudo(build_t *b,web_box_t *parent,const lxb_dom_node_t *n,const css_style_t *s,int which){
-    css_style_t *p=css_styler_style(b->s,n,which,s,NULL,0,&b->t->arena);
+    css_style_t *p=style_of(b,n,which,s);
     if(!p||p->display==CSS_D_NONE||p->content_kind!=2)return NULL;
     b->level++;count(b,p,NULL);
     web_box_t *k=web_box_new(b->t,inner_of(p),p,n);if(!k)return NULL;
@@ -228,7 +258,7 @@ static web_box_t *pseudo(build_t *b,web_box_t *parent,const lxb_dom_node_t *n,co
     web_box_append(parent,k);generated(b,k,p,n);b->level--;return k;
 }
 static void first_letter(build_t *b,web_box_t *k,const lxb_dom_node_t *n){
-    css_style_t *s=css_styler_style(b->s,n,CSS_PE_FIRST_LETTER,k->style,NULL,0,&b->t->arena);if(!s)return;
+    css_style_t *s=style_of(b,n,CSS_PE_FIRST_LETTER,k->style);if(!s)return;
     web_box_t *t=k->first;
     while(t&&(blank(t)||(t->first&&t->inner==BOX_INLINE)||(t->first&&t->inner==BOX_FLOW&&!t->is_inline&&!t->out))){if(t->first&&!blank(t))t=t->first;else t=t->next;}
     if(!t||t->inner!=BOX_TEXT)return;
@@ -265,8 +295,7 @@ static char *control_label(build_t *b,const lxb_dom_node_t *n,int control,size_t
     char *copy=web_arena_strndup(&b->t->arena,text,strlen(text));*length=strlen(text);free(text);return copy;
 }
 static void element(build_t *b,web_box_t *parent,const lxb_dom_node_t *n,const css_style_t *up){
-    size_t k=0;const char *inline_style=css_attr(n,"style",&k);
-    css_style_t *s=css_styler_style(b->s,n,0,up,inline_style,k,&b->t->arena);if(!s){b->t->failed=1;return;}
+    css_style_t *s=style_of(b,n,0,up);if(!s){b->t->failed=1;return;}
     if(s->display==CSS_D_NONE)return;
     if(b->depth>=400)return;
     b->depth++;b->level++;count(b,s,n);css_styler_enter(b->s,n);
@@ -277,7 +306,7 @@ static void element(build_t *b,web_box_t *parent,const lxb_dom_node_t *n,const c
     if(top){ /* it goes behind everything else, in the order of the layer */
         parent=web_box_new(b->t,BOX_FLOW,up,NULL);if(!parent||WEB_GROW(b->tops,b->top_capacity,b->top_count+1))goto out;
         parent->top=top;b->tops[b->top_count++]=parent;if(s->position!=CSS_ABSOLUTE)s->position=CSS_FIXED;s->float_=0;
-        css_style_t *k=css_styler_style(b->s,n,CSS_PE_BACKDROP,s,NULL,0,&b->t->arena);
+        css_style_t *k=style_of(b,n,CSS_PE_BACKDROP,s);
         if(k&&k->display!=CSS_D_NONE){web_box_t *w=web_box_new(b->t,BOX_FLOW,k,n);if(w){w->pseudo=CSS_PE_BACKDROP;w->out=w->bfc=1;w->top=top;web_box_append(parent,w);}}
     }
     web_box_t *x=web_box_new(b->t,inner_of(s),s,n);if(!x)goto out;
@@ -287,7 +316,7 @@ static void element(build_t *b,web_box_t *parent,const lxb_dom_node_t *n,const c
     int kind=replaced(b,x,n);
     for(const css_filter_t *f=s->filter;f;f=f->next)if(f->fn==CSS_F_URL)x->svg_filter=web_svg_filter_find(n,f->url,&b->t->arena);
     if(s->clip_path&&s->clip_path->type==7)x->svg_clip=web_svg_clip_find(b->s,n,s->clip_path->text,s,&b->t->arena);
-    if(kind==1){x->inner=BOX_REPLACED;x->bfc=1;if(n->local_name==LXB_TAG_SVG)x->svg=web_svg_build(b->s,n,s,&b->t->arena,b->t->host);if(n->local_name==LXB_TAG_VIDEO||n->local_name==LXB_TAG_AUDIO){const css_context_t *q=css_styler_context(b->s);if(q->shadow&&q->shadow(n))children(b,x,n,s);}goto out;} /* the buttons of a player */
+    if(kind==1){x->inner=BOX_REPLACED;x->bfc=1;if(n->local_name==LXB_TAG_SVG)x->svg=web_tree_drawing(b->t,n,s);if(n->local_name==LXB_TAG_VIDEO||n->local_name==LXB_TAG_AUDIO){const css_context_t *q=css_styler_context(b->s);if(q->shadow&&q->shadow(n))children(b,x,n,s);}goto out;} /* the buttons of a player */
     if(kind==2){size_t m;const char *alt=css_attr(n,n->local_name==LXB_TAG_IMG?"alt":"value",&m);if(x->is_inline&&s->display==CSS_D_INLINE)x->inner=BOX_INLINE;text_box(b,x,s,NULL,alt,m);x->bfc=(uint8_t)makes_bfc(x);goto out;}
     x->control=(uint8_t)control_of(n);
     if(x->control){
@@ -295,7 +324,7 @@ static void element(build_t *b,web_box_t *parent,const lxb_dom_node_t *n,const c
         if(x->control!=CONTROL_BUTTON&&x->control!=CONTROL_LIST){
             x->inner=BOX_REPLACED;x->bfc=1;
             if(x->control==CONTROL_SELECT||x->control==CONTROL_FILE||x->control==CONTROL_DATE){size_t m;x->text=control_label(b,n,x->control,&m);x->length=(uint32_t)m;}
-            if(x->control==CONTROL_TEXT||x->control==CONTROL_TEXTAREA)x->extra_style=css_styler_style(b->s,n,CSS_PE_PLACEHOLDER,s,NULL,0,&b->t->arena);
+            if(x->control==CONTROL_TEXT||x->control==CONTROL_TEXTAREA)x->extra_style=style_of(b,n,CSS_PE_PLACEHOLDER,s);
             goto out;
         }
         x->bfc=1;
@@ -308,7 +337,7 @@ static void element(build_t *b,web_box_t *parent,const lxb_dom_node_t *n,const c
     x->bfc=(uint8_t)makes_bfc(x);
     if(s->content_visibility==2&&x->inner!=BOX_INLINE){x->bfc=1;goto out;}
     if(s->display==CSS_D_LIST_ITEM){
-        css_style_t *m=css_styler_style(b->s,n,CSS_PE_MARKER,s,NULL,0,&b->t->arena);char number[72]="";const char *text=NULL;
+        css_style_t *m=style_of(b,n,CSS_PE_MARKER,s);char number[72]="";const char *text=NULL;
         x->list_item=1;
         if(m&&m->content_kind){
             if(m->content_kind==2){web_box_t *hold=web_box_new(b->t,BOX_INLINE,m,NULL);if(hold){generated(b,hold,m,n);if(hold->first)text=hold->first->text;if(text)text=web_arena_strndup(&b->t->arena,text,hold->first->length);}}
@@ -514,10 +543,10 @@ static void normalize(build_t *b,web_box_t *p){
     }
     if(p->lines_only&&p->inner!=BOX_INLINE){space_t st={.space=1};spaces(b,p->first,&st);}
 }
-web_tree_t *web_tree_build(css_styler_t *s,const lxb_dom_node_t *root,const web_host_t *host,float width,float height){
+web_tree_t *web_tree_build(css_styler_t *s,css_reuse_t *reuse,const lxb_dom_node_t *root,const web_host_t *host,float width,float height){
     web_tree_t *t=calloc(1,sizeof(*t));if(!t)return NULL;
-    t->host=host;t->styler=s;t->old=root->owner_document->compat_mode==LXB_DOM_DOCUMENT_CMODE_QUIRKS?2:root->owner_document->compat_mode==LXB_DOM_DOCUMENT_CMODE_LIMITED_QUIRKS;t->above=css_styler_context(s)->state.above;t->width=width;t->height=height;t->arena.limit=512u<<20;
-    build_t b={.t=t,.s=s};css_style_t *page=WEB_NEW(&t->arena,css_style_t);
+    t->host=host;t->styler=s;t->reuse=reuse;t->old=root->owner_document->compat_mode==LXB_DOM_DOCUMENT_CMODE_QUIRKS?2:root->owner_document->compat_mode==LXB_DOM_DOCUMENT_CMODE_LIMITED_QUIRKS;t->above=css_styler_context(s)->state.above;t->width=width;t->height=height;t->arena.limit=512u<<20;
+    build_t b={.t=t,.s=s};css_style_t *page=reuse?css_reuse_root(reuse):WEB_NEW(&t->arena,css_style_t);
     if(page){*page=*css_styler_initial(s);page->em_parent=0;page->display=CSS_D_BLOCK;for(int i=0;i<4;i++)page->border_width[i]=0;page->outline_width=0;t->root=web_box_new(t,BOX_FLOW,page,NULL);}
     if(!t->root){web_tree_free(t);return NULL;}
     t->root->bfc=1;t->root->is_root=1;if(root)element(&b,t->root,root,page);

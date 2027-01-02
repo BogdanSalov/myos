@@ -69,7 +69,7 @@ void web_parser_go(web_page_t *p){
         }
         async_ready(p);if(p->parser==q)web_frames_tell(p);
         if(p->parser!=q)return;
-        if(q->at>=q->size&&q->open){p->collecting=1;lxb_html_document_parse_chunk_end(p->document);p->collecting=0;q->open=0;web_page_take(p);web_page_dirty(p,WEB_DIRTY_TREE);continue;}
+        if(q->at>=q->size&&q->open){p->collecting=1;lxb_html_document_parse_chunk_end(p->document);p->collecting=0;q->open=0;web_page_take(p);web_page_dirty(p,WEB_DIRTY_BOXES);continue;}
         if(!q->open){q->busy=0;finish(p);return;}
         /* Up to the end of the next script. */
         size_t end=q->size;
@@ -79,7 +79,7 @@ void web_parser_go(web_page_t *p){
             i=(size_t)(s-q->text)+1;
         }
         size_t from=q->at;q->at=end;feed(p,q->text+from,end-from);
-        web_parser_took(p);web_page_dirty(p,WEB_DIRTY_TREE);
+        web_parser_took(p);web_page_dirty(p,WEB_DIRTY_BOXES);
         if(web_clock()-began>25){later(p);break;}
     }
     q->busy=0;
@@ -109,7 +109,7 @@ void web_parser_write(web_page_t *p,const char *text,size_t n){
         if(b)break;
         size_t stop=q->size-rest,end=stop;
         for(size_t i=q->at;i+8<stop;i++)if(q->text[i]=='<'&&q->text[i+1]=='/'&&!strncasecmp(q->text+i+2,"script",6)){const char *e=memchr(q->text+i,'>',stop-i);if(e)end=(size_t)(e-q->text)+1;break;}
-        size_t from=q->at;q->at=end;feed(p,q->text+from,end-from);web_parser_took(p);web_page_dirty(p,WEB_DIRTY_TREE);
+        size_t from=q->at;q->at=end;feed(p,q->text+from,end-from);web_parser_took(p);web_page_dirty(p,WEB_DIRTY_BOXES);
         rest=rest<q->size-q->at?rest:q->size-q->at;
     }
     q->depth--;

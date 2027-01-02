@@ -92,7 +92,7 @@ GET(get_data){ME;return is_text(me)?text_value(c,&((lxb_dom_character_data_t *)m
 static void text_set(web_page_t *p,web_node_t *me,const char *t,size_t k){
     lxb_dom_character_data_t *d=(lxb_dom_character_data_t *)me;char *old=web_script_watches(p)?strndup((const char *)d->data.data,d->data.length):NULL;
     lxb_dom_character_data_replace(d,(const lxb_char_t *)t,k,0,d->data.length);d->data.length=k;if(d->data.data)d->data.data[k]=0;
-    web_page_changed(p,me,2);if(old)web_script_changed(p,me,2,NULL,old,NULL,NULL,NULL,NULL);
+    web_page_text_changed(p,me);if(old)web_script_changed(p,me,2,NULL,old,NULL,NULL,NULL,NULL);
     free(old);
 }
 SET(set_data){ME;if(!is_text(me))return JS_UNDEFINED;size_t k;const char *t=JS_IsNull(v)?strdup(""):web_str(c,v,&k);if(!t)return JS_EXCEPTION;if(JS_IsNull(v)){text_set(p,me,"",0);free((char *)(uintptr_t)t);return JS_UNDEFINED;}text_set(p,me,t,k);JS_FreeCString(c,t);DONE(JS_UNDEFINED);}
@@ -446,7 +446,7 @@ FN(new_document){
     }
     JS_FreeCString(c,t);return web_wrap(c,(web_node_t *)d);
 }
-FN(attach_shadow){WEB_SCRIPT(c);NODE_ARG(0,me);web_extra_t *e=web_extra(me);if(!e)return JS_ThrowOutOfMemory(c);if(e->shadow)return web_dom_error(c,"NotSupportedError","The element has a shadow root already");web_node_t *r=web_shadow_attach(page_of(me),me);if(!r)return JS_ThrowOutOfMemory(c);web_page_changed(page_of(me),me,0);return web_wrap(c,r);}
+FN(attach_shadow){WEB_SCRIPT(c);NODE_ARG(0,me);web_extra_t *e=web_extra(me);if(!e)return JS_ThrowOutOfMemory(c);if(e->shadow)return web_dom_error(c,"NotSupportedError","The element has a shadow root already");web_node_t *r=web_shadow_attach(page_of(me),me);if(!r)return JS_ThrowOutOfMemory(c);page_of(me)->version++;return web_wrap(c,r);}
 FN(top_layer){WEB_SCRIPT(c);NODE_ARG(0,me);int how=0;if(n<2){web_extra_t *e=web_extra_of(me);return JS_NewInt32(c,e?e->top:0);}JS_ToInt32(c,&how,a[1]);web_top_set(page_of(me),me,how);return JS_UNDEFINED;} /* (element, 1 popover, 2 modal, 0 out of it) */
 FN(slot_of){WEB_SCRIPT(c);NODE_ARG(0,me);return web_wrap(c,(web_node_t *)(uintptr_t)web_slot_of(me));}
 FN(shadow_of){WEB_SCRIPT(c);NODE_ARG(0,me);web_extra_t *e=web_extra_of(me);return web_wrap(c,e?e->shadow:NULL);}
