@@ -219,7 +219,8 @@ static int replaced(build_t *b,web_box_t *k,const lxb_dom_node_t *n){
     }
     default:return 0;
     }
-    if(h->natural&&h->natural(h->ctx,n,NULL,&w,&ht)&&(w>0||ht>0)){k->nat_w=w;k->nat_h=ht;k->has_natural=3;if(ht>0&&w>0)k->ratio=w/ht;}
+    int is=h->natural?h->natural(h->ctx,n,NULL,&w,&ht):0;
+    if(is&&(w>0||ht>0)){k->nat_w=w;k->nat_h=ht;k->has_natural=3;if(ht>0&&w>0&&is==1)k->ratio=w/ht;}
     else if(n->local_name==LXB_TAG_CANVAS){
         w=attribute_number(n,"width");ht=attribute_number(n,"height");k->nat_w=w<0?300:w;k->nat_h=ht<0?150:ht;k->has_natural=3;if(k->nat_h>0)k->ratio=k->nat_w/k->nat_h;
     }else if(n->local_name==LXB_TAG_VIDEO){k->nat_w=300;k->nat_h=150;k->has_natural=3;k->ratio=2;}

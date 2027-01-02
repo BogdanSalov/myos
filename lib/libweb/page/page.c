@@ -250,6 +250,7 @@ static int natural_node(void *x,const web_node_t *n,const char *url,float *w,flo
     if(!e||!e->picture_url)return 0;
     web_picture_t *k=p->pictures;while(k&&strcmp(k->url,e->picture_url))k=k->next;
     int ok=size_of(k,w,h,&r);if(ok&&r>0){if(!*w&&!*h){*w=300;*h=300/r;}else if(!*w)*w=*h*r;else if(!*h)*h=*w/r;}
+    if(k&&k->state==2&&web_is(n,LXB_TAG_IMG)&&!css_attr(n,"alt",NULL)){*w=*h=16;return 2;} /* the place of a broken picture nobody describes, as in other browsers */
     return ok;
 }
 static int natural_url(void *x,const char *url,float *w,float *h,float *r){*w=*h=0;return size_of(web_page_picture(x,url,NULL),w,h,r);}

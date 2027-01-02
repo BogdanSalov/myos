@@ -119,7 +119,7 @@ void web_parser_write(web_page_t *p,const char *text,size_t n){
 static void text_ready(void *ctx,web_fetch_t *f,int event){
     item_t *i=ctx;web_page_t *p=f->page;if(event!=WEB_LOAD_DONE)return;
     i->fetch=NULL;i->ready=1;char *type=web_fetch_header(f,"content-type"),*sri=web_attr(i->node,"integrity"),*charset=web_attr(i->node,"charset");
-    int ok=f->status>=200&&f->status<300&&!(type&&(!strncasecmp(type,"image/",6)||!strncasecmp(type,"audio/",6)||!strncasecmp(type,"video/",6)||!strncasecmp(type,"text/csv",8)))&&web_sri_verify(sri,f->body,f->size);
+    int ok=f->status>=200&&f->status<300&&!(type&&(!strncasecmp(type,"image/",6)||!strncasecmp(type,"audio/",6)||!strncasecmp(type,"video/",6)||!strncasecmp(type,"text/csv",8)))&&web_page_cors_of(p,i->node,f)&&web_sri_verify(sri,f->body,f->size);
     if(ok)i->text=web_decode_text(f->body,f->size,type,charset&&*charset?charset:p->charset,&i->size);
     if(!i->text){i->failed=1;if(f->status)p->failed_loads++;web_page_log(p,"error","Cannot load the script %.300s (%d %s)",f->url,f->status,f->error);}
     free(type);free(sri);free(charset);web_parser_go(p);
@@ -153,7 +153,7 @@ int web_script_prepare(web_page_t *p,web_node_t *n,int parsing){
     int async=web_has(n,"async")||(!parsing&&!e->opened); /* opened: async=false was set on an element of a script */
     i->order=(uint8_t)(async?ORDER_ASYNC:!parsing?ORDER_QUEUE:module||(src&&web_has(n,"defer"))?ORDER_DEFER:ORDER_BLOCKING);*end=i;
     if(module)i->graph=web_module_load(p->script,n,i->url?i->url:p->url,i->url?NULL:text,size,graph_ready,i);
-    else if(src){web_load_request_t r={.url=i->url};i->fetch=web_page_fetch(p,&r,WEB_FOR_SCRIPT,text_ready,i);if(!i->fetch){i->ready=i->failed=1;}}
+    else if(src){i->fetch=web_page_fetch_of(p,n,i->url,WEB_FOR_SCRIPT,text_ready,i);if(!i->fetch){i->ready=i->failed=1;}}
     else{i->text=text;i->size=size;text=NULL;i->ready=1;}
     wait=i->order==ORDER_BLOCKING;
 out:
