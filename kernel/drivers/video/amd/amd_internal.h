@@ -238,6 +238,7 @@ int amd_gfx_prepare(amd_gpu_t *gpu);
 int amd_rlc_prepare(amd_gpu_t *gpu);
 void amd_rlc_release(amd_gpu_t *gpu);
 enum amd_hw_status amd_rlc_start(amd_gpu_t *gpu);
+void amd_mec_mqd_init(amd_mec_queue_t *queue);
 int amd_mec_prepare(amd_gpu_t *gpu);
 int amd_mec_configure(amd_gpu_t *gpu,unsigned pipe,unsigned queue,int doorbell);
 void amd_mec_release(amd_gpu_t *gpu);

@@ -18,7 +18,7 @@ int amd_pm4_compute(amd_pm4_t *p,const amd_gpuvm_t *vm,const amd_compute_dispatc
     if(!p || !p->words || p->used>p->capacity || !d || !vm ||
        !d->code_va || (d->code_va&255U) || !d->code_bytes || (d->code_bytes&3U) ||
        !d->vgprs || d->vgprs>256 || !d->sgprs || d->sgprs>104 ||
-       d->lds_bytes>65536 || d->user_count>16 || d->user_count>d->sgprs ||
+       d->lds_bytes>65536 || d->user_count>16 || d->user_count+3>d->sgprs || /* + workgroup IDs */
        !d->fence_value || (d->fence_va&7U) ||
        amd_gpuvm_validate_range(vm,d->code_va,d->code_bytes,AMD_GPUVM_READ|AMD_GPUVM_EXEC)<0 ||
        amd_gpuvm_validate_range(vm,d->fence_va,8,AMD_GPUVM_WRITE)<0)return -1;
