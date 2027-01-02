@@ -42,7 +42,8 @@ use MyOS compositor surfaces, not direct firmware framebuffer writes.
 
 ## AMDGPU transfer backend
 
-Boot with `amdgpu_vulkan=1` to request SDMA bring-up and a fixed GART
+Boot with `amdgpu=on` (or `amdgpu_vulkan=1`, without the screen and the
+boot guard) to request SDMA bring-up and a fixed GART
 transfer pool. A /dev/gpuN node is published only after translated DMA,
 the SDMA boot test and a separate 64 KiB pool transfer/readback pass.
 The library enumerates ready nodes as AMD integrated/discrete devices,

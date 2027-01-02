@@ -25,6 +25,7 @@
 #include <proc/sched.h>
 #include <proc/thread.h>
 #include <proc/mutex.h>
+#include <drivers/amd_gpu.h>
 #include <drivers/rtc.h>
 #include <fs/vfs.h>
 #include <mm/memory.h>
@@ -646,6 +647,7 @@ static uint64_t sys_reboot(uint64_t magic1, uint64_t magic2, uint64_t cmd) {
     if(!subject_privileged(H_SUBJECT_PRIV_POWER))
         return E(EPERM);
     vfs_sync_all(VFS_SYNC_CLEAN);
+    amd_gpu_shutdown();
     if((uint32_t) cmd == LINUX_REBOOT_CMD_POWER_OFF || (uint32_t) cmd == LINUX_REBOOT_CMD_HALT)
         power_off();
     else if((uint32_t) cmd == LINUX_REBOOT_CMD_RESTART)

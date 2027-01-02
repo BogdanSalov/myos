@@ -15,7 +15,7 @@ static int set(amd_gpu_t *g,uint32_t r,uint32_t v) {
 }
 /* Only boot-owned, halted SDMA0 with unused queues and zero pointers.
  * No reset, no doorbells, no IBs, no IRQ dependencies. */
-enum amd_hw_status amd_sdma_execute(amd_gpu_t *g,int verify_boot_pattern) {
+enum amd_hw_status amd_sdma_run_test(amd_gpu_t *g) {
     if(!g || !g->asic || !g->dev || g->hw_unsafe || !amd_dma_healthy(&g->gart.allocator) ||
        g->asic->device!=AMD_DEVICE_LUCIENNE || !g->gart_active || !g->gart.frozen ||
        !g->tmr_owner_verified || !g->tmr.active || !g->sdma_fw_loaded ||
@@ -48,7 +48,7 @@ enum amd_hw_status amd_sdma_execute(amd_gpu_t *g,int verify_boot_pattern) {
         c->base_lo,c->base_hi,c->rptr_addr_hi,c->rptr_addr_lo,
         saved[5]&~4U,saved[6]&~0x10000000U };
     volatile uint32_t *p=t->bo.cpu;
-    if(verify_boot_pattern)p[1024]=p[2048]=0;
+    p[1024]=p[2048]=0;
     p[3072]=p[3074]=p[3075]=0;
     t->attempted=1;
     unsigned touched=0;
@@ -70,9 +70,7 @@ enum amd_hw_status amd_sdma_execute(amd_gpu_t *g,int verify_boot_pattern) {
     unsigned poll=0;
     while(amd_timeout_next(&wait)){
         if(!(poll++&1023U) && !amd_dma_healthy(&g->gart.allocator))goto uncertain;
-        uint32_t fence=p[3072];
-        int v=verify_boot_pattern?amd_sdma_test_result(t):
-            (!fence?0:(fence==t->sequence?1:-1));
+        int v=amd_sdma_test_result(t);
         if(v==1)dma_rmb();
         if(v<0)goto uncertain;
         uint32_t lo,hi;
@@ -105,5 +103,3 @@ uncertain:
     (void)wr(g,AMD_SDMA_RB_CNTL,values[0]);(void)wr(g,AMD_SDMA_F32,f32);
     amd_quarantine(g);return AMD_HW_RESTORE_FAILED;
 }
-
-enum amd_hw_status amd_sdma_run_test(amd_gpu_t *g){return amd_sdma_execute(g,1);}

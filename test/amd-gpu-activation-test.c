@@ -77,6 +77,13 @@ int main(void){
     CHECK(amd_gart_activate(&g)==AMD_HW_READY && g.gart_active && g.gart.frozen);
     CHECK(ctrl(0)==1 && ctrl(1)==1 && tlbs==4);
     CHECK(amd_gart_deactivate(&g)==AMD_HW_READY && !ctrl(0) && !ctrl(1) && !g.gart.frozen);
+    /* VRAM outside the system aperture: it is moved to end one granule after */
+    reset(&g);g.gart_native=1;g.gmc.fb_base=0xf400000000ULL;g.gmc.fb_size=0x20000000;
+    CHECK(amd_gart_activate(&g)==AMD_HW_READY);
+    for(unsigned i=0;i<2;i++)
+        CHECK(*reg(amd_hubs[i]->base,amd_hubs[i]->sys_low)==0x3d0000 &&
+              *reg(amd_hubs[i]->base,amd_hubs[i]->sys_high)==0x3d0800);
+    CHECK(amd_gart_deactivate(&g)==AMD_HW_READY && !*reg(amd_hubs[0]->base,amd_hubs[0]->sys_high));
     reset(&g);CHECK(amd_gart_check(&g)==AMD_HW_READY && !g.gart_active && !g.gart.frozen && tlbs==6);
     CHECK(g.gart_check_restore==AMD_HW_READY && !ctrl(0) && !ctrl(1));
     reset(&g);g.sdma_test.prepared=0;

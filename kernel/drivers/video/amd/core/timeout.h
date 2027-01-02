@@ -7,6 +7,7 @@ typedef struct {
     unsigned remaining;
 } amd_timeout_t;
 uint64_t amd_now_ns(void);
+void amd_wait_relax(unsigned polls);
 static inline amd_timeout_t amd_timeout_start(uint64_t ns, unsigned polls) {
     return (amd_timeout_t){.start=amd_now_ns(),.ns=ns,.remaining=polls};
 }

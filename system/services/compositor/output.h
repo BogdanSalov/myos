@@ -12,6 +12,8 @@ typedef struct compositor_output {
     fb_info_t fb;
     uint8_t *front;             /* backend-owned CPU mapping, if available */
     uint8_t *back;              /* borrowed view of renderer-managed target */
+    uint8_t *shared;            /* memory for the back buffer that the display can
+                                 * copy from by itself; NULL: the renderer's own */
     int fast32;
     frame_clock_t clock;
 } output_t;
@@ -44,6 +46,10 @@ typedef struct {
     void (*close)(output_t *output);
     void (*present)(output_t *output, const uint8_t *source, gui_rect_t r, int full_pitch);
     uint8_t *(*direct_target)(output_t *output);
+    /* Optional, around a frame: before drawing in the back buffer and after
+     * the last present */
+    void (*begin)(output_t *output);
+    void (*end)(output_t *output);
     int (*present_native)(output_t *output,const output_native_image_t *image);
     void (*drain_native)(output_t *output); // retire all scanout references, including on device loss
 } display_backend_t;
@@ -56,7 +62,9 @@ int output_validate_mode(const fb_info_t *mode);
 int output_select(const display_backend_t *backend);
 int output_open(int fd);
 void output_close(void);
+void output_begin(void);
 int output_present(const uint8_t *source, gui_rect_t r, int full_pitch);
+void output_end(void);
 int output_present_native(const output_native_image_t *image);
 unsigned output_capabilities(void);
 void output_drain_native(void);

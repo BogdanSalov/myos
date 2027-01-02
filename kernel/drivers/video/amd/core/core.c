@@ -122,6 +122,10 @@ void amd_gpu_firmware_init(void) {
     int ih_start = 0, sdma_prepare = 0, gart_start = 0, psp_start = 0, gart_check = 0;
     int psp_query = 0, psp_load = 0, tmr_setup = 0, sdma_run = 0, smu_query = 0, gfx_prepare = 0, gfx_load = 0, compute = 0, tmr_cycle = 0;
     int smu_clocks=0,triangle=0,transfer=0;
+    /* amdgpu=on is the mode for daily use, the others are experiments.
+     * force: also after a start that hung the machine. */
+    int force=cmdline_get("amdgpu",arg,sizeof(arg)) && strcmp(arg,"force")==0;
+    int daily=force || (cmdline_get("amdgpu",arg,sizeof(arg)) && strcmp(arg,"on")==0);
     int use_doorbell=cmdline_get("amdgpu_doorbell",arg,sizeof(arg)) && strcmp(arg,"1")==0;
     int force_awake=cmdline_get("amdgpu_power",arg,sizeof(arg)) && strcmp(arg,"awake")==0;
     enum amd_hw_mode mode = AMD_HW_SNAPSHOT;
@@ -162,17 +166,20 @@ void amd_gpu_firmware_init(void) {
     if(cmdline_get("amdgpu_triangle",arg,sizeof(arg)) && strcmp(arg,"1")==0) {
         triangle=1;prepare=force_awake=gfx_load=sdma_prepare=gart_start=psp_start=tmr_setup=1;
     }
-    if(cmdline_get("amdgpu_vulkan",arg,sizeof(arg)) && strcmp(arg,"1")==0){
+    if(daily || (cmdline_get("amdgpu_vulkan",arg,sizeof(arg)) && strcmp(arg,"1")==0)){
         transfer=1;prepare=force_awake=smu_query=smu_clocks=1;
         sdma_prepare=gart_start=psp_start=psp_load=tmr_setup=sdma_run=1;
         ih_start=gart_check=tmr_cycle=0;mode=AMD_HW_SNAPSHOT;
-        printk(KERN_INFO "amdgpu: experimental Vulkan transfer requested\n");
     }
     if(triangle) {
         ih_start=gart_check=tmr_cycle=0;
         mode=AMD_HW_SNAPSHOT;
         printk(KERN_INFO "amdgpu: experimental offscreen graphics triangle requested\n");
     }
+    int guarded=0;
+    for(unsigned i=0;i<gpu_count;i++)
+        guarded|=daily && gpus[i]->asic->device==AMD_DEVICE_LUCIENNE;
+    if(guarded && amd_guard_begin(force)<0)return;
     unsigned transfer_ordinal=0;
     for(unsigned i = 0; i < gpu_count; i++) {
         amd_gpu_t *gpu = gpus[i];
@@ -257,8 +264,14 @@ void amd_gpu_firmware_init(void) {
                     /* An optional SDMA test allocation failure must not prevent
                      * independent PSP/GFX bring-up in maximum mode. */
                     if(maximum && !gpu->hw_unsafe) r = 0;
-                    if(transfer && amd_transfer_prepare(gpu)<0)
-                        printk(KERN_WARNING "amdgpu: Vulkan transfer pool unavailable\n");
+                    if(transfer){
+                        if(amd_sdma_queue_prepare(gpu)<0)
+                            printk(KERN_WARNING "amdgpu: no memory for the copy queue\n");
+                        if(amd_transfer_prepare(gpu)<0)
+                            printk(KERN_WARNING "amdgpu: Vulkan transfer pool unavailable\n");
+                        if(daily && amd_screen_prepare(gpu)<0)
+                            printk(KERN_WARNING "amdgpu: no buffer for the screen\n");
+                    }
                     if((psp_load || tmr_setup) && (maximum || !gfx_load || gpu->gfx_firmware.ready)) {
                         const boot_info_t *boot=get_boot_info();
                         int claim=boot && boot->gpu_tmr.valid ? amd_tmr_claim(gpu,boot) :
@@ -352,7 +365,10 @@ void amd_gpu_firmware_init(void) {
                         amd_hw_status_name(gpu->gfx_load_result),gpu->graphics.ready,gpu->hw_unsafe);
                 }
                 if(transfer){
-                    if(!awake_failed && amd_transfer_publish(gpu,transfer_ordinal)==0)transfer_ordinal++;
+                    enum amd_hw_status q=awake_failed?AMD_HW_UNAVAILABLE:amd_sdma_queue_start(gpu);
+                    printk(KERN_INFO "amdgpu: copy queue: %s\n",amd_hw_status_name(q));
+                    if(q==AMD_HW_READY && daily)(void)amd_screen_publish(gpu);
+                    if(q==AMD_HW_READY && amd_transfer_publish(gpu,transfer_ordinal)==0)transfer_ordinal++;
                     else printk(KERN_WARNING "amdgpu: Vulkan transfer unavailable (requires translated DMA and verified SDMA)\n");
                 }
                 /* GART activation and SDMA preparation require IH inactive.
@@ -369,5 +385,18 @@ void amd_gpu_firmware_init(void) {
         amd_firmware_check(gpu);
         if(mode != AMD_HW_SNAPSHOT)
             amd_hardware_inspect(gpu, mode);
+    }
+    if(guarded)amd_guard_end();
+}
+
+/* The machine goes down: the GPU must not write to memory any more */
+void amd_gpu_shutdown(void) {
+    for(unsigned i = 0; i < gpu_count; i++) {
+        amd_gpu_t *gpu = gpus[i];
+        if(!gpu->gart_active)
+            continue;
+        enum amd_hw_status s = gpu->sdma_queue.active ? amd_sdma_queue_stop(gpu) : AMD_HW_READY;
+        if(pci_disable_busmaster(gpu->dev) < 0 || s != AMD_HW_READY)
+            printk(KERN_WARNING "amdgpu: the GPU was not stopped cleanly (%s)\n", amd_hw_status_name(s));
     }
 }

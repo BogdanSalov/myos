@@ -202,6 +202,11 @@ void amd_inspect_gpu(const amd_gpu_t *gpu, struct props *p) {
         prop_hex(p, "sdma_rptr", gpu->sdma_hw.rptr);
         prop_hex(p, "sdma_wptr", gpu->sdma_hw.wptr);
     }
+    prop_flag(p,"copy_queue",gpu->sdma_queue.active);
+    prop_number(p,"copy_jobs",gpu->sdma_queue.jobs);
+    prop_number(p,"copy_bytes",gpu->sdma_queue.bytes);
+    prop_number(p,"copy_failures",gpu->sdma_queue.failures);
+    prop_flag(p,"screen_copies",gpu->screen.ready && gpu->sdma_queue.active);
     prop_flag(p,"vulkan_transfer_ready",gpu->transfer_ready && !gpu->hw_unsafe);
     prop_flag(p, "sdma_test_prepared", gpu->sdma_test.prepared);
     prop_number(p, "sdma_test_command_bytes", gpu->sdma_test.ring.write*4);

@@ -68,6 +68,13 @@ void output_close(void) {
     opened = 0;
 }
 
+void output_begin(void) {
+    if(opened && backend->begin) backend->begin(&screen);
+}
+void output_end(void) {
+    if(opened && backend->end) backend->end(&screen);
+}
+
 int output_present(const uint8_t *source, gui_rect_t r, int full_pitch) {
     if(!backend->present) return -ENOTSUP;
     /* Also supports in-memory fixtures which supply their own mappings. */

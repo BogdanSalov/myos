@@ -119,7 +119,7 @@ out:
 static const file_ops_t gpu_ops={.open=open_gpu,.close=close_gpu,.ioctl=gpu_ioctl};
 int amd_transfer_publish(amd_gpu_t *g,unsigned ordinal){
     if(!g || !g->transfer_pool.cpu || g->hw_unsafe || g->dma_domain!=AMD_DMA_TRANSLATED ||
-       g->sdma_run_result!=AMD_HW_READY || !g->sdma_test.restored || !g->gart_active ||
+       !g->sdma_queue.active || !g->gart_active ||
        !g->gart.frozen || !g->tmr.active || !amd_dma_healthy(&g->gart.allocator))return -1;
     /* Verify the actual runtime BO path, not merely the boot test BO. */
     uint32_t *src=(uint32_t *)((uint8_t *)g->transfer_pool.cpu+STAGING);

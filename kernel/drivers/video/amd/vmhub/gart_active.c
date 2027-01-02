@@ -31,19 +31,34 @@ static int set(amd_gpu_t *g,const amd_hub_regs_t *h,uint32_t r,uint32_t v) {
         rd(g,h,r,&actual)<0 || actual!=v ? -1:0;
 }
 /* Native system-domain initialization for a posted, idle GPU. Do not
- * change FB/AGP/system aperture, display or other VMID registers.
+ * change FB/AGP, display or other VMID registers.
  * Host invalidation engine 17 is initialized explicitly, not assumed. */
-static void extra_regs(const amd_hub_regs_t *h,uint32_t r[6]){
+static void extra_regs(const amd_hub_regs_t *h,uint32_t r[8]){
     r[0]=h->l2+2; /* L2_CNTL3 */
     r[1]=h->l2+0x17; /* L2_CNTL4 */
     r[2]=h->l2;
     r[3]=h->l1;
     r[4]=h->range17;
     r[5]=h->range17+1;
+    r[6]=h->sys_low;
+    r[7]=h->sys_high;
 }
 static int native_hub(amd_gpu_t *g,const amd_hub_regs_t *h,amd_gart_hub_t *s){
-    uint32_t r[6];extra_regs(h,r);
-    uint32_t v[6]={s->extra[0],s->extra[1],s->extra[2],s->extra[3],0xffffffffU,0x1fU};
+    uint32_t r[8];extra_regs(h,r);
+    uint32_t v[8]={s->extra[0],s->extra[1],s->extra[2],s->extra[3],0xffffffffU,0x1fU,
+        s->extra[6],s->extra[7]};
+    /* VRAM (firmware, TMR, the screen) is reached through the system
+     * aperture. Renoir faults and can hang unless it ends one granule
+     * after VRAM (Linux has the same workaround). */
+    if(g->gmc.fb_size){
+        uint32_t low=(uint32_t)(g->gmc.fb_base>>18);
+        uint32_t high=(uint32_t)((g->gmc.fb_base+g->gmc.fb_size-1)>>18)+1U;
+        if((v[6]&0x3fffffffU)>low || (v[7]&0x3fffffffU)<high){
+            amd_hub_state_t wanted={.agp_bot=1,.sys_low=low,.sys_high=high,.apertures_valid=1};
+            if(!amd_gart_plan_avoids_apertures(&g->gart_plan,&wanted))return -1;
+            v[6]=low;v[7]=high;
+        }
+    }
     /* If firmware already initialized both caches, preserve its setup.
      * Otherwise use GFX9 non-translate-further settings: BANK_SELECT=9,
      * BIGK_FRAGMENT_SIZE=6, virtual PDE/PTE requests, L1 UC/ATC. */
@@ -53,7 +68,9 @@ static int native_hub(amd_gpu_t *g,const amd_hub_regs_t *h,amd_gart_hub_t *s){
         v[2]=(v[2]&~0x03fc0100U)|0x00080003U;
         v[3]=(v[3]&~0x00001838U)|0x00003859U;
     }
-    for(unsigned i=0;i<6;i++){
+    /* The apertures before the TLB that uses them */
+    for(unsigned n=0;n<8;n++){
+        unsigned i=(n+6)&7U;
         if(v[i]==s->extra[i])continue;
         s->extra_mask|=1U<<i;
         if(set(g,h,r[i],v[i])<0)return -1;
@@ -106,9 +123,9 @@ static enum amd_hw_status restore(amd_gpu_t *g) {
         unsigned i=j-1;
         amd_gart_hub_t *s=&g->gart_hubs[i];
         const amd_hub_regs_t *h=amd_hubs[i];
-        uint32_t r[6];extra_regs(h,r);
-        for(unsigned k=6;k;k--){
-            unsigned n=k-1;
+        uint32_t r[8];extra_regs(h,r);
+        for(unsigned k=8;k;k--){
+            unsigned n=(k+5)&7U;
             if(!(s->extra_mask&(1U<<n)))continue;
             if(set(g,h,r[n],s->extra[n])<0)goto failed;
             s->extra_mask&=~(1U<<n);
@@ -166,8 +183,8 @@ enum amd_hw_status amd_gart_activate(amd_gpu_t *g) {
                 return blocked(g,AMD_GART_BLOCK_SNAPSHOT,i,AMD_HW_UNAVAILABLE);
         if(save->saved[6]&1U)return blocked(g,AMD_GART_BLOCK_CONTEXT,i,AMD_HW_BUSY);
         if(g->gart_native){
-            uint32_t er[6];extra_regs(h,er);
-            for(unsigned k=0;k<6;k++)
+            uint32_t er[8];extra_regs(h,er);
+            for(unsigned k=0;k<8;k++)
                 if(rd(g,h,er[k],&save->extra[k])<0 || (k!=4 && save->extra[k]==0xffffffffU))
                     return blocked(g,AMD_GART_BLOCK_SNAPSHOT,i,AMD_HW_UNAVAILABLE);
         }
