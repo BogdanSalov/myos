@@ -52,13 +52,10 @@ static void add_kid(web_scene_t *s,web_layer_t *up,web_layer_t *k){
     uint32_t i=up->kid_count++;while(i&&up->kids[i-1]->z>k->z){up->kids[i]=up->kids[i-1];i--;}
     up->kids[i]=k;if(k->box->style->blend)up->isolate=1;
 }
-static int clips(const web_scene_t *s,const web_box_t *b){
+static int clips(const web_box_t *b){
     const css_style_t *k=b->style;if(b->inner==BOX_INLINE||b->is_root||(k->overflow_x==CSS_OVERFLOW_VISIBLE&&k->overflow_y==CSS_OVERFLOW_VISIBLE&&!(k->contain&1)))return 0;
     if(b->inner==BOX_REPLACED&&!b->control)return 0;
-    /* what html or body say is for the window */
-    if(b->parent==s->tree->root)return 0;
-    if(b->node&&b->node->local_name==LXB_TAG_BODY&&b->parent&&b->parent->parent==s->tree->root&&b->parent->style->overflow_x==CSS_OVERFLOW_VISIBLE&&b->parent->style->overflow_y==CSS_OVERFLOW_VISIBLE)return 0;
-    return 1;
+    return !web_box_of_window(b);
 }
 static void join(float a[4],const float b[4]){if(b[0]<a[0])a[0]=b[0];if(b[1]<a[1])a[1]=b[1];if(b[2]>a[2])a[2]=b[2];if(b[3]>a[3])a[3]=b[3];}
 static void spread(float a[4],const css_style_t *s,float x,float y,float w,float h){ /* with shadows and the outline */
@@ -103,7 +100,7 @@ static void prepare(web_scene_t *s,web_box_t *b,float px,float py,around_t a){
         if(k->position==CSS_STICKY&&!line)b->space=space_new(s,SPACE_STICKY,b->space,b);
         if(mv)b->space=space_move(s,b,NULL);
         b->inside=b->space;
-        if(clips(s,b)){
+        if(clips(b)){
             web_space_node_t *n=space_new(s,SPACE_CLIP,b->space,b);float x=b->ax+b->border[3],y=b->ay+b->border[0],w=b->w-b->border[1]-b->border[3],h=b->h-b->border[0]-b->border[2];
             if(n!=b->space){
                 int cx=k->overflow_x!=CSS_OVERFLOW_VISIBLE||(k->contain&1),cy=k->overflow_y!=CSS_OVERFLOW_VISIBLE||(k->contain&1);
@@ -159,6 +156,7 @@ web_scene_t *web_scene_create(web_tree_t *t,const web_painter_t *p){
 void web_scene_free(web_scene_t *s){if(!s)return;web_arena_free(&s->arena);free(s);}
 int web_box_scrolls(const web_box_t *b,int axis){
     int o=axis?b->style->overflow_y:b->style->overflow_x;if(o!=CSS_OVERFLOW_AUTO&&o!=CSS_OVERFLOW_SCROLL)return 0;
+    if(web_box_of_window(b))return 0;
     return axis?b->scroll_h>b->h-b->border[0]-b->border[2]+0.5f:b->scroll_w>b->w-b->border[1]-b->border[3]+0.5f;
 }
 void web_scene_extent(const web_scene_t *s,float *w,float *h){*w=max_f(s->tree->root->scroll_w,s->width);*h=max_f(s->tree->root->scroll_h,s->height);}

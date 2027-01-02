@@ -87,6 +87,7 @@ void web_box_origin(const web_box_t *,float *x,float *y);
 typedef struct {float x,y,w,h;} web_rect_t;
 int web_tree_rects(const web_tree_t *,const lxb_dom_node_t *,web_rect_t *,int max); /* one for each piece; returns how many there are */
 int web_tree_rect(const web_tree_t *,const lxb_dom_node_t *,web_rect_t *); /* around all of them; 0: the node has no box */
+int web_box_of_window(const web_box_t *); /* overflow of html, or of body when html has none, is for the window: the box itself neither cuts nor scrolls */
 int web_tree_container(void *tree,const lxb_dom_node_t *,const char *name,int axis,float *w,float *h); /* css_context_t.container */
 
 /* ---- between the files of layout/ ---- */

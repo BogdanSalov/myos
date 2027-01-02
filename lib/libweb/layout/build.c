@@ -169,7 +169,7 @@ static int makes_bfc(const web_box_t *b){
     const css_style_t *s=b->style;
     if(b->inner!=BOX_FLOW)return b->inner!=BOX_INLINE&&b->inner!=BOX_TEXT;
     return b->is_inline||b->out||s->float_||(b->parent&&b->parent->is_root)||s->display==CSS_D_FLOW_ROOT||b->control||s->column_count||css_is_len(&s->column_width)||(s->contain&3)||s->container_type||s->display==CSS_D_WEBKIT_BOX||s->column_span||
-        (s->overflow_x!=CSS_OVERFLOW_VISIBLE&&s->overflow_x!=CSS_OVERFLOW_CLIP)||(s->overflow_y!=CSS_OVERFLOW_VISIBLE&&s->overflow_y!=CSS_OVERFLOW_CLIP);
+        (((s->overflow_x!=CSS_OVERFLOW_VISIBLE&&s->overflow_x!=CSS_OVERFLOW_CLIP)||(s->overflow_y!=CSS_OVERFLOW_VISIBLE&&s->overflow_y!=CSS_OVERFLOW_CLIP))&&!web_box_of_window(b));
 }
 static int type_is(const lxb_dom_node_t *n,const char *word){size_t k;const char *v=css_attr(n,"type",&k);return v&&css_word(v,k,word);}
 int web_date_kind(const lxb_dom_node_t *n){

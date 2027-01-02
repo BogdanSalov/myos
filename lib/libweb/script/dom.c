@@ -553,7 +553,7 @@ static JSValue get_box(JSContext *c,JSValueConst self,int what){
 static void scroll_node(web_page_t *p,web_node_t *me,float x,float y){ /* NAN: stays */
     web_page_update(p);int root=me==web_page_root(p)||me==(web_node_t *)p->document||(web_page_quirks(p)&&me==web_page_body(p));
     if(root){x=isnan(x)?p->scroll_x:x;y=isnan(y)?p->scroll_y:y;web_snap(p,web_page_root(p),&x,&y,0);web_page_scroll(p,x,y);return;}
-    web_extra_t *e=web_extra(me);const web_box_t *b=p->tree?web_tree_box(p->tree,me):NULL;if(e&&b&&(b->style->overflow_x||b->style->overflow_y)){x=isnan(x)?e->scroll_x:x;y=isnan(y)?e->scroll_y:y;web_snap(p,me,&x,&y,0);web_page_scroll_box(p,b,x,y);}
+    web_extra_t *e=web_extra(me);const web_box_t *b=p->tree?web_tree_box(p->tree,me):NULL;if(e&&b&&(b->style->overflow_x||b->style->overflow_y)&&!web_box_of_window(b)){x=isnan(x)?e->scroll_x:x;y=isnan(y)?e->scroll_y:y;web_snap(p,me,&x,&y,0);web_page_scroll_box(p,b,x,y);}
 }
 static JSValue set_scroll(JSContext *c,JSValueConst self,JSValueConst v,int what){ELEMENT;double d=web_num(c,v,0);scroll_node(p,me,what==BOX_SCROLL_LEFT?(float)d:NAN,what==BOX_SCROLL_TOP?(float)d:NAN);return JS_UNDEFINED;}
 FN(scroll_to){WEB_SCRIPT(c);NODE_ARG(0,k);scroll_node(page_of(k),k,(float)web_num(c,ARG(1),NAN),(float)web_num(c,ARG(2),NAN));return JS_UNDEFINED;} /* (node, x, y) */
