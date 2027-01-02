@@ -29,6 +29,7 @@ typedef struct {
     uint32_t start,length; uint8_t type,first,last,ellipsis,reversed; /* ellipsis: 1 ends with one, 2 hidden behind it */ uint16_t depth;
 } web_frag_t;
 typedef struct { float y,h,baseline; uint32_t frag,count; uint8_t hidden; } web_line_box_t;
+typedef struct web_columns { struct web_columns *next; float x,y,w,h,gap; int count; } web_columns_t; /* a row of columns, for the lines between them */
 typedef struct { float avail_w,avail_h,force_w,force_h; uint8_t shrink,measure; } web_space_t; /* avail_h, force_*: <0 is unknown or not given; measure: only the size is wanted */
 struct web_box {
     web_box_t *parent,*first,*last,*next,*prev,*same; /* same: the next box of the node */
@@ -50,7 +51,7 @@ struct web_box {
     float nat_w,nat_h,ratio; uint8_t has_natural;
     float min_w,max_w; uint8_t intrinsic_known,registered;
     /* margins after collapsing, for the parent flow */
-    float strut_pos,strut_neg,strut_base,end_pos,end_neg; uint8_t through,strut_known;
+    web_columns_t *columns; float strut_pos,strut_neg,strut_base,end_pos,end_neg; uint8_t through,strut_known;
     struct { web_space_t space; float w,h,baseline; } cache[4]; uint8_t cached,current; web_space_t placed;
     struct web_segments *segments; /* the text of its lines, measured */
     /* tables */

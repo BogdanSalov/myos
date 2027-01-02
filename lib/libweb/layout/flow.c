@@ -360,37 +360,72 @@ static float flow(web_tree_t *t,web_box_t *b,float cw,float ch,web_floats_t *f,f
     return started?max_f(y+pos+neg,0):y;
 }
 /* ---- columns ---- */
+/* All is laid out as one narrow strip first. Then the pieces that stay whole (lines, and blocks
+ * that can't be cut) are dealt to the columns, and every box moves with its first piece. */
+typedef struct { float y0,y1; web_box_t *owner; uint32_t line,lines; float dx,dy; } piece_t; /* owner: whose lines they are, or the block itself (lines 0) */
+typedef struct { web_tree_t *t; piece_t *v; size_t count,capacity; size_t at; } pieces_t;
+static void piece(pieces_t *l,float y0,float y1,web_box_t *k,uint32_t line,uint32_t lines){if(WEB_GROW(l->v,l->capacity,l->count+1)){l->t->failed=1;return;}l->v[l->count++]=(piece_t){.y0=y0,.y1=y1,.owner=k,.line=line,.lines=lines};}
+static int can_cut(const web_box_t *k){return k->inner==BOX_FLOW&&!k->bfc&&!k->is_inline&&!k->out&&!is_float(k)&&!k->style->break_inside&&!k->control&&(k->first||k->line_count);}
+static void line_pieces(pieces_t *l,web_box_t *k,float y){ /* not one line of a paragraph alone */
+    uint32_t n=k->line_count;
+    for(uint32_t i=0;i<n;){uint32_t c=n<4?n:i==0||i==n-2?2:1;if(k->style->break_inside)c=n;const web_line_box_t *a=&k->lines[i],*z=&k->lines[i+c-1];piece(l,y+a->y,y+z->y+z->h,k,i,c);i+=c;}
+}
+static void cut(pieces_t *l,web_box_t *k,float y){ /* y: of its edge */
+    if(k->lines_only){line_pieces(l,k,y);return;}
+    for(web_box_t *c=k->first;c;c=c->next){if(c->out)continue;if(can_cut(c))cut(l,c,y+c->y);else piece(l,y+c->y,y+c->y+c->h,c,0,0);}
+}
+static void deal(pieces_t *l,web_box_t *k,float dx,float dy){ /* moves what is inside; the box has moved by dx, dy already */
+    if(k->lines_only){
+        while(l->at<l->count&&l->v[l->at].owner==k&&l->v[l->at].lines){
+            const piece_t *p=&l->v[l->at++];float x=p->dx-dx,y=p->dy-dy;
+            for(uint32_t i=p->line;i<p->line+p->lines;i++){web_line_box_t *n=&k->lines[i];n->y+=y;for(uint32_t q=n->frag;q<n->frag+n->count;q++){k->frags[q].x+=x;k->frags[q].y+=y;if(k->frags[q].type==FRAG_ATOM){k->frags[q].box->x+=x;k->frags[q].box->y+=y;}}}
+        }
+        return;
+    }
+    for(web_box_t *c=k->first;c;c=c->next){
+        if(c->out)continue;
+        if(l->at>=l->count)return;
+        size_t from=l->at;const piece_t *p=&l->v[from];c->x+=p->dx-dx;c->y+=p->dy-dy;
+        if(p->owner==c&&!p->lines){l->at++;continue;}
+        float top=p->y0,x=p->dx,bottom=p->y1;deal(l,c,x,p->dy);
+        for(size_t i=from;i<l->at&&l->v[i].dx==x;i++)bottom=l->v[i].y1;
+        if(l->at>from&&l->v[l->at-1].dx!=x)c->h=bottom-top; /* the part in the first column */
+    }
+}
+static int fits(const pieces_t *l,size_t from,size_t to,float high,int n){
+    float start=l->v[from].y0;int used=1;
+    for(size_t i=from;i<to;i++)if(l->v[i].y1-start>high+0.01f&&l->v[i].y0>start+0.01f){start=l->v[i].y0;if(++used>n)return 0;}
+    return 1;
+}
 static float columns(web_tree_t *t,web_box_t *b,float cw,float ch){
     const css_style_t *s=b->style;float gap=s->column_gap.t==CSS_NORMAL?s->font_size:css_len(&s->column_gap,cw),want=css_is_len(&s->column_width)?max_f(css_len(&s->column_width,0),1):0;
     int n=s->column_count?s->column_count:1000;if(want>0){int fit=(int)floorf((cw+gap)/(want+gap));n=n<fit?n:fit;}
     if(n<1)n=1;
     float w=(cw-gap*(float)(n-1))/(float)n,pos=0,neg=0;web_floats_t *f=web_floats_new(t);if(!f)return 0;
-    float all=flow(t,b,w,-1,f,0,0,0,0,&pos,&neg);all=max_f(all,web_floats_bottom(f));
-    if(n==1)return all;
-    /* The pieces that stay whole: lines, or the children. */
-    typedef struct {float y0,y1;} piece_t;
-    size_t count=0;for(web_box_t *k=b->first;k;k=k->next)count++;
-    if(b->lines_only)count=b->line_count;
-    piece_t *p=WEB_NEW_N(&t->arena,piece_t,count+1);if(!p)return all;
-    size_t m=0;float oy=content_y(b);
-    if(b->lines_only)for(uint32_t i=0;i<b->line_count;i++)p[m++]=(piece_t){b->lines[i].y-oy,b->lines[i].y+b->lines[i].h-oy};
-    else for(web_box_t *k=b->first;k;k=k->next)p[m++]=(piece_t){k->y-oy,k->y+k->h-oy};
-    float low=all/(float)n,high=all;for(size_t i=0;i<m;i++)if(!b->lines_only||1)low=max_f(low,p[i].y1-p[i].y0);
-    if(ch>=0&&s->column_count==0)low=high=ch;
-    for(int turn=0;turn<24&&high-low>0.5f;turn++){
-        float mid=(low+high)/2,start=0;int used=1;
-        for(size_t i=0;i<m;i++)if(p[i].y1-start>mid+0.01f&&p[i].y0>start+0.01f){start=p[i].y0;used++;}
-        if(used<=n)high=mid;else low=mid;
+    float all=flow(t,b,w,-1,f,0,0,0,0,&pos,&neg);all=max_f(all,web_floats_bottom(f));b->columns=NULL;
+    if(n==1||t->failed)return all;
+    pieces_t l={.t=t};cut(&l,b,0);float oy=content_y(b),y=oy,tallest=0;web_columns_t **tail=&b->columns;
+    for(size_t i=0;i<l.count;){
+        web_box_t *wide=l.v[i].lines?NULL:l.v[i].owner;
+        if(wide&&wide->parent==b&&wide->style->column_span){ /* over all columns */
+            web_space_t sp={.avail_w=cw,.avail_h=-1,.force_w=-1,.force_h=-1};web_layout_box(t,wide,sp);y+=i?wide->margin[0]:0;l.v[i].dx=0;l.v[i].dy=y-l.v[i].y0;y+=wide->h+wide->margin[2];tallest=max_f(tallest,y-oy);i++;continue;
+        }
+        size_t to=i;while(to<l.count){const web_box_t *k=l.v[to].lines?NULL:l.v[to].owner;if(k&&k->parent==b&&k->style->column_span)break;to++;}
+        float top=l.v[i].y0,end=top,low=0;for(size_t k=i;k<to;k++){end=max_f(end,l.v[k].y1);low=max_f(low,l.v[k].y1-l.v[k].y0);}
+        float first=i==0?top-oy:0,high=end-top;low=max_f(low,(end-top)/(float)n); /* the margin of the first block stays */
+        if(ch>=0&&s->column_count==0)low=high=ch;
+        if(fits(&l,i,to,low,n))high=low;
+        for(int turn=0;turn<24&&high-low>0.5f;turn++){float mid=(low+high)/2;if(fits(&l,i,to,mid,n))high=mid;else low=mid;}
+        if(ch>=0)high=min_f(high,max_f(ch-(y-oy),1));
+        float start=top,dx=0,deep=0;int used=1;
+        for(size_t k=i;k<to;k++){
+            if(l.v[k].y1-start>high+0.01f&&l.v[k].y0>start+0.01f){start=l.v[k].y0;dx+=w+gap;used++;first=0;}
+            l.v[k].dx=dx;l.v[k].dy=y+(used==1?first:0)-start;deep=max_f(deep,l.v[k].y1-start+(used==1?first:0));
+        }
+        web_columns_t *c=WEB_NEW(&t->arena,web_columns_t);if(c){*c=(web_columns_t){.x=content_x(b),.y=y,.w=w,.h=deep,.gap=gap,.count=used};*tail=c;tail=&c->next;}
+        y+=deep;tallest=max_f(tallest,y-oy);i=to;
     }
-    float start=0,tallest=0,dx=0;size_t i=0;
-#define STEP(top,bottom) if((bottom)-start>high+0.01f&&(top)>start+0.01f){start=top;dx+=w+gap;}tallest=max_f(tallest,(bottom)-start)
-    if(b->lines_only)for(uint32_t l=0;l<b->line_count;l++){
-        STEP(p[l].y0,p[l].y1);
-        for(uint32_t k=b->lines[l].frag;k<b->lines[l].frag+b->lines[l].count;k++){b->frags[k].x+=dx;b->frags[k].y-=start;if(b->frags[k].type==FRAG_ATOM){b->frags[k].box->x+=dx;b->frags[k].box->y-=start;}}
-        b->lines[l].y-=start;
-    }else for(web_box_t *k=b->first;k;k=k->next,i++){STEP(p[i].y0,p[i].y1);k->x+=dx;k->y-=start;}
-#undef STEP
-    return tallest;
+    l.at=0;deal(&l,b,0,0);free(l.v);return tallest;
 }
 /* ---- absolute boxes ---- */
 static int contains_absolute(const web_box_t *b,int fixed){

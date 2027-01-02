@@ -207,6 +207,15 @@ static void decorate(web_paint_t *p,web_box_t *b){
     use(p,b->space);if(!shown(b)||b->is_root||b==p->s->canvas)return;
     if(b->inner==BOX_CELL&&b->style->empty_cells&&!b->style->border_collapse&&!b->first)return;
     web_draw_box(p,b,b->ax,b->ay,b->w,b->h,1,1,NULL);
+    const css_style_t *s=b->style;
+    if(b->columns&&s->column_rule_style>CSS_LINE_HIDDEN&&s->column_rule_width>0){
+        use(p,b->inside);web_brush_t c=web_brush_color(s->column_rule_color==CSS_CURRENT?s->color:s->column_rule_color);float w=s->column_rule_width;int dots=s->column_rule_style==CSS_LINE_DOTTED,dashes=dots||s->column_rule_style==CSS_LINE_DASHED;
+        for(const web_columns_t *k=b->columns;k;k=k->next)for(int i=1;i<k->count;i++){
+            float x=b->ax+k->x+(k->w+k->gap)*(float)i-k->gap/2-w/2,y=b->ay+k->y,step=dashes?w*(dots?2:5):k->h;
+            web_path_t q={0};for(float at=0;at<k->h&&step>0;at+=step){float h=dashes?w*(dots?1:3):k->h;web_path_rect(&q,x,y+at,w,min_f(h,k->h-at));}
+            web_fill_path(p->to,&p->clip,&q,&p->m,0,&c,WEB_OP_OVER);web_path_free(&q);
+        }
+    }
 }
 static void backgrounds(web_paint_t *p,web_box_t *b){
     for(web_box_t *k=b->first;k;k=k->next){
