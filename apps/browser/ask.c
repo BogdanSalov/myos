@@ -310,7 +310,7 @@ static int ask_select(const web_request_t *r, browser_view_t *v) {
 
 /* ---- the context menu ---- */
 enum { MENU_LINK_OPEN = 1, MENU_LINK_COPY, MENU_LINK_SAVE, MENU_IMAGE_OPEN, MENU_IMAGE_COPY, MENU_IMAGE_SAVE,
-       MENU_BACK, MENU_FORWARD, MENU_RELOAD, MENU_CUT, MENU_COPY, MENU_PASTE, MENU_ALL };
+       MENU_BACK, MENU_FORWARD, MENU_RELOAD, MENU_CUT, MENU_COPY, MENU_PASTE, MENU_ALL, MENU_PRINT };
 
 static struct { browser_tab_t *tab; char *link, *image; } menu_for;
 
@@ -340,6 +340,7 @@ static void menu_command(int id, void *data) {
     case MENU_CUT: web_view_do(t->page, WEB_DO_CUT); break;
     case MENU_COPY: web_view_do(t->page, WEB_DO_COPY); break;
     case MENU_PASTE: paste(t); break;
+    case MENU_PRINT: web_view_do(t->page, WEB_DO_PRINT); break;
     case MENU_ALL: web_view_do(t->page, WEB_DO_SELECT_ALL); break;
     }
 }
@@ -375,6 +376,7 @@ static void open_menu(browser_tab_t *t, web_request_t *r, browser_view_t *v) {
             items[n++] = (gui_menu_item_t){"Back", "Alt+Left", MENU_BACK, t->state.can_back ? 0 : GUI_MENU_DISABLED};
             items[n++] = (gui_menu_item_t){"Forward", "Alt+Right", MENU_FORWARD, t->state.can_forward ? 0 : GUI_MENU_DISABLED};
             items[n++] = (gui_menu_item_t){"Reload", "Ctrl+R", MENU_RELOAD, 0};
+            items[n++] = (gui_menu_item_t){"Print to PDF...", "Ctrl+P", MENU_PRINT, 0};
             items[n++] = (gui_menu_item_t)GUI_MENU_SEP;
         }
         items[n++] = (gui_menu_item_t){"Copy", "Ctrl+C", MENU_COPY, text ? 0 : GUI_MENU_DISABLED};

@@ -128,7 +128,7 @@ X(TABLE_LAYOUT,"table-layout",0,KW,"auto|fixed") X(VERTICAL_ALIGN,"vertical-alig
 X(DECORATION_LINE,"text-decoration-line",0,DECORATION,0) X(DECORATION_STYLE,"text-decoration-style",0,KW,"solid|double|dotted|dashed|wavy") X(DECORATION_COLOR,"text-decoration-color",0,COLOR,0) X(DECORATION_THICKNESS,"text-decoration-thickness",0,LEN_AUTO,0) \
 X(OBJECT_FIT,"object-fit",0,KW,"fill|contain|cover|none|scale-down") X(OBJECT_POSITION,"object-position",0,POSITIONS,0) X(ASPECT_RATIO,"aspect-ratio",0,RATIO,0) \
 X(CONTENT,"content",0,CONTENT,0) X(COUNTER_RESET,"counter-reset",0,COUNTER,0) X(COUNTER_SET,"counter-set",0,COUNTER,0) X(COUNTER_INCREMENT,"counter-increment",0,COUNTER,0) X(LINE_CLAMP,"-webkit-line-clamp",0,CLAMP,0) X(BOX_ORIENT,"-webkit-box-orient",0,KW,"horizontal|vertical|inline-axis|block-axis") \
-X(COLUMN_COUNT,"column-count",0,INT_AUTO,0) X(COLUMN_WIDTH,"column-width",0,LEN_AUTO,0) X(COLUMN_RULE_WIDTH,"column-rule-width",0,LINE_WIDTH,0) X(COLUMN_RULE_STYLE,"column-rule-style",0,KW,CSS_LINE_WORDS) X(COLUMN_RULE_COLOR,"column-rule-color",0,COLOR,0) X(COLUMN_SPAN,"column-span",0,KW,"none|all") X(BREAK_INSIDE,"break-inside",0,KW,"auto|avoid|avoid-column|avoid-page") \
+X(BREAK_BEFORE,"break-before",0,KW,"auto|avoid|always|page|left|right|recto|verso") X(BREAK_AFTER,"break-after",0,KW,"auto|avoid|always|page|left|right|recto|verso") X(COLUMN_COUNT,"column-count",0,INT_AUTO,0) X(COLUMN_WIDTH,"column-width",0,LEN_AUTO,0) X(COLUMN_RULE_WIDTH,"column-rule-width",0,LINE_WIDTH,0) X(COLUMN_RULE_STYLE,"column-rule-style",0,KW,CSS_LINE_WORDS) X(COLUMN_RULE_COLOR,"column-rule-color",0,COLOR,0) X(COLUMN_SPAN,"column-span",0,KW,"none|all") X(BREAK_INSIDE,"break-inside",0,KW,"auto|avoid|avoid-column|avoid-page") \
 X(TRANSITION,"transition",0,TRANSITION,0) X(ANIMATION,"animation",0,ANIMATION,0) \
 X(APPEARANCE,"appearance",0,KW,"auto|none|button|textfield|searchfield|checkbox|radio|menulist|menulist-button|textarea|listbox|meter|progress-bar") \
 X(STOP_COLOR,"stop-color",0,COLOR,0) X(STOP_OPACITY,"stop-opacity",0,ALPHA,0) X(VECTOR_EFFECT,"vector-effect",0,KW,"none|non-scaling-stroke") \
@@ -177,7 +177,7 @@ typedef struct css_style {
     /* not inherited */
     uint8_t display,position,float_,clear,box_sizing,overflow_x,overflow_y,z_set,order_set;
     uint8_t flex_direction,flex_wrap,justify_content,align_items,align_content,align_self,justify_items,justify_self;
-    uint8_t table_layout,vertical_align,text_overflow,decoration_line,decoration_style,object_fit,grid_flow,appearance,isolation,blend,will_change,box_orient,scrollbar_width,scroll_behavior,resize,unicode_bidi,break_inside,column_span,container_type,contain,column_rule_style;
+    uint8_t table_layout,vertical_align,text_overflow,decoration_line,decoration_style,object_fit,grid_flow,appearance,isolation,blend,will_change,box_orient,scrollbar_width,scroll_behavior,resize,unicode_bidi,break_inside,break_before,break_after,column_span,container_type,contain,column_rule_style;
     uint8_t border_style[4],outline_style;
     int z_index,order,line_clamp,column_count;
     css_len_t inset[4],width,height,min_width,min_height,max_width,max_height,margin[4],padding[4];

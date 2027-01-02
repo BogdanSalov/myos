@@ -90,6 +90,7 @@ typedef struct web_picture {
 } web_picture_t;
 /* moves.c: pictures with several frames */
 struct web_moves *web_moves_start(const uint8_t *,size_t,web_image_t *); void web_moves_free(struct web_moves *); void web_moves_seen(struct web_moves *,const web_node_t *); double web_moves_next(const web_page_t *); void web_moves_tick(web_page_t *,double now); int web_moves_area(web_page_t *,web_rect_t *,int any);
+void web_page_print(web_page_t *); void web_page_print_later(web_page_t *); /* print.c: asks the program to keep a PDF, when the page is loaded; later: it is now */
 web_picture_t *web_page_picture(web_page_t *,const char *url,web_node_t *waits); /* starts a load when it is new */
 void web_pictures_ready(void *page); void web_img_start(web_page_t *,web_node_t *); void web_img_near(web_page_t *,web_node_t *); /* an image with loading=lazy comes into view */
 void web_page_declare_fonts(web_page_t *); void web_page_want_fonts(web_page_t *); void web_page_faces_free(web_page_t *); void web_page_loads_free(web_page_t *);
@@ -100,7 +101,7 @@ enum { WEB_DIRTY_PAINT=1, WEB_DIRTY_TREE=2, WEB_DIRTY_SHEETS=4, WEB_DIRTY_MEDIA=
 typedef struct { const web_node_t *node; uint32_t at; } web_point_t; /* a text node and a byte of it, or an element and a child */
 struct web_page {
     web_view_t *view; web_engine_t *engine; web_page_t *up,*frames,*next_frame; web_node_t *frame_node; /* of an iframe */
-    char *url,*base,*referrer,*type,*charset; int status; uint8_t local,closing,loaded,interactive,painted,quirks,scripts,activated;
+    char *url,*base,*referrer,*type,*charset; int status; uint8_t local,closing,loaded,interactive,painted,quirks,scripts,activated,printing;
     lxb_html_document_t *document; lxb_html_parser_t *fragments; struct web_parser *parser; web_csp_t csp;
     web_fetch_t *fetches; web_sheet_t *sheets; int waiting_sheets,waiting_other; /* others: what holds back the load event */
     web_picture_t *pictures; struct web_trash { struct web_trash *next; css_sheet_t *sheet; } *trash;

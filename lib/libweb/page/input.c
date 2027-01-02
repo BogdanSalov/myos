@@ -427,6 +427,7 @@ void web_input_text(web_page_t *p,const char *text){
     else if(edits_page(n))web_edit_text(p,n,text);
 }
 void web_input_do(web_page_t *p,int c){
+    if(c==WEB_DO_PRINT){web_page_print(p);return;}
     if(c==WEB_DO_LEAVE_FULLSCREEN){web_fullscreen_leave(p);return;}
     p=focused_page(p);web_node_t *n=p->focus;int field=n&&web_field_editable(n);web_field_t *f=field?web_field(n):NULL;
     if(c==WEB_DO_SELECT_ALL){

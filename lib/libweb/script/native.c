@@ -107,6 +107,7 @@ FN(dialog){ /* (0 alert, 1 confirm, 2 prompt, text, default) */
 }
 FN(copy){WEB_SCRIPT(c);TEXT(0,t);web_request_t r={.kind=WEB_ASK_COPY,.text=t};web_view_ask(p->view,&r,NULL,NULL);free(t);return JS_UNDEFINED;}
 FN(open_tab){WEB_SCRIPT(c);TEXT(0,t);char *u=web_url_resolve(p->base,t);free(t);if(u){web_request_t r={.kind=WEB_ASK_OPEN,.url=u};web_view_ask(p->view,&r,NULL,NULL);}free(u);return JS_UNDEFINED;}
+FN(print_page){WEB_SCRIPT(c);web_page_print(p);return JS_UNDEFINED;}
 FN(close_tab){WEB_SCRIPT(c);web_request_t r={.kind=WEB_ASK_CLOSE};web_view_ask(p->view,&r,NULL,NULL);return JS_UNDEFINED;}
 /* ---- forms ---- */
 #define NODE(i,name) web_node_t *name=web_node_of(ARG(i));if(!name)return JS_ThrowTypeError(c,"The argument is not a node");WEB_SCRIPT(c);p=name->owner_document->user
@@ -279,7 +280,7 @@ FN(collect){(void)self;JS_RunGC(JS_GetRuntime(c));return JS_UNDEFINED;}
 static const JSCFunctionListEntry own[]={
     JS_CFUNC_DEF("now",0,now),JS_CFUNC_DEF("task",2,task),JS_CFUNC_DEF("caller",0,caller),JS_CFUNC_DEF("targetOf",1,target_of),JS_CFUNC_DEF("frameElement",0,frame_element),JS_CFUNC_DEF("windowName",1,window_name),JS_CFUNC_DEF("timer",4,timer),JS_CFUNC_DEF("clear",1,clear),JS_CFUNC_DEF("wantFrame",0,want_frame),JS_CFUNC_DEF("wantObserve",0,want_observe),JS_CFUNC_DEF("log",2,console),JS_CFUNC_DEF("info",1,info),
     JS_CFUNC_DEF("resolve",2,resolve),JS_CFUNC_DEF("split",1,split),JS_CFUNC_DEF("cookie",0,cookie),JS_CFUNC_DEF("setCookie",1,set_cookie),JS_CFUNC_DEF("navigate",3,navigate),JS_CFUNC_DEF("reload",0,reload),JS_CFUNC_DEF("step",1,step),JS_CFUNC_DEF("pushState",3,push_state),JS_CFUNC_DEF("write",1,write_text),JS_CFUNC_DEF("reopen",0,reopen),
-    JS_CFUNC_DEF("dialog",3,dialog),JS_CFUNC_DEF("copy",1,copy),JS_CFUNC_DEF("openTab",1,open_tab),JS_CFUNC_DEF("closeTab",0,close_tab),
+    JS_CFUNC_DEF("dialog",3,dialog),JS_CFUNC_DEF("copy",1,copy),JS_CFUNC_DEF("openTab",1,open_tab),JS_CFUNC_DEF("closeTab",0,close_tab),JS_CFUNC_DEF("print",0,print_page),
     JS_CFUNC_DEF("value",1,value),JS_CFUNC_DEF("setValue",2,set_value),JS_CFUNC_DEF("checked",1,checked),JS_CFUNC_DEF("check",2,check),JS_CFUNC_DEF("mixed",1,mixed),JS_CFUNC_DEF("optionOn",1,option_on),JS_CFUNC_DEF("choose",3,choose),JS_CFUNC_DEF("chosen",1,chosen),JS_CFUNC_DEF("formOf",1,form_of),JS_CFUNC_DEF("submit",3,submit),JS_CFUNC_DEF("reset",1,reset),
     JS_CFUNC_DEF("problem",1,problem),JS_CFUNC_DEF("customError",2,custom_error),JS_CFUNC_DEF("disabled",1,disabled),JS_CFUNC_DEF("fieldRange",1,field_range),JS_CFUNC_DEF("formData",2,form_data),JS_CFUNC_DEF("files",1,files),JS_CFUNC_DEF("readFile",1,read_file),JS_CFUNC_DEF("picture",1,picture),JS_CFUNC_DEF("parsed",1,parsed),JS_CFUNC_DEF("opened",1,opened),
     JS_CFUNC_DEF("windowId",1,window_id),JS_CFUNC_DEF("windowOf",1,window_of),JS_CFUNC_DEF("frameIds",0,frame_numbers),JS_CFUNC_DEF("post",3,post),JS_CFUNC_DEF("compile",4,compile),

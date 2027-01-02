@@ -37,7 +37,7 @@ static gui_button_t back_button, forward_button, reload_button, menu_button;
 static char address_text[2048], find_text[128], status_text[256], said[256], detail_text[32];
 
 enum { CMD_NEW = 100, CMD_CLOSE, CMD_OPEN, CMD_QUIT, CMD_BACK, CMD_FORWARD, CMD_RELOAD, CMD_RELOAD_ALL, CMD_STOP,
-       CMD_ADDRESS, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_OFF, CMD_SCRIPTS, CMD_FIND, CMD_FIND_NEXT, CMD_FIND_BACK,
+       CMD_ADDRESS, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_OFF, CMD_SCRIPTS, CMD_PRINT, CMD_FIND, CMD_FIND_NEXT, CMD_FIND_BACK,
        CMD_FIND_CLOSE, CMD_NEXT_TAB, CMD_LAST_TAB };
 
 browser_tab_t *browser_tab(void) { return count ? pages[active] : NULL; }
@@ -392,6 +392,7 @@ static void command(int id, void *data) {
         save_settings();
         web_view_reload(t->page, 0);
         break;
+    case CMD_PRINT: web_view_do(t->page, WEB_DO_PRINT); break;
     case CMD_FIND:
         gui_widget_set_hidden(&find.widget, 0);
         gui_widget_focus(&browser_widgets, &find.widget);
@@ -419,6 +420,7 @@ static void main_menu(void *unused) {
         {"New tab", "Ctrl+T", CMD_NEW, 0}, {"Close tab", "Ctrl+W", CMD_CLOSE, 0},
         {"Open file", "Ctrl+O", CMD_OPEN, 0}, GUI_MENU_SEP,
         {"Reload", "Ctrl+R", CMD_RELOAD, 0}, {"Stop", "Esc", CMD_STOP, 0}, {"Find in page", "Ctrl+F", CMD_FIND, 0},
+        {"Print to PDF...", "Ctrl+P", CMD_PRINT, 0},
         {"Zoom in", "Ctrl++", CMD_ZOOM_IN, 0}, {"Zoom out", "Ctrl+-", CMD_ZOOM_OUT, 0}, {"Actual size", "Ctrl+0", CMD_ZOOM_OFF, 0},
         GUI_MENU_SEP, {"JavaScript", NULL, CMD_SCRIPTS, 0}, GUI_MENU_SEP,
         {"Exit", "Ctrl+Q", CMD_QUIT, 0}
@@ -449,6 +451,7 @@ static int shortcut(gui_widget_t *w, const gui_event_t *e, unsigned phase, void 
         case KC_Q: id = CMD_QUIT; break;
         case KC_L: id = CMD_ADDRESS; break;
         case KC_R: id = shift ? CMD_RELOAD_ALL : CMD_RELOAD; break;
+        case KC_P: id = CMD_PRINT; break;
         case KC_F: id = CMD_FIND; break;
         case KC_G: id = shift ? CMD_FIND_BACK : CMD_FIND_NEXT; break;
         case KC_0: case KC_KP0: id = CMD_ZOOM_OFF; break;

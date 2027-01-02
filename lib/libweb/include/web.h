@@ -51,7 +51,7 @@ void web_view_wheel(web_view_t *,int x,int y,float dx,float dy,unsigned mods); /
 void web_view_key(web_view_t *,int down,const char *key,const char *code,const char *text,unsigned mods,int repeat);
 void web_view_paste(web_view_t *,const char *text);
 void web_view_focus(web_view_t *,int focused);
-enum { WEB_DO_COPY, WEB_DO_CUT, WEB_DO_SELECT_ALL, WEB_DO_UNDO, WEB_DO_REDO, WEB_DO_LEAVE_FULLSCREEN };
+enum { WEB_DO_COPY, WEB_DO_CUT, WEB_DO_SELECT_ALL, WEB_DO_UNDO, WEB_DO_REDO, WEB_DO_LEAVE_FULLSCREEN, WEB_DO_PRINT }; /* print: WEB_ASK_DOWNLOAD comes with a PDF */
 void web_view_do(web_view_t *,int command);
 void web_view_find(web_view_t *,const char *text,int backwards); /* the next place; NULL: no more */
 

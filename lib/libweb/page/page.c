@@ -10,7 +10,7 @@
 #include <strings.h>
 
 /* ---- nodes ---- */
-css_media_t web_page_media(const web_page_t *p){return (css_media_t){.width=p->width,.height=p->height,.dppx=p->scale,.scripting=p->script!=NULL};}
+css_media_t web_page_media(const web_page_t *p){return (css_media_t){.width=p->width,.height=p->height,.dppx=p->scale,.scripting=p->script!=NULL,.print=p->printing==2};}
 web_extra_t *web_extra(web_node_t *n){
     if(n->user)return n->user;
     web_page_t *p=n->type==LXB_DOM_NODE_TYPE_DOCUMENT?((lxb_dom_document_t *)n)->user:n->owner_document->user;if(WEB_GROW(p->extras,p->extra_capacity,p->extra_count+1))return NULL;
@@ -299,7 +299,7 @@ void web_page_reopen(web_page_t *p){
     char *none=calloc(1,1);if(none)web_parser_restart(p,none);
 }
 static void event_load(web_page_t *p){
-    p->loaded=1;web_event(p,(web_node_t *)p->document,"-complete",0);web_event(p,NULL,"load",0);web_event(p,NULL,"pageshow",0);web_view_changed(p->view);
+    p->loaded=1;web_event(p,(web_node_t *)p->document,"-complete",0);web_event(p,NULL,"load",0);web_event(p,NULL,"pageshow",0);web_page_print_later(p);web_view_changed(p->view);
     if(p->autofocus&&!p->focus&&web_connected(p,p->autofocus)){web_page_update(p);web_page_focus(p,p->autofocus,1);}
     if(p->up){web_page_t *u=p->up;if(u->waiting_other>0)u->waiting_other--;if(p->frame_node)web_event(u,p->frame_node,"load",0);web_page_check_load(u);}
 }
