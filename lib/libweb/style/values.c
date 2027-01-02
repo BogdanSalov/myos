@@ -177,7 +177,7 @@ static int url_value(web_arena_t *a,const char *s,size_t n,const char *base,css_
     char *raw=css_dup(a,s,n);if(!raw)return 0;
     img->type=CSS_IMG_URL;
     if(!strncasecmp(raw,"data:",5)||raw[0]=='#'){img->url=raw;return 1;}
-    char *full=web_url(base,raw);
+    char *full=web_url_resolve(base,raw);
     img->url=full?web_arena_strndup(a,full,strlen(full)):raw;free(full);
     return img->url!=NULL;
 }
@@ -283,6 +283,15 @@ static int filters(css_cur_t *c,const css_env_t *e,web_arena_t *a,const void **o
 static css_transform_t *matrix(css_transform_t *n,double a,double b,double c,double d,double x,double y){
     n->fn=CSS_TF_MATRIX;double m[6]={a,b,c,d,x,y};memcpy(n->m,m,sizeof(m));return n;
 }
+void css_transform_make(css_transform_t *n){ /* m from the angles */
+    double r=n->turn[0]*M_PI/180,c=cos(r),s=sin(r);int fn=n->fn;
+    if(fn==CSS_TF_ROTATE){if(!n->axis)matrix(n,c,s,-s,c,0,0);else if(n->axis==1)matrix(n,1,0,0,c,0,0);else matrix(n,c,0,0,1,0,0);}
+    else if(fn==CSS_TF_SKEW)matrix(n,1,tan(n->turn[1]*M_PI/180),tan(r),1,0,0);
+    n->fn=(uint8_t)fn;
+}
+static void turned(css_transform_t *n,int axis,double degrees){n->fn=CSS_TF_ROTATE;n->axis=(uint8_t)axis;n->turn[0]=degrees;css_transform_make(n);}
+static void skewed(css_transform_t *n,double x,double y){n->fn=CSS_TF_SKEW;n->turn[0]=x;n->turn[1]=y;css_transform_make(n);}
+static void scaled(css_transform_t *n,double x,double y){matrix(n,x,0,0,y,0,0);n->fn=CSS_TF_SCALE;}
 static int transforms(css_cur_t *c,const css_env_t *e,web_arena_t *a,const void **out){
     *out=NULL;if(css_take(c,"none"))return 1;
     const css_transform_t *head=NULL,**tail=&head;
@@ -300,12 +309,11 @@ static int transforms(css_cur_t *c,const css_env_t *e,web_arena_t *a,const void 
         if(css_is(&t,"rotate")||css_is(&t,"rotatez")||css_is(&t,"rotatex")||css_is(&t,"rotatey")||css_is(&t,"skew")||css_is(&t,"skewx")||css_is(&t,"skewy")){
             while(k<2&&angle(&in,e,&v[k])){k++;if(!css_delim(&in,','))break;}
             if(!k||!css_end(in))return 0;
-            double r=v[0]*M_PI/180;
-            if(css_is(&t,"rotate")||css_is(&t,"rotatez"))matrix(n,cos(r),sin(r),-sin(r),cos(r),0,0);
-            else if(css_is(&t,"rotatex"))matrix(n,1,0,0,cos(r),0,0);
-            else if(css_is(&t,"rotatey"))matrix(n,cos(r),0,0,1,0,0);
-            else if(css_is(&t,"skewy"))matrix(n,1,tan(r),0,1,0,0);
-            else matrix(n,1,tan(v[1]*M_PI/180),tan(r),1,0,0);
+            if(css_is(&t,"rotate")||css_is(&t,"rotatez"))turned(n,0,v[0]);
+            else if(css_is(&t,"rotatex"))turned(n,1,v[0]);
+            else if(css_is(&t,"rotatey"))turned(n,2,v[0]);
+            else if(css_is(&t,"skewy"))skewed(n,0,v[0]);
+            else skewed(n,v[0],v[1]);
             continue;
         }
         if(css_is(&t,"rotate3d")){
@@ -317,11 +325,11 @@ static int transforms(css_cur_t *c,const css_env_t *e,web_arena_t *a,const void 
         if(css_is(&t,"perspective")){matrix(n,1,0,0,1,0,0);continue;}
         while(k<16&&plain_number(&in,e,&v[k])){k++;if(!css_delim(&in,','))break;}
         if(!k||!css_end(in))return 0;
-        if(css_is(&t,"scale")&&k<=2)matrix(n,v[0],0,0,k>1?v[1]:v[0],0,0);
-        else if(css_is(&t,"scalex")&&k==1)matrix(n,v[0],0,0,1,0,0);
-        else if(css_is(&t,"scaley")&&k==1)matrix(n,1,0,0,v[0],0,0);
-        else if(css_is(&t,"scalez")&&k==1)matrix(n,1,0,0,1,0,0);
-        else if(css_is(&t,"scale3d")&&k==3)matrix(n,v[0],0,0,v[1],0,0);
+        if(css_is(&t,"scale")&&k<=2)scaled(n,v[0],k>1?v[1]:v[0]);
+        else if(css_is(&t,"scalex")&&k==1)scaled(n,v[0],1);
+        else if(css_is(&t,"scaley")&&k==1)scaled(n,1,v[0]);
+        else if(css_is(&t,"scalez")&&k==1)scaled(n,1,1);
+        else if(css_is(&t,"scale3d")&&k==3)scaled(n,v[0],v[1]);
         else if(css_is(&t,"matrix")&&k==6)matrix(n,v[0],v[1],v[2],v[3],v[4],v[5]);
         else if(css_is(&t,"matrix3d")&&k==16)matrix(n,v[0],v[1],v[4],v[5],v[12],v[13]);
         else return 0;
@@ -334,8 +342,8 @@ static int transform_part(css_cur_t *c,const css_env_t *e,web_arena_t *a,int typ
     css_transform_t *n=WEB_NEW(a,css_transform_t);if(!n)return 0;
     double v[3]={0};unsigned k=0;
     if(type==CSS_TYPE_TRANSLATE){css_len_t z;n->fn=CSS_TF_TRANSLATE;if(!css_read_len(c,e,&n->x))return 0;if(css_read_len(c,e,&n->y))css_read_len(c,e,&z);}
-    else if(type==CSS_TYPE_ROTATE){css_take(c,"z");if(!angle(c,e,&v[0]))return 0;double r=v[0]*M_PI/180;matrix(n,cos(r),sin(r),-sin(r),cos(r),0,0);}
-    else{while(k<3&&plain_number(c,e,&v[k]))k++;if(!k)return 0;matrix(n,v[0],0,0,k>1?v[1]:v[0],0,0);}
+    else if(type==CSS_TYPE_ROTATE){css_take(c,"z");if(!angle(c,e,&v[0]))return 0;turned(n,0,v[0]);}
+    else{while(k<3&&plain_number(c,e,&v[k]))k++;if(!k)return 0;scaled(n,v[0],k>1?v[1]:v[0]);}
     *out=n;return 1;
 }
 /* ---- grid ---- */

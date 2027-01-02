@@ -3,7 +3,7 @@
 x86_64 hobby OS in C (Apache-2.0). Boots only through UEFI: its own Rust EFI loader (boot menu; other systems start through the firmware) hands over to the kernel (UBS record); disk image (GPT: ESP + root) in QEMU, USB stick on real hardware.
 
 - **Main idea:** kernel objects behind handles (Zircon-like: channels, events, VMOs, ports, a service registry) are the system's own API, `libsys`. POSIX (fds, musl, the Linux syscall ABI) is a layer over them. Build new services and APIs on handles.
-- **Maps of the parts** are read when you work there: `kernel/CLAUDE.md` and `kernel/{mm,proc,fs,net,drivers}/CLAUDE.md`, `lib/CLAUDE.md`, `lib/libgui/CLAUDE.md`, `system/CLAUDE.md`, `apps/CLAUDE.md`. Module maps and protocols are also in the headers themselves (`gui.h`, `netd.h`, `compositor.h`, `audiod.h`, `handle.h`, `device.h`).
+- **Maps of the parts** are read when you work there: `kernel/CLAUDE.md` and `kernel/{mm,proc,fs,net,drivers}/CLAUDE.md`, `lib/CLAUDE.md`, `lib/{libgui,libweb}/CLAUDE.md`, `system/CLAUDE.md`, `apps/CLAUDE.md`. Module maps and protocols are also in the headers themselves (`gui.h`, `netd.h`, `compositor.h`, `audiod.h`, `handle.h`, `device.h`).
 - **Documents** (Ukrainian): README.md = use and development, FIXES.md = what was changed and what it taught, TODO.md = open items and known limits. The user speaks Ukrainian; code, comments and commits are in English.
 
 ## Build and run

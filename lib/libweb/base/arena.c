@@ -16,6 +16,7 @@ void *web_arena_alloc(web_arena_t *a,size_t n){
         size_t size=n>CHUNK/4?n:CHUNK;
         if((a->limit&&a->used+size>a->limit)||!(c=calloc(1,HEADER+size))){a->failed=1;return NULL;}
         c->size=size;a->used+=size;
+        if(!a->chunks){static unsigned last;a->serial=__atomic_add_fetch(&last,1,__ATOMIC_RELAXED);}
         /* A large block gets its own chunk behind the current one. */
         if(size!=CHUNK&&a->chunks){c->next=a->chunks->next;a->chunks->next=c;}
         else{c->next=a->chunks;a->chunks=c;}
@@ -27,7 +28,7 @@ char *web_arena_strndup(web_arena_t *a,const char *s,size_t n){
 }
 void web_arena_free(web_arena_t *a){
     while(a->chunks){web_arena_chunk_t *c=a->chunks;a->chunks=c->next;free(c);}
-    a->used=0;a->failed=0;
+    a->used=0;a->failed=0;a->serial=0;
 }
 int web_grow(void *array,size_t *capacity,size_t need,size_t size){
     if(need<=*capacity)return 0;

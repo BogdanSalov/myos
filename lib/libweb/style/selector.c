@@ -5,14 +5,14 @@
 #include <strings.h>
 
 enum { PC_HOVER, PC_ACTIVE, PC_FOCUS, PC_FOCUS_VISIBLE, PC_FOCUS_WITHIN, PC_TARGET, PC_LINK, PC_FIRST, PC_LAST, PC_ONLY, PC_FIRST_TYPE, PC_LAST_TYPE, PC_ONLY_TYPE, PC_EMPTY, PC_ROOT, PC_SCOPE,
-    PC_CHECKED, PC_DISABLED, PC_ENABLED, PC_REQUIRED, PC_OPTIONAL, PC_READ_ONLY, PC_READ_WRITE, PC_PLACEHOLDER, PC_VALID, PC_INVALID, PC_INDETERMINATE, PC_OPEN, PC_DEFINED, PC_TARGET_WITHIN, PC_ANCHOR, PC_LTR, PC_RTL };
+    PC_CHECKED, PC_DISABLED, PC_ENABLED, PC_REQUIRED, PC_OPTIONAL, PC_READ_ONLY, PC_READ_WRITE, PC_PLACEHOLDER, PC_VALID, PC_INVALID, PC_INDETERMINATE, PC_OPEN, PC_DEFINED, PC_TARGET_WITHIN, PC_ANCHOR, PC_LTR, PC_RTL, PC_POPOVER, PC_MODAL };
 static const struct {const char *name;uint8_t id;} pseudo_classes[]={
     {"hover",PC_HOVER},{"active",PC_ACTIVE},{"focus",PC_FOCUS},{"focus-visible",PC_FOCUS_VISIBLE},{"-moz-focusring",PC_FOCUS_VISIBLE},{"focus-within",PC_FOCUS_WITHIN},{"target",PC_TARGET},{"target-within",PC_TARGET_WITHIN},
     {"link",PC_LINK},{"any-link",PC_LINK},{"-webkit-any-link",PC_LINK},{"first-child",PC_FIRST},{"last-child",PC_LAST},{"only-child",PC_ONLY},{"first-of-type",PC_FIRST_TYPE},{"last-of-type",PC_LAST_TYPE},{"only-of-type",PC_ONLY_TYPE},
     {"empty",PC_EMPTY},{"root",PC_ROOT},{"scope",PC_SCOPE},{"checked",PC_CHECKED},{"default",PC_CHECKED},{"disabled",PC_DISABLED},{"enabled",PC_ENABLED},{"required",PC_REQUIRED},{"optional",PC_OPTIONAL},{"read-only",PC_READ_ONLY},{"read-write",PC_READ_WRITE},
-    {"placeholder-shown",PC_PLACEHOLDER},{"valid",PC_VALID},{"in-range",PC_VALID},{"invalid",PC_INVALID},{"out-of-range",PC_INVALID},{"indeterminate",PC_INDETERMINATE},{"open",PC_OPEN},{"popover-open",PC_OPEN},{"modal",PC_OPEN},{"defined",PC_DEFINED}};
+    {"placeholder-shown",PC_PLACEHOLDER},{"valid",PC_VALID},{"in-range",PC_VALID},{"invalid",PC_INVALID},{"out-of-range",PC_INVALID},{"indeterminate",PC_INDETERMINATE},{"open",PC_OPEN},{"popover-open",PC_POPOVER},{"modal",PC_MODAL},{"defined",PC_DEFINED}};
 /* Known names that never match here. */
-static const char never[]="visited|fullscreen|-webkit-full-screen|autofill|-webkit-autofill|user-invalid|user-valid|-moz-ui-invalid|playing|paused|picture-in-picture|host|current|past|future|local-link|blank|active-view-transition|seeking|muted|buffering|stalled|xr-overlay|-webkit-drag|state|window-inactive|horizontal|vertical|increment|decrement|start|end|double-button|single-button|no-button|corner-present|-moz-placeholder";
+static const char never[]="visited|fullscreen|-webkit-full-screen|autofill|-webkit-autofill|user-invalid|user-valid|-moz-ui-invalid|playing|paused|picture-in-picture|current|past|future|local-link|blank|active-view-transition|seeking|muted|buffering|stalled|xr-overlay|-webkit-drag|state|window-inactive|horizontal|vertical|increment|decrement|start|end|double-button|single-button|no-button|corner-present|-moz-placeholder";
 
 typedef struct {web_arena_t *a;const css_selector_t *parent;unsigned depth;int uses_parent;} sel_t;
 static css_selector_t *list(sel_t *,css_cur_t *,int relative,int forgiving);
@@ -63,7 +63,7 @@ static int pseudo_element(const css_tok_t *t){
     int k=css_keyword(&(css_tok_t){.t=CSS_T_IDENT,.s=t->s,.n=t->n},"before|after|marker|placeholder|-webkit-input-placeholder|-moz-placeholder|-ms-input-placeholder|selection|-moz-selection|backdrop|first-letter|first-line");
     static const uint8_t ids[]={CSS_PE_BEFORE,CSS_PE_AFTER,CSS_PE_MARKER,CSS_PE_PLACEHOLDER,CSS_PE_PLACEHOLDER,CSS_PE_PLACEHOLDER,CSS_PE_PLACEHOLDER,CSS_PE_SELECTION,CSS_PE_SELECTION,CSS_PE_BACKDROP,CSS_PE_FIRST_LETTER,CSS_PE_FIRST_LINE};
     if(k>=0)return ids[k];
-    if((t->n>8&&!strncasecmp(t->s,"-webkit-",8))||css_keyword(&(css_tok_t){.t=CSS_T_IDENT,.s=t->s,.n=t->n},"file-selector-button|details-content|slotted|part|cue|view-transition|view-transition-old|view-transition-new|view-transition-group|target-text|highlight|spelling-error|grammar-error|-moz-focus-inner|-moz-focus-outer|-moz-range-thumb|-moz-range-track|-moz-range-progress|-moz-progress-bar|-moz-list-bullet|-moz-color-swatch|scroll-marker|scroll-button|picker|checkmark|picker-icon|column")>=0)return CSS_PE_OTHER;
+    if((t->n>8&&!strncasecmp(t->s,"-webkit-",8))||css_keyword(&(css_tok_t){.t=CSS_T_IDENT,.s=t->s,.n=t->n},"file-selector-button|details-content|cue|view-transition|view-transition-old|view-transition-new|view-transition-group|target-text|highlight|spelling-error|grammar-error|-moz-focus-inner|-moz-focus-outer|-moz-range-thumb|-moz-range-track|-moz-range-progress|-moz-progress-bar|-moz-list-bullet|-moz-color-swatch|scroll-marker|scroll-button|picker|checkmark|picker-icon|column")>=0)return CSS_PE_OTHER;
     return 0;
 }
 static int compound(sel_t *s,css_cur_t *c,css_complex_t *x,css_simple_t **out){
@@ -94,13 +94,25 @@ static int compound(sel_t *s,css_cur_t *c,css_complex_t *x,css_simple_t **out){
             if(t.t!=CSS_T_IDENT&&t.t!=CSS_T_FUNC)return 0;
             css_cur_t in={0};if(t.t==CSS_T_FUNC)in=css_block(&k,')');
             int old=css_keyword(&(css_tok_t){.t=CSS_T_IDENT,.s=t.s,.n=t.n},"before|after|first-letter|first-line|-moz-placeholder|-ms-input-placeholder|-moz-selection")>=0;
+            if(twice&&t.t==CSS_T_FUNC&&(css_is(&t,"slotted")||css_is(&t,"part"))){
+                if(x->tree||x->pseudo)return 0;
+                int part=css_is(&t,"part");css_simple_t *all=NULL,**end=&all;
+                if(part)for(;;){css_tok_t w=css_next_solid(&in);if(w.t!=CSS_T_IDENT)break;*end=simple(s,CSS_S_PART);if(!*end)return 0;name(s,*end,&w);end=&(*end)->next;}
+                else{*end=simple(s,CSS_S_IS);if(!*end||!((*end)->list=list(s,&in,0,0)))return 0;x->specificity+=widest((*end)->list);x->stateful|=(uint8_t)stateful((*end)->list);end=&(*end)->next;}
+                if(!all)return 0;
+                if(!head&&!(head=simple(s,CSS_S_ANY)))return 0;
+                x->tree=part?CSS_TREE_PART:CSS_TREE_SLOTTED;x->behind=all;x->specificity+=1;tail=end;any=1;*c=k;continue;
+            }
             if(twice||old){
                 int pe=pseudo_element(&t);if(!pe)return 0;
                 if(x->pseudo)pe=CSS_PE_OTHER; /* ::before::marker */
                 x->pseudo=(uint8_t)pe;x->specificity+=1;any=1;*c=k;continue;
             }
             n=simple(s,CSS_S_PSEUDO);if(!n)return 0;
-            if(t.t==CSS_T_IDENT){
+            if(css_is(&t,"host")||css_is(&t,"host-context")){
+                n->type=css_is(&t,"host")?CSS_S_HOST:CSS_S_HOST_CONTEXT;x->specificity+=0x100;
+                if(t.t==CSS_T_FUNC){n->list=list(s,&in,0,0);if(!n->list)return 0;x->specificity+=widest(n->list);x->stateful|=(uint8_t)stateful(n->list);}
+            }else if(t.t==CSS_T_IDENT){
                 int found=0;
                 for(size_t i=0;i<sizeof(pseudo_classes)/sizeof(*pseudo_classes);i++)if(css_is(&t,pseudo_classes[i].name)){n->pseudo=pseudo_classes[i].id;found=1;break;}
                 if(!found){if(css_keyword(&t,never)<0)return 0;n->type=CSS_S_NEVER;}
@@ -119,7 +131,7 @@ static int compound(sel_t *s,css_cur_t *c,css_complex_t *x,css_simple_t **out){
                 if(!css_end(in)){if(!css_take(&in,"of")||n->type>CSS_S_NTH_LAST)return 0;n->list=list(s,&in,0,0);if(!n->list)return 0;x->specificity+=widest(n->list);}
             }else if(css_is(&t,"lang")){n->type=CSS_S_LANG;css_tok_t l=css_next_solid(&in);if(l.t!=CSS_T_IDENT&&l.t!=CSS_T_STRING)return 0;name(s,n,&l);x->specificity+=0x100;}
             else if(css_is(&t,"dir")){n->pseudo=css_take(&in,"rtl")?PC_RTL:PC_LTR;x->specificity+=0x100;}
-            else if(css_keyword(&(css_tok_t){.t=CSS_T_IDENT,.s=t.s,.n=t.n},"host|host-context|state|current|active-view-transition-type")>=0){n->type=CSS_S_NEVER;x->specificity+=0x100;}
+            else if(css_keyword(&(css_tok_t){.t=CSS_T_IDENT,.s=t.s,.n=t.n},"state|current|active-view-transition-type")>=0){n->type=CSS_S_NEVER;x->specificity+=0x100;}
             else return 0;
         }else break;
         if(!n)return 0;
@@ -226,7 +238,7 @@ static int nth_match(const css_simple_t *s,const lxb_dom_node_t *n,css_state_t *
         if((!type||same_type(k,n))&&(!s->list||css_match_list(s->list,k,st)))i++;
     int d=i-s->b;return s->a==0?d==0:d%s->a==0&&d/s->a>=0;
 }
-static int within(const lxb_dom_node_t *inner,const lxb_dom_node_t *n){for(;inner;inner=inner->parent)if(inner==n)return 1;return 0;}
+static int within(const lxb_dom_node_t *inner,const lxb_dom_node_t *n,const css_state_t *st){for(;inner;inner=st->above?st->above(inner):inner->parent)if(inner==n)return 1;return 0;}
 static int control_tag(const lxb_dom_node_t *n){switch(n->local_name){case LXB_TAG_INPUT:case LXB_TAG_BUTTON:case LXB_TAG_SELECT:case LXB_TAG_TEXTAREA:case LXB_TAG_OPTION:case LXB_TAG_OPTGROUP:case LXB_TAG_FIELDSET:return 1;default:return 0;}}
 static int disabled(const lxb_dom_node_t *n){
     if(!control_tag(n))return 0;
@@ -249,13 +261,13 @@ static int writable(const lxb_dom_node_t *n){
 static int control(css_state_t *st,const lxb_dom_node_t *n,int what){return st->control?st->control(st->control_ctx,n,what):-1;}
 static int pseudo_match(const css_simple_t *s,const lxb_dom_node_t *n,css_state_t *st){
     switch(s->pseudo){
-    case PC_HOVER:return within(st->hover,n);
-    case PC_ACTIVE:return within(st->active,n);
+    case PC_HOVER:return within(st->hover,n,st);
+    case PC_ACTIVE:return within(st->active,n,st);
     case PC_FOCUS:return st->focus==n;
     case PC_FOCUS_VISIBLE:return st->focus==n&&(st->focus_visible||n->local_name==LXB_TAG_TEXTAREA||(n->local_name==LXB_TAG_INPUT&&writable(n)));
-    case PC_FOCUS_WITHIN:return within(st->focus,n);
+    case PC_FOCUS_WITHIN:return within(st->focus,n,st);
     case PC_TARGET:return st->target==n;
-    case PC_TARGET_WITHIN:return within(st->target,n);
+    case PC_TARGET_WITHIN:return within(st->target,n,st);
     case PC_LINK:return (n->local_name==LXB_TAG_A||n->local_name==LXB_TAG_AREA)&&has(n,"href");
     case PC_FIRST:return !before(n);
     case PC_LAST:return !after(n);
@@ -294,6 +306,8 @@ static int pseudo_match(const css_simple_t *s,const lxb_dom_node_t *n,css_state_
     }
     case PC_INDETERMINATE:return control(st,n,CSS_CONTROL_INDETERMINATE)==1||(n->local_name==LXB_TAG_PROGRESS&&!has(n,"value"));
     case PC_OPEN:return (n->local_name==LXB_TAG_DETAILS||n->local_name==LXB_TAG_DIALOG)&&has(n,"open");
+    case PC_POPOVER:return control(st,n,CSS_CONTROL_POPOVER)==1;
+    case PC_MODAL:return control(st,n,CSS_CONTROL_MODAL)==1;
     case PC_DEFINED:{size_t k;const char *q=(const char *)lxb_dom_element_local_name((lxb_dom_element_t *)(uintptr_t)n,&k);return !memchr(q,'-',k)||control(st,n,-1)==1;}
     case PC_LTR:case PC_RTL:
         for(const lxb_dom_node_t *k=n;k;k=k->parent)if(element(k)){size_t m;const char *v=css_attr(k,"dir",&m);if(v&&m==3)return !strcasecmp(v,s->pseudo==PC_RTL?"rtl":"ltr");}
@@ -341,20 +355,46 @@ static int simple_match(const css_simple_t *s,const lxb_dom_node_t *n,css_state_
     case CSS_S_IS:case CSS_S_WHERE:return css_match_list(s->list,n,st);
     case CSS_S_HAS:return has_match(s,n,st);
     case CSS_S_LANG:return lang_match(s,n);
+    case CSS_S_HOST:case CSS_S_HOST_CONTEXT:{
+        if(!st->host||n!=st->host)return 0;
+        if(!s->list)return s->type==CSS_S_HOST;
+        const lxb_dom_node_t *host=st->host;int ok=0;st->host=NULL; /* seen from outside */
+        for(const lxb_dom_node_t *q=n;q&&!ok;q=s->type==CSS_S_HOST?NULL:st->above?st->above(q):q->parent)ok=element(q)&&css_match_list(s->list,q,st);
+        st->host=host;return ok;
+    }
+    case CSS_S_PART:v=css_attr(n,"part",&k);return v&&word_in(v,k,s->name,s->length,0);
     default:return 0;
     }
 }
+static int names_host(const css_simple_t *c){
+    for(;c;c=c->next){
+        if(c->type==CSS_S_HOST||c->type==CSS_S_HOST_CONTEXT)return 1;
+        if((c->type==CSS_S_IS||c->type==CSS_S_WHERE)&&c->list)for(const css_complex_t *x=c->list->first;x;x=x->next)if(names_host(x->last))return 1;
+    }
+    return 0;
+}
+int css_about_host(const css_complex_t *c){return names_host(c->last);}
+static const lxb_dom_node_t *parent_of(const lxb_dom_node_t *n,const css_state_t *st){ /* the host is the parent of what stands at the top of its tree, for its own rules */
+    const lxb_dom_node_t *p=n->parent;if(element(p))return p;
+    return p&&st->host&&n!=st->host&&p->type==LXB_DOM_NODE_TYPE_DOCUMENT_FRAGMENT?st->host:NULL;
+}
 static int compounds(const css_simple_t *c,const lxb_dom_node_t *n,css_state_t *st){
+    if(st->host&&n==st->host&&!names_host(c))return 0;
     for(const css_simple_t *s=c;s;s=s->next)if(!simple_match(s,n,st))return 0;
     const css_simple_t *left=c->left;if(!left)return 1;
     switch(c->combinator){
-    case '>':n=n->parent;return element(n)&&compounds(left,n,st);
+    case '>':n=parent_of(n,st);return n&&compounds(left,n,st);
     case '+':n=before(n);return n&&compounds(left,n,st);
     case '~':while((n=before(n)))if(compounds(left,n,st))return 1;return 0;
-    default:while((n=n->parent)&&element(n))if(compounds(left,n,st))return 1;return 0;
+    default:while((n=parent_of(n,st)))if(compounds(left,n,st))return 1;return 0;
     }
 }
-int css_match(const css_complex_t *c,const lxb_dom_node_t *n,css_state_t *st){return element(n)&&compounds(c->last,n,st);}
+int css_match(const css_complex_t *c,const lxb_dom_node_t *n,css_state_t *st){return element(n)&&!c->tree&&compounds(c->last,n,st);}
+int css_match_tree(const css_complex_t *c,const lxb_dom_node_t *n,const lxb_dom_node_t *from,css_state_t *st){
+    const lxb_dom_node_t *host=st->host;st->host=NULL;int ok=1;
+    for(const css_simple_t *s=c->behind;s&&ok;s=s->next)ok=simple_match(s,n,st);
+    st->host=host;return ok&&compounds(c->last,from,st);
+}
 int css_match_list(const css_selector_t *l,const lxb_dom_node_t *n,css_state_t *st){
     for(const css_complex_t *c=l->first;c;c=c->next)if(!c->pseudo&&css_match(c,n,st))return 1;
     return 0;

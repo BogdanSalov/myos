@@ -6,7 +6,7 @@
  * Allocations are zeroed. After a failure `failed` stays set and every later
  * call returns NULL, so a caller can check once at the end. */
 typedef struct web_arena_chunk web_arena_chunk_t;
-typedef struct { web_arena_chunk_t *chunks; size_t used,limit; int failed; } web_arena_t;
+typedef struct { web_arena_chunk_t *chunks; size_t used,limit; int failed; unsigned serial; } web_arena_t; /* serial: of its contents, never the same again after web_arena_free(), unlike its address */
 void *web_arena_alloc(web_arena_t *,size_t);
 char *web_arena_strndup(web_arena_t *,const char *,size_t);
 void web_arena_free(web_arena_t *);

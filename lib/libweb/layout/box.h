@@ -14,6 +14,8 @@ typedef struct {
     int (*natural)(void *,const lxb_dom_node_t *,const char *url,float *w,float *h);
     /* The text a form control shows (malloc), NULL: what its attributes say. */
     char *(*control_text)(void *,const lxb_dom_node_t *);
+    /* The place of an element in the top layer, from 1; 0: it isn't there. */
+    unsigned (*top)(void *,const lxb_dom_node_t *);
 } web_host_t;
 
 typedef struct web_box web_box_t;
@@ -57,10 +59,11 @@ struct web_box {
     struct web_svg *svg; /* the drawing of an inline <svg> */
     struct web_svg_filter *svg_filter; /* filter: url(#id) */
     /* filled by paint/: the place in the document, what is drawn in it (x0 y0 x1 y1), its place in the order of drawing */
-    float ax,ay,ink[4]; struct web_layer *layer; struct web_space_node *space,*inside; uint32_t order; uint8_t layered;
+    float ax,ay,ink[4]; struct web_layer *layer; struct web_space_node *space,*inside; uint32_t order; uint8_t layered; unsigned top; /* its place in the top layer */
 };
 typedef struct {
     web_arena_t arena; web_box_t *root; web_map_t boxes; /* node -> first box */
+    const lxb_dom_node_t *(*above)(const lxb_dom_node_t *); /* css_state_t.above; the styler may be gone before the tree */
     const web_host_t *host; css_styler_t *styler; float width,height; /* of the viewport */
     struct web_width_cache *widths; web_box_t **absolute; size_t absolute_count,absolute_capacity;
     int failed;

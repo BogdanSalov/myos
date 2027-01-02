@@ -20,8 +20,7 @@ int css_property_inherited(int p){return p>=0&&p<CSS_LONGHANDS&&props[p].inherit
 /* ---- fields ---- */
 #define F(field) .at=offsetof(css_style_t,field),.size=sizeof(((css_style_t *)0)->field)
 #define G(field) .at2=offsetof(css_style_t,field),.size2=sizeof(((css_style_t *)0)->field)
-typedef struct {uint16_t at,size,at2,size2;} field_t;
-static const field_t fields[CSS_LONGHANDS]={
+static const css_field_t fields[CSS_LONGHANDS]={
     [CSS_P_COLOR]={F(color)},[CSS_P_FONT_SIZE]={F(font_size)},[CSS_P_FONT_FAMILY]={F(font_family)},[CSS_P_FONT_WEIGHT]={F(font_weight)},[CSS_P_FONT_STYLE]={F(font_style)},[CSS_P_FONT_CAPS]={F(font_caps)},
     [CSS_P_LINE_HEIGHT]={F(line_height)},[CSS_P_LETTER_SPACING]={F(letter_spacing)},[CSS_P_WORD_SPACING]={F(word_spacing)},[CSS_P_TEXT_ALIGN]={F(text_align)},[CSS_P_TEXT_INDENT]={F(text_indent)},[CSS_P_TEXT_TRANSFORM]={F(text_transform)},
     [CSS_P_WHITE_SPACE]={F(white_space)},[CSS_P_TEXT_WRAP]={F(text_wrap)},[CSS_P_WORD_BREAK]={F(word_break)},[CSS_P_OVERFLOW_WRAP]={F(overflow_wrap)},[CSS_P_HYPHENS]={F(hyphens)},[CSS_P_VISIBILITY]={F(visibility)},
@@ -52,6 +51,7 @@ static const field_t fields[CSS_LONGHANDS]={
 };
 #undef G
 #undef F
+css_field_t css_field(int p,int *type){if(type)*type=props[p].type;return fields[p];}
 /* ---- names ---- */
 enum { SH_MARGIN=CSS_LONGHANDS, SH_PADDING, SH_INSET, SH_MARGIN_BLOCK, SH_MARGIN_INLINE, SH_PADDING_BLOCK, SH_PADDING_INLINE, SH_INSET_BLOCK, SH_INSET_INLINE,
     SH_BORDER, SH_BORDER_TOP, SH_BORDER_RIGHT, SH_BORDER_BOTTOM, SH_BORDER_LEFT, SH_BORDER_BLOCK, SH_BORDER_INLINE, SH_BORDER_WIDTH, SH_BORDER_STYLE, SH_BORDER_COLOR,
@@ -122,6 +122,7 @@ static void hash_build(void){
     }
     __atomic_clear(&lock,__ATOMIC_RELEASE);
 }
+const char *css_known_name(unsigned i){return i<CSS_LONGHANDS+ENTRIES_SHORT+ENTRIES_ALIAS?entry_name(i):NULL;}
 static int lookup(const char *s,size_t n,int *swap,const shorthand_t **sh,int *alias){
     _Static_assert(CSS_LONGHANDS+ENTRIES_SHORT+ENTRIES_ALIAS<=sizeof(hash_next)/sizeof(*hash_next),"hash_next");
     hash_build();*swap=0;*sh=NULL;*alias=-1;
@@ -726,7 +727,7 @@ void css_style_initial(css_style_t *s){
     s->align_self=s->justify_self=CSS_A_AUTO;s->resize=0;
 }
 static void copy(css_style_t *s,const css_style_t *from,int p){
-    const field_t *f=&fields[p];
+    const css_field_t *f=&fields[p];
     memcpy((char *)s+f->at,(const char *)from+f->at,f->size);
     if(f->size2)memcpy((char *)s+f->at2,(const char *)from+f->at2,f->size2);
 }
@@ -870,6 +871,39 @@ static void out_breadth(out_t *o,const css_breadth_t *b){
 }
 static void out_time(out_t *o,double v){out_number(o,v);out(o,"s");}
 static void out_string(out_t *o,const char *s){out(o,"\"");for(;s&&*s;s++){if(*s=='"'||*s=='\\')out(o,"\\");out(o,"%c",*s);}out(o,"\"");}
+static const struct {const char *name;double v[4];} timings[]={{"ease",{.25,.1,.25,1}},{"linear",{0,0,1,1}},{"ease-in",{.42,0,1,1}},{"ease-out",{0,0,.58,1}},{"ease-in-out",{.42,0,.58,1}}};
+static int timing_named(const css_timing_t *t,int i){const double *v=timings[i].v;return !t->type&&fabs(t->a-v[0])<1e-6&&fabs(t->b-v[1])<1e-6&&fabs(t->c-v[2])<1e-6&&fabs(t->d-v[3])<1e-6;}
+static int eases(const css_timing_t *t){return timing_named(t,0);}
+static void out_timing(out_t *o,const css_timing_t *t){
+    for(int i=0;i<5;i++)if(timing_named(t,i)){out(o,"%s",timings[i].name);return;}
+    if(t->type){out(o,"steps(");out_number(o,t->a);out(o,t->b==1?", start)":t->b==2?", jump-none)":t->b==3?", jump-both)":")");return;}
+    out(o,"cubic-bezier(");out_number(o,t->a);out(o,", ");out_number(o,t->b);out(o,", ");out_number(o,t->c);out(o,", ");out_number(o,t->d);out(o,")");
+}
+static void anim_piece(out_t *o,const css_anim_t *k,int what){ /* 0 name, 1 duration, 2 delay, 3 timing, 4 count, 5 direction, 6 fill, 7 state, 8 property */
+    static const char *const directions[]={"normal","reverse","alternate","alternate-reverse"},*const fills[]={"none","forwards","backwards","both"};
+    switch(what){
+    case 0:out(o,"%s",k&&k->name?k->name:"none");break;
+    case 1:out_time(o,k?k->duration:0);break;
+    case 2:out_time(o,k?k->delay:0);break;
+    case 3:if(k)out_timing(o,&k->timing);else out(o,"ease");break;
+    case 4:if(k&&k->count<0)out(o,"infinite");else out_number(o,k?k->count:1);break;
+    case 5:out(o,"%s",directions[k?k->direction&3:0]);break;
+    case 6:out(o,"%s",fills[k?k->fill&3:0]);break;
+    case 7:out(o,k&&k->paused?"paused":"running");break;
+    default:out(o,"%s",!k||k->prop==-1?"all":k->prop<0?"none":css_property_name(k->prop)?css_property_name(k->prop):"all");
+    }
+}
+int css_serialize_name(const css_style_t *s,const char *name,size_t n,char *buffer,size_t cap){
+    int p=css_find_property(name,n);if(p<0)return -1;
+    if(p!=SH_TRANSITION_PART&&p!=SH_ANIMATION_PART)return css_serialize(s,p,buffer,cap);
+    out_t w={buffer,0,cap};if(cap)*buffer=0;
+    const char *d=memchr(name,'-',n);if(!d)return -1;
+    css_tok_t t={.t=CSS_T_IDENT,.s=d+1,.n=n-(size_t)(d+1-name)};const css_anim_t *k=p==SH_TRANSITION_PART?s->transition:s->animation;
+    int what=css_keyword(&t,"name|duration|delay|timing-function|iteration-count|direction|fill-mode|play-state|property");if(what<0)return -1;
+    if(!k)anim_piece(&w,NULL,what);
+    for(;k;k=k->next){anim_piece(&w,k,what);if(k->next)out(&w,", ");}
+    return (int)w.n;
+}
 int css_serialize(const css_style_t *s,int p,char *buffer,size_t cap){
     out_t w={buffer,0,cap},*o=&w;if(cap)*buffer=0;
     if(p>=CSS_LONGHANDS){ /* a shorthand: equal sides once, else the list */
@@ -879,13 +913,24 @@ int css_serialize(const css_style_t *s,int p,char *buffer,size_t cap){
         if(p==SH_BORDER||p==SH_BORDER_BLOCK||p==SH_BORDER_INLINE)n=3;
         if(edges){if(!strcmp(part[3],part[1])){n=3;if(!strcmp(part[2],part[0])){n=2;if(!strcmp(part[1],part[0]))n=1;}}}
         else if((p==SH_OVERFLOW||p==SH_GAP)&&!strcmp(part[0],part[1]))n=1;
-        else if(p==SH_FONT){out(o,"%s %s %s / %s %s",part[0],part[2],part[3],part[4],part[5]);return (int)o->n;}
-        else if(p==SH_BACKGROUND){out(o,"%s %s %s %s %s %s %s %s",part[0],part[1],part[4],part[5],part[2],part[3],part[6],part[7]);return (int)o->n;}
+        else if(p==SH_FONT){
+            for(int i=0;i<3;i++)if(strcmp(part[i],"normal")&&strcmp(part[i],"400"))out(o,"%s ",part[i]);
+            out(o,"%s",part[3]);if(strcmp(part[4],"normal"))out(o," / %s",part[4]);
+            out(o," %s",part[5]);return (int)o->n;
+        }
+        else if(p==SH_BACKGROUND){out(o,"%s %s %s %s %s / %s %s %s",part[0],part[1],part[4],part[5],part[2],part[3],part[6],part[7]);return (int)o->n;}
+        else if(p==SH_LIST_STYLE){out(o,"%s %s %s",part[1],part[2],part[0]);return (int)o->n;}
+        else if(p==SH_DECORATION){out(o,"%s",part[0]);if(strcmp(part[0],"none")){if(strcmp(part[1],"solid"))out(o," %s",part[1]);out(o," %s",part[2]);}return (int)o->n;}
+        else if(p==SH_COLUMNS){if(!strcmp(part[0],"auto"))out(o,"%s",part[1]);else if(!strcmp(part[1],"auto"))out(o,"%s",part[0]);else out(o,"%s %s",part[0],part[1]);return (int)o->n;}
+        else if(p==SH_BG_X||p==SH_BG_Y){char *k=strchr(part[0],' ');if(k&&!strchr(part[0],','))*k++=0;else k=part[0];out(o,"%s",p==SH_BG_X?part[0]:k);return (int)o->n;}
+        else if(p==SH_GRID_ROW||p==SH_GRID_COLUMN||p==SH_GRID_AREA){while(n>1&&!strcmp(part[n-1],"auto"))n--;}
+        else if(p==SH_PLACE_CONTENT||p==SH_PLACE_ITEMS||p==SH_PLACE_SELF){if(!strcmp(part[0],part[1]))n=1;}
+        else if(p==SH_BORDER)for(int i=1;i<4;i++)for(int k=0;k<3;k++)if(strcmp(part[k],part[i*3+k]))return 0;
         for(int i=0;i<n;i++)out(o,"%s%s",i?(p==SH_GRID_ROW||p==SH_GRID_COLUMN||p==SH_GRID_AREA?" / ":" "):"",part[i]);
         return (int)o->n;
     }
     if(p<0)return 0;
-    const prop_t *d=&props[p];const field_t *f=&fields[p];const void *at=(const char *)s+f->at;const void *ptr=f->size==sizeof(void *)?*(const void *const *)at:NULL;
+    const prop_t *d=&props[p];const css_field_t *f=&fields[p];const void *at=(const char *)s+f->at;const void *ptr=f->size==sizeof(void *)?*(const void *const *)at:NULL;
     int byte=*(const uint8_t *)at;float number=f->size==4?*(const float *)at:0;
     if(!f->size){out(o,"%s",p==P(QUOTES)?"auto":"normal");return (int)o->n;}
     switch(d->type){
@@ -1000,11 +1045,20 @@ int css_serialize(const css_style_t *s,int p,char *buffer,size_t cap){
     case CSS_TYPE_CLIP:{const css_clip_t *k=ptr;if(!k){out(o,"auto");break;}out(o,"rect(");for(int i=0;i<4;i++){if(i)out(o,", ");out_len(o,&k->v[i]);}out(o,")");break;}
     case CSS_TYPE_TRANSITION:{
         const css_anim_t *k=ptr;if(!k){out(o,"all");break;}
-        for(;k;k=k->next){out(o,"%s ",k->prop==-1?"all":k->prop<0?"none":css_property_name(k->prop)?css_property_name(k->prop):"all");out_time(o,k->duration);if(k->delay!=0){out(o," ");out_time(o,k->delay);}if(k->next)out(o,", ");}break;
+        for(;k;k=k->next){out(o,"%s ",k->prop==-1?"all":k->prop<0?"none":css_property_name(k->prop)?css_property_name(k->prop):"all");out_time(o,k->duration);if(!eases(&k->timing)){out(o," ");out_timing(o,&k->timing);}if(k->delay!=0){out(o," ");out_time(o,k->delay);}if(k->next)out(o,", ");}break;
     }
     case CSS_TYPE_ANIMATION:{
         const css_anim_t *k=ptr;if(!k){out(o,"none");break;}
-        for(;k;k=k->next){out_time(o,k->duration);out(o," ");out_time(o,k->delay);out(o," ");if(k->count<0)out(o,"infinite");else out_number(o,k->count);out(o," %s%s",k->name?k->name:"none",k->next?", ":"");}break;
+        for(;k;k=k->next){
+            out_time(o,k->duration);if(!eases(&k->timing)){out(o," ");out_timing(o,&k->timing);}
+            if(k->delay!=0){out(o," ");out_time(o,k->delay);}
+            if(k->count!=1){out(o," ");anim_piece(o,k,4);}
+            if(k->direction){out(o," ");anim_piece(o,k,5);}
+            if(k->fill){out(o," ");anim_piece(o,k,6);}
+            if(k->paused)out(o," paused");
+            out(o," %s%s",k->name?k->name:"none",k->next?", ":"");
+        }
+        break;
     }
     default:break;
     }

@@ -1,563 +1,634 @@
+/* The window of the Web Browser: tabs, the address field, commands, settings
+ * and the loop. What the other files do: browser.h. */
+#include "browser.h"
+#include <gui_event_route.h>
+#include <gui_file_dialog.h>
+#include <gui_menu.h>
 #include <gui_status_bar.h>
 #include <gui_theme.h>
-/* Native HTML reader browser: UI and network worker are deliberately separate. */
-#include "browser.h"
-#include <gui_app.h>
-#include <gui_controls.h>
-#include <gui_text.h>
-#include <gui_edit.h>
-#include <gui_event_route.h>
-#include <gui_menu.h>
-#include <gui_file_dialog.h>
 #include <input.h>
+#include <libsys.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
-#define TOP 0
-#define TOOL 34
-#define CONTENT (TOOL+42)
-#define MAX_LOADS 3
-#define STATUS 24
-#define BG 0xffffff
-#define BAR (gui_theme_default()->colors[GUI_COLOR_SURFACE])
-#define FG (gui_theme_default()->colors[GUI_COLOR_TEXT])
+#define TAB_MAX GUI_TABS_MAX
+#define TOOL    34              /* the tool bar starts here, under the tabs */
+#define CONTENT (TOOL + 42)
+#define STATUS  24
+#define FIND_W  300
 
-static gui_window_t *win;
-static gui_widgets_t widgets;
+gui_window_t *browser_window;
+gui_widgets_t browser_widgets;
+static web_engine_t *engine;
+static mx_handle_t wake;
 static gui_redraw_t redraw;
-static gui_event_listener_t shortcuts;
+static browser_view_t view;
+static browser_tab_t *pages[TAB_MAX];
+static int active, count, done, again, scripts = 1, focused = -1;
 static int pending_command;
-static int css_x=-1,css_y=-1,css_pressed,css_keyboard;
-static int css_input_pending=1;
+static gui_event_listener_t shortcuts;
 static gui_panel_t top_panel;
 static gui_status_bar_t status_bar;
 static gui_tabs_t tabs;
-static gui_text_field_t address;
+static gui_text_field_t address, find;
 static gui_button_t back_button, forward_button, reload_button, menu_button;
-static browser_view_t view;
-static gui_image_t picture;
-static char address_text[WEB_URL_MAX+1];
-static char status_text[256];
-static browser_tab_t *pages[TAB_MAX];
-static browser_job_t jobs[TAB_MAX];
-static int active, count, done, last_width, last_height, scripting;
-static browser_tab_t *tab(void) { return pages[active]; }
-static browser_job_t *tab_job(browser_tab_t *t) {
-    for(int i=0;i<TAB_MAX;i++)if(jobs[i].active && jobs[i].tab==t)return &jobs[i];
-    return NULL;
-}
-static int navigating(browser_tab_t *t) {browser_job_t *j=tab_job(t);return j && !j->images;}
-static int running(void) {
-    int n=0;for(int i=0;i<TAB_MAX;i++)n+=!!jobs[i].active;return n;
-}
-static browser_job_t *free_job(void) {
-    if(running()>=MAX_LOADS)return NULL;
-    for(int i=0;i<TAB_MAX;i++)if(!jobs[i].active)return &jobs[i];
-    return NULL;
+static char address_text[2048], find_text[128], status_text[256], said[256], detail_text[32];
+
+enum { CMD_NEW = 100, CMD_CLOSE, CMD_OPEN, CMD_QUIT, CMD_BACK, CMD_FORWARD, CMD_RELOAD, CMD_RELOAD_ALL, CMD_STOP,
+       CMD_ADDRESS, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_OFF, CMD_SCRIPTS, CMD_FIND, CMD_FIND_NEXT, CMD_FIND_BACK,
+       CMD_FIND_CLOSE, CMD_NEXT_TAB, CMD_LAST_TAB };
+
+browser_tab_t *browser_tab(void) { return count ? pages[active] : NULL; }
+void browser_poll(void) { again = 1; }
+int browser_has(const browser_tab_t *t) {
+    for(int i = 0; i < count; i++)
+        if(pages[i] == t)
+            return 1;
+    return 0;
 }
 
-enum { CMD_NEW=100, CMD_CLOSE, CMD_OPEN, CMD_QUIT, CMD_BACK, CMD_FORWARD,
-       CMD_RELOAD, CMD_STOP, CMD_ADDRESS, CMD_COPY, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_SCRIPT_ON, CMD_SCRIPT_OFF };
-static void status(const char *s) {
-    if(!count) return;
-    snprintf(tab()->status, sizeof(tab()->status), "%s", s);
-    snprintf(status_text, sizeof(status_text), "%s", tab()->status);
-    gui_status_bar_set_text(&status_bar,status_text);
+/* ---- settings: ~/.browser, beside what sites keep there ---- */
+static const char *folder(void) {
+    static char path[256];
+    const char *home = getenv("HOME");
+    if(!home || home[0] != '/' || snprintf(path, sizeof(path), "%s/.browser", home) >= (int)sizeof(path))
+        return NULL;
+    return path;
 }
-/* Text shaping is expensive and layout asks for the same runs repeatedly.
- * The cache is scoped to a layout pass (font/zoom cannot become stale). */
-#define MEASURE_SLOTS 512
-typedef struct {uint32_t hash;int scale,width;char text[256];} measure_entry_t;
-typedef struct {int zoom;measure_entry_t *entries;browser_tab_t *tab;} measure_context_t;
-static int measure(const char *s,int scale,void *ctx) {
-    measure_context_t *m=ctx;scale*=m->zoom;
-    size_t n=strlen(s);uint32_t hash=2166136261u^(unsigned)scale;
-    if(!m->entries || n>=256)return gui_text_width_shaped(s,scale);
-    for(size_t i=0;i<n;i++)hash=(hash^(unsigned char)s[i])*16777619u;
-    measure_entry_t *e=&m->entries[hash%MEASURE_SLOTS];
-    if(e->scale==scale && e->hash==hash && !strcmp(e->text,s))return e->width;
-    int w=gui_text_width_shaped(s,scale);
-    e->hash=hash;e->scale=scale;e->width=w;memcpy(e->text,s,n+1);return w;
+static FILE *settings(const char *mode) {
+    char name[300];
+    if(!folder())
+        return NULL;
+    snprintf(name, sizeof(name), "%s/settings", folder());
+    return fopen(name, mode);
 }
-static int measure_styled(const char *text,const web_block_t *block,int zoom,void *ctx){
-    if(!block->font_px&&!block->font_family[0]&&!block->font_weight&&!block->font_italic&&!block->letter_spacing&&!block->word_spacing)return measure(text,block->scale,ctx);
-    unsigned px=(unsigned)(block->font_px?block->font_px:12*block->scale)*zoom;
-    measure_context_t *m=ctx;gui_font_t *font=browser_font_face(m->tab,block);
-    if(font&&gui_font_set_size(font,px)==GUI_FONT_OK)return gui_font_width_spaced(font,text,block->letter_spacing*zoom,block->word_spacing*zoom);
-    return measure(text,block->scale,ctx);
+static char languages[128] = "en-US,en";
+static void load_settings(void) {
+    char line[200];
+    FILE *f = fopen("/config/input/keyboard.cfg", "r");
+    /* Who types in a language reads it: sites get it first */
+    while(f && fgets(line, sizeof(line), f))
+        if(!strncmp(line, "layouts", 7) && strstr(line, "ua"))
+            strcpy(languages, "uk,en-US,en");
+    if(f)
+        fclose(f);
+    f = settings("r");
+    while(f && fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\n")] = 0;
+        if(!strncmp(line, "scripts=", 8))
+            scripts = atoi(line + 8);
+        else if(!strncmp(line, "languages=", 10))
+            snprintf(languages, sizeof(languages), "%.120s", line + 10);
+    }
+    if(f)
+        fclose(f);
 }
-static web_window_metrics_t window_metrics(browser_tab_t *t){
-    int w=0,h=0;gui_screen_size(&w,&h);
-    gui_window_metrics_t native={.x=win->x,.y=win->y,.width=win->canvas.width,.height=win->canvas.height,.avail_width=w,.avail_height=h,.screen_width=w,.screen_height=h};
-    (void)gui_get_window_metrics(win,&native);
-    int iw=win->canvas.width-BROWSER_CONTENT_INSET,ih=win->canvas.height-CONTENT-STATUS-2*BROWSER_PAD;
-    if(iw<1)iw=1;if(ih<1)ih=1;
-    return (web_window_metrics_t){.inner_width=iw/t->zoom>0?iw/t->zoom:1,
-        .inner_height=ih/t->zoom>0?ih/t->zoom:1,.outer_width=native.width,.outer_height=native.height,
-        .screen_x=native.x,.screen_y=native.y,.screen_width=native.screen_width,.screen_height=native.screen_height,.avail_width=native.avail_width,.avail_height=native.avail_height,
-        .color_depth=24,.device_pixel_ratio=t->zoom};
+static void save_settings(void) {
+    FILE *f = settings("w");
+    if(!f)
+        return;
+    fprintf(f, "scripts=%d\nlanguages=%s\n", scripts, languages);
+    fclose(f);
 }
-static void apply_script_scroll(browser_tab_t *t){
-    if(!t->layout_valid)return;
-    int h=view.widget.bounds.h-2*BROWSER_PAD;if(h<1)h=1;
-    if(web_page_apply_scroll(&t->page,&t->layout,&t->offset,t->zoom,h)){
-        browser_forms_sync(&view);gui_widget_invalidate(&view.widget);
+
+/* ---- what the window shows about the page ---- */
+static void show_status(void) {
+    browser_tab_t *t = browser_tab();
+    const char *s = t->state.status[0] ? t->state.status : t->state.loading ? "Loading..." : said;
+    if(strcmp(s, status_text)) {
+        snprintf(status_text, sizeof(status_text), "%s", s);
+        gui_status_bar_set_text(&status_bar, status_text);
+    }
+    char detail[32];
+    int percent = (int)(t->zoom * 100 + 0.5f);
+    snprintf(detail, sizeof(detail), percent == 100 ? "%s" : "%s  %d%%", t->state.http_status >= 400 ? "error" : t->state.secure ? "https" : "", percent);
+    if(strcmp(detail, detail_text)) {
+        strcpy(detail_text, detail);
+        gui_status_bar_set_detail(&status_bar, detail_text);
     }
 }
-static void reflow(void) {
-    browser_tab_t *t = tab();
-    int width = win->canvas.width-BROWSER_CONTENT_INSET;
-    if(width < 1) width = 1;
-    if(!navigating(t)) {
-        web_window_metrics_t m=window_metrics(t);
-        web_page_window_metrics(&t->page,&m,t->offset,t->zoom);
-        if(web_page_viewport_size(&t->page,t->session,m.inner_width,m.inner_height)>0) {
-            if(view.tab==t)browser_forms_clear(&view);
-            t->layout_valid=0;
-        }
-    }
-    if(!t->layout_valid || t->layout.viewport_width!=width || t->layout_zoom!=t->zoom) {
-        web_layout_t previous=t->layout;t->layout=(web_layout_t){0};
-        browser_fonts_clear(t);
-        measure_context_t m={.zoom=t->zoom,.tab=t,.entries=calloc(MEASURE_SLOTS,sizeof(measure_entry_t))};
-        t->layout_valid=!web_layout_styled(&t->page,width,t->zoom,measure,measure_styled,&m,&t->layout);
-        if(t->layout_valid)web_layout_transitions(&t->layout,&previous);
-        web_layout_free(&previous);free(m.entries);
-        t->layout_zoom=t->zoom;
-        if(!t->layout_valid)status("Cannot lay out document");
-        t->selected=-1;
-    }
-    last_width=win->canvas.width;last_height=win->canvas.height;
-    picture.rgba=t->page.image.rgba; picture.width=t->page.image.width; picture.height=t->page.image.height;
-    gui_widget_set_hidden(&picture.widget,!picture.rgba); gui_widget_set_hidden(&view.widget,!!picture.rgba);
-    gui_widget_invalidate(&picture.widget); gui_widget_invalidate(&view.widget);
-    browser_view_set(&view,t);
-    if(!navigating(t))apply_script_scroll(t);
+void browser_say(const char *text) {
+    snprintf(said, sizeof(said), "%s", text);
+    if(count)
+        show_status();
 }
-static void sync_buttons(void) {
-    browser_tab_t *t=tab();
-    int loading=tab_job(t)!=NULL,busy=navigating(t);
-    gui_button_set_disabled(&back_button,busy || t->current<=0);
-    gui_button_set_disabled(&forward_button,busy || t->current+1>=t->count);
-    gui_button_set_disabled(&reload_button,!loading && t->current<0);
-    gui_button_set_icon(&reload_button,loading?"x":"refresh");
-    view.loading=busy;
+static void show_buttons(void) {
+    browser_tab_t *t = browser_tab();
+    gui_button_set_disabled(&back_button, !t->state.can_back);
+    gui_button_set_disabled(&forward_button, !t->state.can_forward);
+    gui_button_set_icon(&reload_button, t->state.loading ? "x" : "refresh");
 }
-static void jump_fragment(const char *location);
+static void show_address(void) {
+    const char *url = browser_tab()->state.url;
+    gui_text_field_set_text(&address, strcmp(url, "about:blank") ? url : "");
+}
+
+/* The size and place of the window, when a page doesn't know them yet */
+static void fit(browser_tab_t *t) {
+    gui_rect_t b = view.widget.bounds;
+    gui_window_metrics_t m = {.width = browser_window->canvas.width, .height = browser_window->canvas.height};
+    gui_get_window_metrics(browser_window, &m);
+    if(!m.screen_width)
+        gui_screen_size(&m.screen_width, &m.screen_height);
+    if(m.x != t->x || m.y != t->y || b.w != t->width || b.h != t->height) {
+        web_screen_t s = {m.x, m.y, m.width, m.height, m.screen_width, m.screen_height,
+                          m.avail_width ? m.avail_width : m.screen_width, m.avail_height ? m.avail_height : m.screen_height};
+        web_view_screen(t->page, &s);
+        t->x = m.x;
+        t->y = m.y;
+    }
+    if(b.w != t->width || b.h != t->height || t->scale != t->zoom) {
+        t->width = b.w;
+        t->height = b.h;
+        t->scale = t->zoom;
+        web_view_resize(t->page, b.w, b.h, t->zoom);
+        gui_widget_invalidate(&view.widget);
+    }
+}
+
+/* ---- tabs ---- */
+static void woken(void *unused) { (void)unused; mx_object_signal(wake, 0, MX_SIGNAL_SIGNALED); }
+
 static void show_tab(void) {
-    browser_tab_t *t = tab();
-    const history_entry_t *e = tab_location(t);
-    browser_job_t *j=tab_job(t);
-    gui_text_field_set_text(&address,j && !j->images?j->location:j && j->next_location?j->next_location:e?e->location:"");
-    snprintf(status_text, sizeof(status_text), "%s", t->status);
-    gui_status_bar_set_text(&status_bar,status_text);
-    gui_set_title(win, t->label);
-    reflow(); sync_buttons();
-    if(t->fragment_pending) {
-        t->fragment_pending=0;
-        if(e && !e->local)jump_fragment(e->location);
-    }
+    browser_tab_t *t = browser_tab();
+    for(int i = 0; i < count; i++)
+        if(pages[i] != t)
+            web_view_show(pages[i]->page, 0);
+    fit(t);
+    web_view_show(t->page, 1);
+    web_view_focus(t->page, focused > 0);
+    said[0] = 0;
+    gui_set_title(browser_window, t->label);
+    show_address();
+    show_buttons();
+    show_status();
+    gui_widget_invalidate(&view.widget);
+    browser_poll();
 }
 static void tab_changed(gui_tabs_t *strip, int index) {
-    (void)strip; active = index; show_tab();
+    (void)strip;
+    browser_view_leave(&view);
+    active = index;
+    show_tab();
 }
-static void open_tab(void *unused) {
-    (void)unused;
-    if(count >= TAB_MAX) { status("Tab limit reached"); return; }
-    browser_tab_t *t = tab_create();
-    if(!t) { status("Out of memory"); return; }
+browser_tab_t *browser_open(const char *url, int show) {
+    browser_tab_t *t = count < TAB_MAX ? calloc(1, sizeof(*t)) : NULL;
+    if(!t || !(t->page = web_view_create(engine, woken, NULL))) {
+        free(t);
+        browser_say("No more tabs can be opened");
+        return NULL;
+    }
+    snprintf(t->label, sizeof(t->label), "New tab");
+    t->zoom = 1;
+    web_view_scripts(t->page, scripts);
     pages[count] = t;
-    int i = gui_tabs_add(&tabs,t->label,NULL);
-    if(i < 0) { tab_destroy(t); return; }
+    gui_tabs_add(&tabs, t->label, NULL);
     count++;
-    if(count == 1) { active = 0; show_tab(); }
-    else gui_tabs_select(&tabs,i);
-    gui_widget_focus(&widgets,&address.widget);
-}
-static void close_tab_at(int index) {
-    if(index<0 || index>=count)return;
-    if(count==1){done=1;return;}
-    browser_tab_t *victim=pages[index];
-    browser_job_t *j=tab_job(victim);
-    if(index==active)browser_forms_clear(&view);
-    if(j){job_cancel(j);j->discard=1;}
-    else tab_destroy(victim);
-    for(int i=index;i+1<count;i++){pages[i]=pages[i+1];tabs.labels[i]=pages[i]->label;}
-    count--;tabs.count=count;tabs.labels[count]=NULL;pages[count]=NULL;
-    if(index<active)active--;
-    if(active>=count)active=count-1;
-    tabs.selected=active;tabs.hot_tab=-1;
-    gui_widget_invalidate(&tabs.widget);show_tab();
-}
-static void close_tab(void){close_tab_at(active);}
-static void tabs_add(gui_tabs_t *strip){(void)strip;open_tab(NULL);}
-static void tabs_close(gui_tabs_t *strip,int index){(void)strip;close_tab_at(index);}
-enum { TAB_MENU_NEW=1,TAB_MENU_CLOSE,TAB_MENU_OTHERS,TAB_MENU_RIGHT };
-static void tab_menu_command(int id,void *data) {
-    int index=(int)(intptr_t)data;
-    if(id==TAB_MENU_NEW){open_tab(NULL);return;}
-    if(index<0||index>=count)return;
-    if(id==TAB_MENU_CLOSE)close_tab_at(index);
-    else if(id==TAB_MENU_RIGHT)for(int i=count-1;i>index;i--)close_tab_at(i);
-    else if(id==TAB_MENU_OTHERS){
-        browser_tab_t *keep=pages[index];
-        for(int i=count-1;i>=0;i--)if(pages[i]!=keep)close_tab_at(i);
+    if(count == 1) {
+        active = 0;
+        show_tab();
+    } else {
+        fit(t);
+        web_view_show(t->page, 0);
+        if(show)
+            gui_tabs_select(&tabs, count - 1);
     }
+    if(url)
+        web_view_navigate(t->page, url);
+    return t;
 }
-static int tab_context(gui_widget_t *widget,int x,int y) {
-    (void)widget;
-    int i=gui_tabs_at(&tabs,x,y);
-    if(i<0)return 0;
-    gui_menu_item_t items[]={
-        {"New tab","Ctrl+T",TAB_MENU_NEW,count>=TAB_MAX?GUI_MENU_DISABLED:0},
-        GUI_MENU_SEP,
-        {"Close tab","Ctrl+W",TAB_MENU_CLOSE,0},
-        {"Close other tabs",NULL,TAB_MENU_OTHERS,count<=1?GUI_MENU_DISABLED:0},
-        {"Close tabs to the right",NULL,TAB_MENU_RIGHT,i==count-1?GUI_MENU_DISABLED:0}
-    };
-    return gui_menu_open(win,x,y,items,5,tab_menu_command,(void *)(intptr_t)i)==0;
+void browser_show(browser_tab_t *t) {
+    for(int i = 0; i < count; i++)
+        if(pages[i] == t && i != active)
+            gui_tabs_select(&tabs, i);
 }
-
-static void jump_fragment(const char *location) {
-    const char *hash=location?strchr(location,'#'):NULL;
-    if(!hash)return;
-    int y=web_layout_anchor(&tab()->page,&tab()->layout,hash);
-    if(y>=0)browser_view_scroll(&view,(int64_t)y-tab()->offset);
-}
-static int same_document(const char *a,const char *b) {
-    if(!a || !b)return 0;
-    size_t na=strcspn(a,"#"),nb=strcspn(b,"#");
-    return na==nb && !memcmp(a,b,na);
-}
-static void start(const char *location, int local, int index) {
-    browser_tab_t *t=tab();
-    browser_job_t *current_job=tab_job(t);
-    if(current_job && !current_job->images){status("Stop this tab's request before navigating");return;}
-    if(current_job) {
-        char *copy=strdup(location);if(!copy){status("Out of memory");return;}
-        free(current_job->next_location);current_job->next_location=copy;
-        web_form_request_free(current_job->next_form);current_job->next_form=NULL;
-        current_job->next_local=local;current_job->next_index=index;current_job->next_scripting=scripting;
-        job_cancel(current_job);gui_text_field_set_text(&address,copy);
-        status("Loading...");return;
-    }
-    const history_entry_t *current=tab_location(t);
-    if(!local && current && !current->local && (strchr(location,'#') || strchr(current->location,'#')) &&
-       (index<0 || index!=t->current) && same_document(current->location,location)) {
-        /* History entries may be freed by tab_commit; copy before changing it. */
-        char *copy=strdup(location);
-        if(!copy){status("Out of memory");return;}
-        if(tab_commit(t,copy,0,index)){free(copy);status("Out of memory");return;}
-        gui_text_field_set_text(&address,copy);
-        if(strchr(copy,'#'))jump_fragment(copy);
-        else browser_view_scroll(&view,-(int64_t)t->offset);
-        free(copy);sync_buttons();return;
-    }
-    browser_job_t *j=free_job();
-    if(!j){status("Three tabs are already loading");return;}
-    if(job_start(j,t,location,local,index,scripting,window_metrics(t))) { status("Cannot start loader"); return; }
-    gui_text_field_set_text(&address,location);
-    status("Loading..."); sync_buttons();
-}
-/* Takes ownership of the prepared request. No body is stored in history,
- * the address field, logs or a reload operation. */
-static void start_form(web_form_request_t *form){
-    if(!form)return;
-    browser_tab_t *t=tab();browser_job_t *current=tab_job(t);
-    if(current&&!current->images){status("Stop this tab's request before submitting");web_form_request_free(form);return;}
-    if(current){
-        char *url=strdup(form->url);if(!url){web_form_request_free(form);status("Out of memory");return;}
-        free(current->next_location);web_form_request_free(current->next_form);
-        current->next_location=url;current->next_form=form;current->next_local=0;current->next_index=-1;current->next_scripting=scripting;
-        job_cancel(current);gui_text_field_set_text(&address,url);status("Submitting form...");return;
-    }
-    browser_job_t *j=free_job();if(!j){web_form_request_free(form);status("Three tabs are already loading");return;}
-    if(job_start_request(j,t,form->url,0,-1,scripting,window_metrics(t),form)){web_form_request_free(form);status("Cannot start form request");return;}
-    /* The worker may already have destroyed form; use the copied action. */
-    gui_text_field_set_text(&address,j->location);status("Submitting form...");sync_buttons();
-}
-static void go(void *unused) {
-    (void)unused;
-    char *url = web_url(NULL,address_text);
-    if(!url && !strstr(address_text,"://") && !strchr(address_text,' ')) {
-        char candidate[WEB_URL_MAX+1];
-        int n=snprintf(candidate,sizeof(candidate),"https://%s",address_text);
-        if(n>0 && n<(int)sizeof(candidate)) url=web_url(NULL,candidate);
-    }
-    if(!url) { status("Only HTTP and HTTPS addresses are accepted"); return; }
-    start(url,0,-1); free(url);
-}
-static void history(int i) {
-    browser_tab_t *t=tab();
-    if(i>=0 && i<t->count) start(t->history[i].location,t->history[i].local,i);
-}
-static void back(void *u) { (void)u; history(tab()->current-1); }
-static void forward(void *u) { (void)u; history(tab()->current+1); }
-static void reload(void *u) { (void)u; history(tab()->current); }
-static void stop(void *u) {
-    (void)u;browser_job_t *j=tab_job(tab());
-    if(j){free(j->next_location);j->next_location=NULL;web_form_request_free(j->next_form);j->next_form=NULL;job_cancel(j);status("Cancelling...");}
-}
-static void reload_or_stop(void *u){if(tab_job(tab()))stop(u);else reload(u);}
-static void page_status(browser_tab_t *t){
-    if(t->http_status)snprintf(t->status,sizeof(t->status),"HTTP %ld%s; doc %llums; images %llums%s; %u resource / %u script failures",
-        t->http_status,t->page.truncated?" (truncated)":"",(unsigned long long)t->document_ms,(unsigned long long)t->image_ms,
-        t->images_stopped?" (stopped)":"",t->page.resources_failed,t->page.script_errors);
-    else snprintf(t->status,sizeof(t->status),"Local document; %u script failures",t->page.script_errors);
-    const char *diagnostic=web_page_script_diagnostic(&t->page);
-    if(diagnostic){size_t n=strlen(t->status);snprintf(t->status+n,sizeof(t->status)-n,"; %.150s",diagnostic);}
-}
-static void finish_job(browser_job_t *j) {
-    if(!job_finished(j))return;
-    job_join(j);
-    browser_tab_t *t=j->tab;
-    if(j->discard){job_clear(j);tab_destroy(t);return;}
-    if(j->images) {
-        long http=j->status;
-        uint64_t elapsed=j->started_ms && j->ready_ms>=j->started_ms?j->ready_ms-j->started_ms:0;
-        int cancelled=__atomic_load_n(&j->cancel,__ATOMIC_ACQUIRE);
-        char *next=j->next_location;j->next_location=NULL;
-        web_form_request_t *next_form=j->next_form;j->next_form=NULL;
-        int local=j->next_local,index=j->next_index,js=j->next_scripting;
-        job_clear(j);
-        if(next) {
-            if(job_start_request(j,t,next,local,index,js,window_metrics(t),next_form)){web_form_request_free(next_form);snprintf(t->status,sizeof(t->status),"Cannot start loader");}
-            else snprintf(t->status,sizeof(t->status),"Loading...");
-            free(next);
-        } else {
-            web_form_request_free(next_form);
-            if(view.tab==t)browser_forms_clear(&view);
-            if(web_page_refresh_cached(&t->page,t->session)>0)t->layout_valid=0;
-            t->http_status=http;t->image_ms=elapsed;t->images_stopped=cancelled;page_status(t);
-        }
-        if(t==tab()) {
-            if(tab_job(t))show_tab();
-            else {
-                /* Do not overwrite text typed into the address bar while
-                 * background images were loading. */
-                snprintf(status_text,sizeof(status_text),"%s",t->status);
-                gui_status_bar_set_text(&status_bar,status_text);
-                reflow();sync_buttons();
-            }
-        }
+void browser_close(browser_tab_t *t) {
+    int index = 0;
+    while(index < count && pages[index] != t)
+        index++;
+    if(index == count)
+        return;
+    browser_ask_cancel(t);
+    if(count == 1) {
+        done = 1;
         return;
     }
-    int committed=0;long http=j->status;int local=j->local;
-    if(__atomic_load_n(&j->cancel,__ATOMIC_ACQUIRE)) snprintf(t->status,sizeof(t->status),"Cancelled");
-    else if(!j->success) snprintf(t->status,sizeof(t->status),"%s",j->error[0]?j->error:"Load failed");
-    else if(tab_commit(t,j->effective,j->local,j->index))
-        snprintf(t->status,sizeof(t->status),"Out of memory");
-    else {
-        if(view.tab==t) browser_forms_clear(&view);
-        browser_fonts_clear(t);web_page_free(&t->page); web_layout_free(&t->layout);t->layout_valid=0;
-        t->page=j->page; j->page=(web_page_t){0};committed=1;
-        t->document_ms=j->started_ms && j->ready_ms>=j->started_ms?j->ready_ms-j->started_ms:0;
-        t->offset=0; t->selected=-1; t->fragment_pending=1;
-        snprintf(t->label,sizeof(t->label),"%.60s",t->page.title);
-        t->http_status=j->local?0:j->status;t->image_ms=0;t->images_stopped=0;page_status(t);
+    for(int i = index; i + 1 < count; i++) {
+        pages[i] = pages[i + 1];
+        tabs.labels[i] = pages[i]->label;
     }
-    job_clear(j);
-    if(committed && !local && job_start_images(j,t,http)>0) {
-        size_t n=strlen(t->status);snprintf(t->status+n,sizeof(t->status)-n,"; loading images");
-    }
-    gui_widget_invalidate(&tabs.widget);if(t==tab())show_tab();
+    count--;
+    pages[count] = NULL;
+    tabs.count = count;
+    tabs.labels[count] = NULL;
+    if(index < active || active >= count)
+        active--;
+    tabs.selected = active;
+    tabs.hot_tab = -1;
+    view.inside = 0;
+    gui_widget_invalidate(&tabs.widget);
+    show_tab();
+    web_view_destroy(t->page);
+    free(t);
 }
-static void finish(void){for(int i=0;i<TAB_MAX;i++)finish_job(&jobs[i]);}
-static void navigate_link(const char *url) { start(url,0,-1); }
-static void copy_document(void) {
-    browser_tab_t *t=tab();
-    size_t size=t->page.text_size+t->page.count;
-    if(!size) return;
-    char *s=malloc(size+1);
-    if(!s) { status("Out of memory"); return; }
-    size_t n=0;
-    for(size_t i=0;i<t->page.count;i++) {
-        size_t k=strlen(t->page.blocks[i].text);
-        if(i && t->page.blocks[i].break_before) s[n++]='\n';
-        memcpy(s+n,t->page.blocks[i].text,k); n+=k;
-    }
-    s[n]=0;
-    if(gui_clipboard_set(s,n)) status("Cannot copy text"); else status("Document text copied");
-    free(s);
+static void focus_address(void) {
+    gui_widget_focus(&browser_widgets, &address.widget);
+    address.anchor = 0;
+    address.cursor = address.length;
+    gui_widget_invalidate(&address.widget);
 }
+static void new_tab(void) {
+    if(browser_open(NULL, 1))
+        focus_address();
+}
+static void tabs_add(gui_tabs_t *strip) { (void)strip; new_tab(); }
+static void tabs_close(gui_tabs_t *strip, int index) { (void)strip; if(index >= 0 && index < count) browser_close(pages[index]); }
+
+enum { TAB_NEW = 1, TAB_RELOAD, TAB_CLOSE, TAB_OTHERS, TAB_RIGHT };
+static void tab_command(int id, void *data) {
+    browser_tab_t *t = data;
+    if(id == TAB_NEW)
+        new_tab();
+    if(!browser_has(t))
+        return;
+    if(id == TAB_RELOAD)
+        web_view_reload(t->page, 0);
+    else if(id == TAB_CLOSE)
+        browser_close(t);
+    else if(id == TAB_OTHERS || id == TAB_RIGHT)
+        for(int i = count - 1; i >= 0; i--) {
+            if(pages[i] == t) {
+                if(id == TAB_RIGHT) break;
+            } else {
+                browser_close(pages[i]);
+            }
+        }
+}
+static int tab_menu(gui_widget_t *widget, int x, int y) {
+    (void)widget;
+    int i = gui_tabs_at(&tabs, x, y);
+    if(i < 0)
+        return 0;
+    gui_menu_item_t items[] = {
+        {"New tab", "Ctrl+T", TAB_NEW, count >= TAB_MAX ? GUI_MENU_DISABLED : 0},
+        {"Reload", NULL, TAB_RELOAD, 0},
+        GUI_MENU_SEP,
+        {"Close tab", "Ctrl+W", TAB_CLOSE, 0},
+        {"Close other tabs", NULL, TAB_OTHERS, count <= 1 ? GUI_MENU_DISABLED : 0},
+        {"Close tabs to the right", NULL, TAB_RIGHT, i == count - 1 ? GUI_MENU_DISABLED : 0}
+    };
+    return gui_menu_open(browser_window, x, y, items, 6, tab_command, pages[i]) == 0;
+}
+
+/* ---- commands ---- */
+static void open_address(const char *typed) {
+    char *url = NULL;
+    if(typed[0] == '/') {   /* a file: '%', '#' and '?' are ordinary characters in its name */
+        url = malloc(strlen(typed) * 3 + 8);
+        char *o = url ? stpcpy(url, "file://") : NULL;
+        for(const char *c = typed; o && *c; c++) {
+            if(strchr("%#? ", *c))
+                o += sprintf(o, "%%%02X", *c);
+            else
+                *o++ = *c;
+        }
+        if(o)
+            *o = 0;
+    } else {
+        url = web_address(typed);
+    }
+    if(!url) {
+        browser_say("This is not an address");
+        return;
+    }
+    said[0] = 0;
+    web_view_navigate(browser_tab()->page, url);
+    gui_text_field_set_text(&address, url);
+    gui_widget_focus(&browser_widgets, &view.widget);
+    free(url);
+}
+static void go(void *unused) { (void)unused; open_address(address_text); }
 static void chosen(const char *path, void *data) {
     (void)data;
-    if(path) start(path,1,-1);
+    if(path)
+        open_address(path);
 }
-static void command(int id, void *data) {
-    (void)data;
-    static const gui_file_filter_t filters[]={{"HTML files","*.html;*.htm"},{"All files","*"}};
-    switch(id) {
-    case CMD_NEW: open_tab(NULL); break;
-    case CMD_CLOSE: close_tab(); break;
-    case CMD_OPEN: if(gui_open_file(win,NULL,filters,2,chosen,NULL)) status("Cannot open file dialog"); break;
-    case CMD_QUIT: done=1; break;
-    case CMD_BACK: back(NULL); break;
-    case CMD_FORWARD: forward(NULL); break;
-    case CMD_RELOAD: reload(NULL); break;
-    case CMD_STOP: stop(NULL); break;
-    case CMD_ADDRESS: gui_widget_focus(&widgets,&address.widget);address.anchor=0;address.cursor=address.length;gui_widget_invalidate(&address.widget);break;
-    case CMD_COPY: copy_document(); break;
-    case CMD_ZOOM_IN: if(tab()->zoom<2){tab()->zoom++; reflow();} break;
-    case CMD_ZOOM_OUT: if(tab()->zoom>1){tab()->zoom--; reflow();} break;
-    case CMD_SCRIPT_ON: scripting=1; status("Experimental JS enabled for next navigation; no sandbox"); break;
-    case CMD_SCRIPT_OFF: scripting=0; status("JS disabled for next navigation"); break;
-    }
+void browser_zoom(int steps) {
+    static const float levels[] = {0.5f, 0.67f, 0.8f, 0.9f, 1, 1.1f, 1.25f, 1.5f, 1.75f, 2, 2.5f, 3};
+    int n = (int)(sizeof(levels) / sizeof(levels[0])), i = 0;
+    browser_tab_t *t = browser_tab();
+    while(i + 1 < n && levels[i] < t->zoom - 0.01f)
+        i++;
+    i += steps;
+    t->zoom = steps ? levels[i < 0 ? 0 : i >= n ? n - 1 : i] : 1;
+    fit(t);
+    show_status();
 }
-static unsigned command_state(int id,void *data) {
+static void find_now(int backwards) { web_view_find(browser_tab()->page, find_text[0] ? find_text : NULL, backwards); }
+static void find_changed(void *unused) { (void)unused; find_now(0); }
+static void find_next(void *unused) { (void)unused; find_now(0); }
+
+static unsigned command_state(int id, void *data) {
+    browser_tab_t *t = browser_tab();
     (void)data;
     switch(id) {
-    case CMD_OPEN: return navigating(tab())?GUI_MENU_DISABLED:0;
-    case CMD_SCRIPT_ON: return scripting?GUI_MENU_DISABLED:0;
-    case CMD_SCRIPT_OFF: return scripting?0:GUI_MENU_DISABLED;
-    case CMD_BACK: return back_button.disabled?GUI_MENU_DISABLED:0;
-    case CMD_FORWARD: return forward_button.disabled?GUI_MENU_DISABLED:0;
-    case CMD_RELOAD: return navigating(tab()) || tab()->current<0?GUI_MENU_DISABLED:0;
-    case CMD_STOP: return tab_job(tab())?0:GUI_MENU_DISABLED;
-    case CMD_NEW: return count>=TAB_MAX?GUI_MENU_DISABLED:0;
-    case CMD_ZOOM_IN: return tab()->zoom>=2?GUI_MENU_DISABLED:0;
-    case CMD_ZOOM_OUT: return tab()->zoom<=1?GUI_MENU_DISABLED:0;
+    case CMD_SCRIPTS: return scripts ? GUI_MENU_CHECKED : 0;
+    case CMD_BACK: return t->state.can_back ? 0 : GUI_MENU_DISABLED;
+    case CMD_FORWARD: return t->state.can_forward ? 0 : GUI_MENU_DISABLED;
+    case CMD_STOP: return t->state.loading ? 0 : GUI_MENU_DISABLED;
+    case CMD_NEW: return count >= TAB_MAX ? GUI_MENU_DISABLED : 0;
+    case CMD_OPEN: return browser_asking() ? GUI_MENU_DISABLED : 0;
     default: return 0;
     }
 }
-static void browser_menu(void *unused) {
-    (void)unused;
-    static const gui_menu_item_t items[]={
-        {"New tab","Ctrl+T",CMD_NEW,0},{"Close tab","Ctrl+W",CMD_CLOSE,0},
-        {"Open HTML file","Ctrl+O",CMD_OPEN,0},GUI_MENU_SEP,
-        {"Reload","Ctrl+R",CMD_RELOAD,0},{"Stop","Esc",CMD_STOP,0},
-        {"Zoom in","Ctrl++",CMD_ZOOM_IN,0},{"Zoom out","Ctrl+-",CMD_ZOOM_OUT,0},
-        {"Copy document text","Ctrl+Shift+C",CMD_COPY,0},GUI_MENU_SEP,
-        {"Enable experimental JavaScript",NULL,CMD_SCRIPT_ON,0},
-        {"Disable JavaScript",NULL,CMD_SCRIPT_OFF,0},GUI_MENU_SEP,
-        {"Exit","Ctrl+Q",CMD_QUIT,0}
-    };
-    gui_rect_t r=gui_widget_window_bounds(&menu_button.widget);
-    gui_menu_open_state(win,r.x,r.y+r.h,items,(int)(sizeof(items)/sizeof(items[0])),command,command_state,NULL);
+static void command(int id, void *data) {
+    static const gui_file_filter_t filters[] = {{"Web pages", "*.html;*.htm;*.xhtml;*.svg"}, {"All files", "*"}};
+    browser_tab_t *t = browser_tab();
+    (void)data;
+    if(command_state(id, NULL) & GUI_MENU_DISABLED)
+        return;
+    switch(id) {
+    case CMD_NEW: new_tab(); break;
+    case CMD_CLOSE: browser_close(t); break;
+    case CMD_OPEN:
+        if(gui_open_file(browser_window, NULL, filters, 2, chosen, NULL))
+            browser_say("Cannot open the file dialog");
+        break;
+    case CMD_QUIT: done = 1; break;
+    case CMD_BACK: web_view_history(t->page, -1); break;
+    case CMD_FORWARD: web_view_history(t->page, 1); break;
+    case CMD_RELOAD: web_view_reload(t->page, 0); break;
+    case CMD_RELOAD_ALL: web_view_reload(t->page, 1); break;
+    case CMD_STOP: web_view_stop(t->page); break;
+    case CMD_ADDRESS: focus_address(); break;
+    case CMD_ZOOM_IN: browser_zoom(1); break;
+    case CMD_ZOOM_OUT: browser_zoom(-1); break;
+    case CMD_ZOOM_OFF: browser_zoom(0); break;
+    case CMD_SCRIPTS:
+        scripts = !scripts;
+        for(int i = 0; i < count; i++)
+            web_view_scripts(pages[i]->page, scripts);
+        save_settings();
+        web_view_reload(t->page, 0);
+        break;
+    case CMD_FIND:
+        gui_widget_set_hidden(&find.widget, 0);
+        gui_widget_focus(&browser_widgets, &find.widget);
+        find.anchor = 0;
+        find.cursor = find.length;
+        gui_widget_invalidate(&find.widget);
+        break;
+    case CMD_FIND_NEXT: find_now(0); break;
+    case CMD_FIND_BACK: find_now(1); break;
+    case CMD_FIND_CLOSE:
+        gui_widget_set_hidden(&find.widget, 1);
+        gui_widget_focus(&browser_widgets, &view.widget);
+        web_view_find(t->page, NULL, 0);
+        break;
+    case CMD_NEXT_TAB: gui_tabs_select(&tabs, (active + 1) % count); break;
+    case CMD_LAST_TAB: gui_tabs_select(&tabs, (active + count - 1) % count); break;
+    }
 }
-static int shortcut(gui_widget_t *w,const gui_event_t *e,unsigned phase,void *data) {
-    (void)w;(void)phase;(void)data;
-    if(e->type==GUI_MOTION||e->type==GUI_BUTTON||e->type==GUI_WHEEL){css_input_pending=1;css_x=e->x;css_y=e->y;if(e->type==GUI_BUTTON&&e->code==BTN_LEFT){css_pressed=!!e->value;css_keyboard=0;}}
-    if(e->type!=GUI_KEY || e->value!=1)return 0;
-    css_keyboard=1;css_input_pending=1;
-    int id=0,ctrl=e->mods&INPUT_MOD_CTRL,alt=e->mods&INPUT_MOD_ALT,shift=e->mods&INPUT_MOD_SHIFT;
+static void back(void *u) { (void)u; command(CMD_BACK, NULL); }
+static void forward(void *u) { (void)u; command(CMD_FORWARD, NULL); }
+static void reload_or_stop(void *u) { (void)u; command(browser_tab()->state.loading ? CMD_STOP : CMD_RELOAD, NULL); }
+static void main_menu(void *unused) {
+    (void)unused;
+    static const gui_menu_item_t items[] = {
+        {"New tab", "Ctrl+T", CMD_NEW, 0}, {"Close tab", "Ctrl+W", CMD_CLOSE, 0},
+        {"Open file", "Ctrl+O", CMD_OPEN, 0}, GUI_MENU_SEP,
+        {"Reload", "Ctrl+R", CMD_RELOAD, 0}, {"Stop", "Esc", CMD_STOP, 0}, {"Find in page", "Ctrl+F", CMD_FIND, 0},
+        {"Zoom in", "Ctrl++", CMD_ZOOM_IN, 0}, {"Zoom out", "Ctrl+-", CMD_ZOOM_OUT, 0}, {"Actual size", "Ctrl+0", CMD_ZOOM_OFF, 0},
+        GUI_MENU_SEP, {"JavaScript", NULL, CMD_SCRIPTS, 0}, GUI_MENU_SEP,
+        {"Exit", "Ctrl+Q", CMD_QUIT, 0}
+    };
+    gui_rect_t r = gui_widget_window_bounds(&menu_button.widget);
+    gui_menu_open_state(browser_window, r.x, r.y + r.h, items, (int)(sizeof(items) / sizeof(items[0])), command, command_state, NULL);
+}
+
+/* Keys of the browser come before those of the page */
+static int shortcut(gui_widget_t *w, const gui_event_t *e, unsigned phase, void *data) {
+    (void)w;
+    (void)phase;
+    (void)data;
+    if(e->type == GUI_MOTION && view.inside && browser_widgets.capture != &view.widget) {
+        gui_rect_t b = gui_widget_window_bounds(&view.widget);
+        if(e->x < b.x || e->y < b.y || e->x >= b.x + b.w || e->y >= b.y + b.h)
+            browser_view_leave(&view);
+    }
+    if(e->type != GUI_KEY || !e->value)
+        return 0;
+    int id = 0, ctrl = e->mods & INPUT_MOD_CTRL, alt = e->mods & INPUT_MOD_ALT, shift = e->mods & INPUT_MOD_SHIFT;
+    int finding = !find.widget.hidden;
     if(ctrl && !alt) {
         switch(e->code) {
-        case KC_T:id=CMD_NEW;break;case KC_W:id=CMD_CLOSE;break;case KC_O:id=CMD_OPEN;break;
-        case KC_Q:id=CMD_QUIT;break;case KC_L:id=CMD_ADDRESS;break;case KC_R:id=CMD_RELOAD;break;
-        case KC_EQUAL:case KC_KPPLUS:id=CMD_ZOOM_IN;break;
-        case KC_MINUS:case KC_KPMINUS:id=CMD_ZOOM_OUT;break;
-        case KC_C:if(shift)id=CMD_COPY;break;
+        case KC_T: id = CMD_NEW; break;
+        case KC_W: id = CMD_CLOSE; break;
+        case KC_O: id = CMD_OPEN; break;
+        case KC_Q: id = CMD_QUIT; break;
+        case KC_L: id = CMD_ADDRESS; break;
+        case KC_R: id = shift ? CMD_RELOAD_ALL : CMD_RELOAD; break;
+        case KC_F: id = CMD_FIND; break;
+        case KC_G: id = shift ? CMD_FIND_BACK : CMD_FIND_NEXT; break;
+        case KC_0: case KC_KP0: id = CMD_ZOOM_OFF; break;
+        case KC_EQUAL: case KC_KPPLUS: id = CMD_ZOOM_IN; break;
+        case KC_MINUS: case KC_KPMINUS: id = CMD_ZOOM_OUT; break;
+        case KC_PAGEDOWN: id = CMD_NEXT_TAB; break;
+        case KC_PAGEUP: id = CMD_LAST_TAB; break;
         }
     } else if(alt && !ctrl) {
-        if(e->code==KC_LEFT)id=CMD_BACK;else if(e->code==KC_RIGHT)id=CMD_FORWARD;
+        if(e->code == KC_LEFT) id = CMD_BACK;
+        else if(e->code == KC_RIGHT) id = CMD_FORWARD;
     } else if(!ctrl && !alt) {
-        if(e->code==KC_F5)id=CMD_RELOAD;
-        else if(e->code==KC_ESC && tab_job(tab()))id=CMD_STOP;
+        if(e->code == KC_F5) id = CMD_RELOAD;
+        else if(e->code == KC_F3) id = shift ? CMD_FIND_BACK : CMD_FIND_NEXT;
+        else if(e->code == KC_ESC && finding) id = CMD_FIND_CLOSE;
+        else if(e->code == KC_ESC && browser_tab()->state.loading) id = CMD_STOP;
+        else if(e->code == KC_ESC && browser_widgets.focus == &address.widget) {
+            show_address();
+            return 1;
+        }
     }
-    if(!id)return 0;
-    /* Commands may detach form widgets; run them after the event route returns. */
-    pending_command=id;return 1;
+    if(!id)
+        return 0;
+    /* A command may detach widgets: it runs after the route of the event */
+    pending_command = id;
+    return 1;
 }
-static void draw(gui_window_t *w,gui_renderer_t *r) {
-    gui_render_fill(r,(gui_rect_t){0,0,w->canvas.width,w->canvas.height},BG);
-    gui_widgets_paint(&widgets,r);
-}
-static void event(const gui_event_t *e,void *unused) {
-    (void)unused;
-    if(e->type==GUI_CLOSE) done=1;
-    if(e->type==GUI_FOCUS && !e->value){css_input_pending=1;css_x=css_y=-1;css_pressed=0;view.scroll_drag=view.scroll_press=view.content_press=0;gui_widget_invalidate(&view.widget);}
 
-}
-static void place(gui_widget_t *w,gui_edge_t l,gui_edge_t t,gui_edge_t r,gui_edge_t b) {
-    gui_widget_place(w,(gui_place_t){l,t,r,b}); gui_widget_attach(&widgets.root,w);
-}
-static void button(gui_button_t *b,const char *icon,int x,int width,void (*fn)(void *)) {
-    gui_button_init_variant(b,(gui_rect_t){0},NULL,GUI_BUTTON_GHOST,fn,NULL);
-    gui_button_set_icon(b,icon);
-    place(&b->widget,GUI_START(x),GUI_START(TOOL+4),GUI_START(x+width),GUI_START(CONTENT-4));
-}
-int main(int argc,char **argv) {
-    if(web_init()) return 1;
-    if(gui_connect()<0) { web_shutdown(); return 1; }
-    win=gui_create("Web Browser",920,650,0);
-    if(!win) { gui_disconnect(); web_shutdown(); return 1; }
-    (void)gui_subscribe_window_metrics(win);
-    gui_widgets_init(&widgets,win,&redraw);
-    gui_panel_init(&top_panel,BAR,gui_theme_default()->colors[GUI_COLOR_BORDER],GUI_PANEL_BOTTOM);
-    gui_status_bar_init(&status_bar,(gui_rect_t){0},status_text,NULL,0);
-    place(&top_panel.widget,GUI_START(0),GUI_START(0),GUI_END(0),GUI_START(CONTENT));
-    place(&status_bar.widget,GUI_START(0),GUI_END(-STATUS),GUI_END(0),GUI_END(0));
-    if(gui_event_listen(&shortcuts,&widgets.root,GUI_EVENT_CAPTURE|GUI_EVENT_TARGET,shortcut,NULL)) {
-        gui_destroy(win);gui_disconnect();web_shutdown();return 1;
-    }
-    gui_tabs_init(&tabs,tab_changed,NULL);
-    gui_tabs_set_actions(&tabs,tabs_add,tabs_close);
-    tabs.widget.context_menu=tab_context;
-    place(&tabs.widget,GUI_START(0),GUI_START(TOP),GUI_END(0),GUI_START(TOOL));
-    button(&back_button,"arrow-left",5,34,back);button(&forward_button,"arrow-right",41,34,forward);
-    button(&reload_button,"refresh",77,34,reload_or_stop);
-    gui_text_field_init(&address,(gui_rect_t){0},address_text,sizeof(address_text),0);
-    address.activate=go; address.placeholder="Enter a web address";
-    address.background=gui_theme_default()->colors[GUI_COLOR_SURFACE];
-    place(&address.widget,GUI_START(118),GUI_START(TOOL+5),GUI_END(-48),GUI_START(CONTENT-5));
-    gui_button_init_variant(&menu_button,(gui_rect_t){0},"...",GUI_BUTTON_GHOST,browser_menu,NULL);
-    place(&menu_button.widget,GUI_END(-42),GUI_START(TOOL+4),GUI_END(-5),GUI_START(CONTENT-4));
-    browser_view_init(&view,navigate_link); view.report=status;view.navigate_form=start_form;
-    place(&view.widget,GUI_START(0),GUI_START(CONTENT),GUI_END(0),GUI_END(-STATUS));
-    gui_image_init(&picture,(gui_rect_t){0},NULL,0,0,GUI_IMAGE_CONTAIN,BG);
-    place(&picture.widget,GUI_START(0),GUI_START(CONTENT),GUI_END(0),GUI_END(-STATUS));
-    gui_widget_set_hidden(&picture.widget,1);
-    open_tab(NULL);
-    int result=count?0:-1;
-    int arg=1;
-    if(argc>1 && !strcmp(argv[1],"--javascript")) { scripting=1; arg++; }
-    if(count && argc>arg) {
-        if(argv[arg][0]=='/') start(argv[arg],1,-1);
-        else { gui_text_field_set_text(&address,argv[arg]); go(NULL); }
-    }
-    gui_renderer_t renderer; gui_renderer_init_software(&renderer,&win->canvas);
-    gui_app_t app; gui_app_init(&app); gui_app_window_t window={0};
-    if(!result) result=gui_app_add_window(&app,&window,&widgets,&renderer,draw,event,NULL,GUI_APP_AUTO_RESIZE);
-    while(!result && !done) {
-        finish();
-        if(!navigating(tab())){web_window_metrics_t m=window_metrics(tab());web_page_window_metrics(&tab()->page,&m,tab()->offset,tab()->zoom);}
-        unsigned previous_errors=tab()->page.script_errors;
-        if(!navigating(tab()) && web_page_tick_layout(&tab()->page,tab()->session,tab()->layout_valid?&tab()->layout:NULL,tab()->offset,tab()->zoom)>0) {
-            tab()->layout_valid=0;
-            snprintf(tab()->label,sizeof(tab()->label),"%.60s",tab()->page.title);
-            gui_set_title(win,tab()->label); gui_widget_invalidate(&tabs.widget); reflow();
+/* ---- the loop ---- */
+static void look(void) { /* at what the pages have to tell */
+    again = 0;
+    for(int i = 0; i < count; i++) {
+        browser_tab_t *t = pages[i];
+        web_state_t now;
+        char label[64];
+        web_view_state(t->page, &now);
+        int moved = strcmp(now.url, t->state.url) != 0, changed = memcmp(&now, &t->state, sizeof(now)) != 0;
+        t->state = now;
+        size_t n = (size_t)snprintf(label, sizeof(label), "%.60s", now.title[0] ? now.title : strcmp(now.url, "about:blank") && now.url[0] ? now.url : "New tab");
+        while(n && ((unsigned char)label[n - 1] & 0xc0) == 0x80 && n == 60) /* no half of a character at the end */
+            label[--n] = 0;
+        if(strcmp(label, t->label)) {
+            strcpy(t->label, label);
+            gui_widget_invalidate(&tabs.widget);
+            if(i == active)
+                gui_set_title(browser_window, t->label);
         }
-        if(!navigating(tab()))apply_script_scroll(tab());
-        if(tab()->page.script_errors!=previous_errors) {
-            page_status(tab());
-            snprintf(status_text,sizeof(status_text),"%s",tab()->status);
-            gui_status_bar_set_text(&status_bar,status_text);
+        if(i == active && changed) {
+            if(moved && (browser_widgets.focus != &address.widget || now.url[0]))
+                show_address();
+            show_buttons();
+            show_status();
         }
-        if(last_width!=win->canvas.width)reflow();
-        else if(last_height!=win->canvas.height)reflow();
-        if(web_layout_animate(&tab()->layout,(uint64_t)(mx_clock_get_monotonic()/1000000))){browser_forms_sync(&view);gui_widget_invalidate(&view.widget);}
-        int wait=(running()||tab()->layout.animated)?20:-1;
-        int script_wait=navigating(tab())?-1:web_page_script_wait(&tab()->page);
-        if(script_wait>=0&&(wait<0||script_wait<wait))wait=script_wait;
-        /* A ready script is handled on the next pass, not a busy GUI poll. */
-        if(wait==0)wait=1;
-        if(gui_app_step(&app,NULL,0,wait)<0)result=-1;
-        if(css_input_pending&&!navigating(tab())&&view.tab==tab()){
-            css_input_pending=0;
-            size_t h=widgets.active?browser_view_hit(&view,css_x,css_y):SIZE_MAX;
-            size_t f=widgets.active?browser_forms_focus_block(&view):SIZE_MAX;
-            if(web_page_interaction(&tab()->page,tab()->session,h,css_pressed?h:SIZE_MAX,f,css_keyboard)>0){tab()->layout_valid=0;reflow();}
-        }
-        if(pending_command){int id=pending_command;pending_command=0;if(!command_state(id,NULL))command(id,NULL);}
     }
-    for(int i=0;i<TAB_MAX;i++)if(jobs[i].active)job_cancel(&jobs[i]);
-    for(int i=0;i<TAB_MAX;i++)if(jobs[i].active){browser_tab_t *t=jobs[i].discard?jobs[i].tab:NULL;job_clear(&jobs[i]);if(t)tab_destroy(t);}
-    gui_event_unlisten(&shortcuts);browser_forms_destroy(&view);gui_app_remove_window(&window);
-    gui_file_dialog_close(); gui_menu_close();
-    while(widgets.root.children) gui_widget_detach(widgets.root.children);
-    for(int i=0;i<count;i++) tab_destroy(pages[i]);
-    gui_renderer_destroy(&renderer); gui_destroy(win); gui_disconnect(); web_shutdown();
-    return result<0?1:0;
+    browser_view_damage(&view, &redraw);
+    for(int i = 0; i < count && !done; i++)
+        browser_ask(pages[i], &view);
+}
+static void draw(gui_window_t *w, gui_renderer_t *r) {
+    (void)w;
+    gui_widgets_paint(&browser_widgets, r);
+}
+static int dispatch(const gui_event_t *e) {
+    if(browser_ask_event(e) || e->win != browser_window->id)
+        return 0;
+    if(e->type == GUI_RESIZE) {
+        if(gui_resize(browser_window, e->w, e->h) < 0)
+            return -1;
+        gui_widgets_layout(&browser_widgets);
+    }
+    if(!gui_widgets_event(&browser_widgets, e)) {
+        if(e->type == GUI_CLOSE)
+            done = 1;
+        else if(e->type == GUI_ENTER && !e->value)
+            browser_view_leave(&view);
+    }
+    if(pending_command) {
+        int id = pending_command;
+        pending_command = 0;
+        command(id, NULL);
+    }
+    return 0;
+}
+static int run(void) {
+    gui_renderer_t renderer;
+    int result = 0;
+    gui_renderer_init_software(&renderer, &browser_window->canvas);
+    while(!done && !result) {
+        mx_wait_item_t item = {.handle = wake, .waitfor = MX_SIGNAL_SIGNALED};
+        gui_event_t e;
+        int ready = 0, focus = browser_widgets.active && browser_widgets.focus == &view.widget;
+        mx_object_signal(wake, MX_SIGNAL_SIGNALED, 0);  /* clear first, then look */
+        look();
+        if(done)
+            break;
+        fit(browser_tab());
+        if(focus != focused) {
+            focused = focus;
+            web_view_focus(browser_tab()->page, focus);
+        }
+        browser_view_hold();
+        result = gui_redraw_render(&redraw, browser_window, &renderer, draw) < 0;
+        browser_view_release();
+        int wait = again ? 0 : gui_redraw_pending(&redraw) && !browser_window->frame_pending ? 16 : -1;
+        if(result || gui_wait_sources(&item, 1, wait, &ready) < 0)
+            break;
+        for(int i = 0; ready && i < 64 && !done && gui_event(&e, 0) > 0; i++)
+            if(dispatch(&e) < 0)
+                result = 1;
+    }
+    gui_renderer_destroy(&renderer);
+    return result;
+}
+
+static void place(gui_widget_t *w, gui_edge_t l, gui_edge_t t, gui_edge_t r, gui_edge_t b) {
+    gui_widget_place(w, (gui_place_t){l, t, r, b});
+    gui_widget_attach(&browser_widgets.root, w);
+}
+static void button(gui_button_t *b, const char *icon, int x, void (*fn)(void *)) {
+    gui_button_init_variant(b, (gui_rect_t){0}, NULL, GUI_BUTTON_GHOST, fn, NULL);
+    gui_button_set_icon(b, icon);
+    place(&b->widget, GUI_START(x), GUI_START(TOOL + 4), GUI_START(x + 34), GUI_START(CONTENT - 4));
+}
+static void build_window(void) {
+    const uint32_t *colors = gui_theme_default()->colors;
+    gui_widgets_init(&browser_widgets, browser_window, &redraw);
+    gui_panel_init(&top_panel, colors[GUI_COLOR_SURFACE], colors[GUI_COLOR_BORDER], GUI_PANEL_BOTTOM);
+    place(&top_panel.widget, GUI_START(0), GUI_START(0), GUI_END(0), GUI_START(CONTENT));
+    gui_status_bar_init(&status_bar, (gui_rect_t){0}, status_text, detail_text, 90);
+    place(&status_bar.widget, GUI_START(0), GUI_END(-STATUS), GUI_END(0), GUI_END(0));
+    gui_event_listen(&shortcuts, &browser_widgets.root, GUI_EVENT_CAPTURE | GUI_EVENT_TARGET, shortcut, NULL);
+    gui_tabs_init(&tabs, tab_changed, NULL);
+    gui_tabs_set_actions(&tabs, tabs_add, tabs_close);
+    tabs.widget.context_menu = tab_menu;
+    place(&tabs.widget, GUI_START(0), GUI_START(0), GUI_END(0), GUI_START(TOOL));
+    button(&back_button, "arrow-left", 5, back);
+    button(&forward_button, "arrow-right", 41, forward);
+    button(&reload_button, "refresh", 77, reload_or_stop);
+    gui_text_field_init(&address, (gui_rect_t){0}, address_text, sizeof(address_text), 0);
+    address.activate = go;
+    address.placeholder = "Enter a web address";
+    address.background = colors[GUI_COLOR_SURFACE];
+    place(&address.widget, GUI_START(118), GUI_START(TOOL + 5), GUI_END(-48), GUI_START(CONTENT - 5));
+    gui_button_init_variant(&menu_button, (gui_rect_t){0}, "...", GUI_BUTTON_GHOST, main_menu, NULL);
+    place(&menu_button.widget, GUI_END(-42), GUI_START(TOOL + 4), GUI_END(-5), GUI_START(CONTENT - 4));
+    browser_view_init(&view);
+    place(&view.widget, GUI_START(0), GUI_START(CONTENT), GUI_END(0), GUI_END(-STATUS));
+    gui_text_field_init(&find, (gui_rect_t){0}, find_text, sizeof(find_text), 0);
+    find.changed = find_changed;
+    find.activate = find_next;
+    find.placeholder = "Find in page";
+    gui_widget_set_hidden(&find.widget, 1);
+    place(&find.widget, GUI_END(-FIND_W - 20), GUI_START(CONTENT + 6), GUI_END(-20), GUI_START(CONTENT + 36));
+}
+static void log_line(const char *level, const char *text) { fprintf(stderr, "browser: %s: %s\n", level, text); }
+
+int main(int argc, char **argv) {
+    web_font_file_t *fonts;
+    const char *start = NULL;
+    int verbose = 0;
+    load_settings();
+    for(int i = 1; i < argc; i++) {
+        if(!strcmp(argv[i], "--javascript")) scripts = 1;
+        else if(!strcmp(argv[i], "--no-javascript")) scripts = 0;
+        else if(!strcmp(argv[i], "--console")) verbose = 1;
+        else start = argv[i];
+    }
+    if(mx_event_create(0, &wake) != MX_OK || gui_connect() < 0)
+        return 1;
+    browser_window = gui_create("Web Browser", 1000, 700, 0);
+    if(!browser_window) {
+        gui_disconnect();
+        return 1;
+    }
+    (void)gui_subscribe_window_metrics(browser_window);
+    size_t font_count = browser_fonts(&fonts);
+    if(folder())
+        mkdir(folder(), 0700);
+    engine = web_engine_create(&(web_engine_config_t){.fonts = fonts, .font_count = font_count, .storage = folder(),
+                                                      .languages = languages, .log = verbose ? log_line : NULL});
+    build_window();
+    int result = !engine || !browser_open(NULL, 1);
+    if(!result) {
+        if(start)
+            open_address(start);
+        else
+            focus_address();
+        result = run();
+    }
+    browser_ask_cancel(NULL);
+    gui_event_unlisten(&shortcuts);
+    gui_file_dialog_close();
+    gui_menu_close();
+    while(browser_widgets.root.children)
+        gui_widget_detach(browser_widgets.root.children);
+    gui_destroy(browser_window);
+    gui_disconnect();
+    for(int i = 0; i < count; i++)
+        web_view_destroy(pages[i]->page);
+    web_engine_destroy(engine);
+    return result;
 }

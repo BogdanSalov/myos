@@ -7,7 +7,8 @@
 #include "../text/font.h"
 #include "raster.h"
 
-typedef struct { char *text; uint8_t placeholder,checked,mixed,disabled,focused,hide_text; float value; uint32_t color; } web_control_t; /* text: malloc; value: 0..1 of a range, progress or meter, <0: unknown */
+typedef struct { char *text; uint8_t placeholder,checked,mixed,disabled,focused,hide_text; float value; uint32_t color;
+    uint32_t from,to; float scroll_x,scroll_y; uint8_t caret,selected; } web_control_t; /* text: malloc; value: 0..1 of a range, progress or meter, <0: unknown; from, to: selected bytes of the text, the caret is at `to` */
 typedef struct {
     void *ctx; web_fonts_t *fonts;
     /* The picture of an element (url NULL) or of a url in its style; w, h: pixels it will take, for drawings. NULL: not there (yet). */
@@ -18,17 +19,26 @@ typedef struct {
 } web_painter_t;
 /* A place in the text of the page, by order of drawing. */
 typedef struct { const web_box_t *box; uint32_t at; } web_text_place_t;
-typedef struct { float zoom,scroll_x,scroll_y; web_text_place_t from,to; uint32_t select_color,select_text,canvas; } web_view_t; /* canvas: the color under everything; select_text 0: as it is */
+typedef struct { float zoom,scroll_x,scroll_y; web_text_place_t from,to; uint32_t select_color,select_text,canvas; } web_look_t; /* canvas: the color under everything; select_text 0: as it is */
 typedef struct web_scene web_scene_t;
 web_scene_t *web_scene_create(web_tree_t *,const web_painter_t *); /* both must outlive it */
 void web_scene_free(web_scene_t *);
-void web_scene_draw(web_scene_t *,web_surface_t *,const web_clip_t *,const web_view_t *);
+void web_scene_draw(web_scene_t *,web_surface_t *,const web_clip_t *,const web_look_t *);
 typedef struct { const web_box_t *box; float x,y; web_text_place_t text; } web_hit_t; /* x, y: from its border box; text: the nearest letter of the same block, box NULL: none */
-int web_scene_hit(web_scene_t *,const web_view_t *,float x,float y,web_hit_t *); /* x, y: CSS pixels of the window; 0: only the canvas is there */
+int web_scene_hit(web_scene_t *,const web_look_t *,float x,float y,web_hit_t *); /* x, y: CSS pixels of the window; 0: only the canvas is there */
 /* Around the pieces of an element as they are on the screen, with transforms and scrolling, in CSS pixels of the window. */
-int web_scene_rect(web_scene_t *,const web_view_t *,const web_box_t *,web_rect_t *);
+int web_scene_rect(web_scene_t *,const web_look_t *,const web_box_t *,web_rect_t *);
 void web_scene_extent(const web_scene_t *,float *w,float *h); /* what the page can be scrolled over */
 int web_box_scrolls(const web_box_t *,int axis); /* by the user: 1 if it has something to scroll */
+
+/* The text of a field in lines, as it is drawn; x, y: from the content box, without the scrolling of the field. */
+typedef struct { uint32_t start,length; float x,y; } web_field_line_t;
+typedef struct { const css_style_t *style; char *shown; web_field_line_t *lines; unsigned count; float height,ascent,descent,width; uint8_t hidden; } web_field_text_t;
+void web_field_layout(web_fonts_t *,const web_box_t *,const web_control_t *,web_field_text_t *);
+void web_field_text_free(web_field_text_t *);
+void web_field_place(web_fonts_t *,const web_field_text_t *,uint32_t at,float *x,float *y,unsigned *line); /* of the caret before a byte of the value */
+uint32_t web_field_at(web_fonts_t *,const web_field_text_t *,float x,float y); /* the nearest place for it */
+uint32_t web_field_in_line(web_fonts_t *,const web_field_text_t *,unsigned line,float x);
 
 /* ---- between the files of paint/ ---- */
 typedef struct web_space_node {
@@ -45,7 +55,7 @@ struct web_scene {
     web_space_node_t **nodes; size_t node_count,node_capacity; web_box_t *canvas; int outlines; uint32_t next_order,serial; float width,height;
 };
 typedef struct {
-    web_scene_t *s; const web_painter_t *p; const web_view_t *v; web_surface_t *to; web_space_node_t *base; web_clip_t base_clip;
+    web_scene_t *s; const web_painter_t *p; const web_look_t *v; web_surface_t *to; web_space_node_t *base; web_clip_t base_clip;
     web_matrix_t m; web_clip_t clip; uint8_t **masks; size_t mask_count,mask_capacity; int op; /* m, clip: of the space in use; op: how backgrounds are put on */
 } web_paint_t;
 /* A rounded rectangle, in pixels when the space is not turned, else in CSS pixels with `m` to draw it. */

@@ -10,7 +10,7 @@
 #include <wctype.h>
 
 typedef struct {const char *name;int value;unsigned level;} counter_t;
-typedef struct {web_tree_t *t;css_styler_t *s;counter_t *counters;size_t counter_count,counter_capacity;unsigned level,depth;int quotes;} build_t;
+typedef struct {web_tree_t *t;css_styler_t *s;counter_t *counters;size_t counter_count,counter_capacity;unsigned level,depth;int quotes;web_box_t **tops;size_t top_count,top_capacity;} build_t;
 
 static int is_space(char c){return c==' '||c=='\t'||c=='\n'||c=='\r'||c=='\f';}
 static int keeps_space(const css_style_t *s){return s->white_space==CSS_WS_PRE||s->white_space==CSS_WS_PRE_WRAP||s->white_space==CSS_WS_BREAK_SPACES;}
@@ -267,7 +267,15 @@ static void element(build_t *b,web_box_t *parent,const lxb_dom_node_t *n,const c
     if(s->display==CSS_D_CONTENTS){pseudo(b,parent,n,s,CSS_PE_BEFORE);children(b,parent,n,s);pseudo(b,parent,n,s,CSS_PE_AFTER);goto out;}
     if(n->local_name==LXB_TAG_BR){web_box_t *x=web_box_new(b->t,BOX_BREAK,s,n);if(x){x->is_inline=1;web_box_append(parent,x);remember(b->t,n,x);}goto out;}
     if(n->local_name==LXB_TAG_WBR){web_box_t *x=text_box(b,parent,s,NULL,"\xe2\x80\x8b",3);if(x)remember(b->t,n,x);goto out;}
+    unsigned top=b->t->host->top?b->t->host->top(b->t->host->ctx,n):0;
+    if(top){ /* it goes behind everything else, in the order of the layer */
+        parent=web_box_new(b->t,BOX_FLOW,up,NULL);if(!parent||WEB_GROW(b->tops,b->top_capacity,b->top_count+1))goto out;
+        parent->top=top;b->tops[b->top_count++]=parent;if(s->position!=CSS_ABSOLUTE)s->position=CSS_FIXED;s->float_=0;
+        css_style_t *k=css_styler_style(b->s,n,CSS_PE_BACKDROP,s,NULL,0,&b->t->arena);
+        if(k&&k->display!=CSS_D_NONE){web_box_t *w=web_box_new(b->t,BOX_FLOW,k,n);if(w){w->pseudo=CSS_PE_BACKDROP;w->out=w->bfc=1;w->top=top;web_box_append(parent,w);}}
+    }
     web_box_t *x=web_box_new(b->t,inner_of(s),s,n);if(!x)goto out;
+    x->top=top;
     x->is_inline=(uint8_t)inline_outside(s);x->out=s->position==CSS_ABSOLUTE||s->position==CSS_FIXED;
     web_box_append(parent,x);remember(b->t,n,x);
     int kind=replaced(b,x,n);
@@ -315,12 +323,18 @@ out:css_styler_leave(b->s,n);
     while(b->counter_count&&b->counters[b->counter_count-1].level>b->level)b->counter_count--;
     b->level--;b->depth--;
 }
+static void child(build_t *b,web_box_t *x,const lxb_dom_node_t *c,const css_style_t *s){
+    if(c->type==LXB_DOM_NODE_TYPE_ELEMENT)element(b,x,c,s);
+    else if(c->type==LXB_DOM_NODE_TYPE_TEXT){const lexbor_str_t *d=&lxb_dom_interface_text((lxb_dom_node_t *)(uintptr_t)c)->char_data.data;if(d->length){web_box_t *t=text_box(b,x,s,c,(const char *)d->data,d->length);if(t)remember(b->t,c,t);}}
+}
 static web_box_t *children(build_t *b,web_box_t *x,const lxb_dom_node_t *n,const css_style_t *s){
-    for(const lxb_dom_node_t *c=n->first_child;c;c=c->next){
-        if(b->t->failed)break;
-        if(c->type==LXB_DOM_NODE_TYPE_ELEMENT)element(b,x,c,s);
-        else if(c->type==LXB_DOM_NODE_TYPE_TEXT){const lexbor_str_t *d=&lxb_dom_interface_text((lxb_dom_node_t *)(uintptr_t)c)->char_data.data;if(d->length){web_box_t *t=text_box(b,x,s,c,(const char *)d->data,d->length);if(t)remember(b->t,c,t);}}
+    const css_context_t *q=css_styler_context(b->s);const lxb_dom_node_t *in=q->shadow?q->shadow(n):NULL;int given=0;
+    if(!in&&q->slot&&n->local_name==LXB_TAG_SLOT){ /* the children of the host that stand here, else its own */
+        const lxb_dom_node_t *top=n;while(top->parent)top=top->parent;
+        const lxb_dom_node_t *host=q->host(top);
+        if(host)for(const lxb_dom_node_t *c=host->first_child;c&&!b->t->failed;c=c->next)if((c->type==LXB_DOM_NODE_TYPE_ELEMENT||c->type==LXB_DOM_NODE_TYPE_TEXT)&&q->slot(c)==n){given=1;child(b,x,c,s);}
     }
+    if(!given)for(const lxb_dom_node_t *c=(in?in:n)->first_child;c&&!b->t->failed;c=c->next)child(b,x,c,s);
     return x;
 }
 /* ---- white space and case ---- */
@@ -475,11 +489,12 @@ static void normalize(build_t *b,web_box_t *p){
 }
 web_tree_t *web_tree_build(css_styler_t *s,const lxb_dom_node_t *root,const web_host_t *host,float width,float height){
     web_tree_t *t=calloc(1,sizeof(*t));if(!t)return NULL;
-    t->host=host;t->styler=s;t->width=width;t->height=height;t->arena.limit=512u<<20;
+    t->host=host;t->styler=s;t->above=css_styler_context(s)->state.above;t->width=width;t->height=height;t->arena.limit=512u<<20;
     build_t b={.t=t,.s=s};css_style_t *page=WEB_NEW(&t->arena,css_style_t);
     if(page){*page=*css_styler_initial(s);page->em_parent=0;page->display=CSS_D_BLOCK;for(int i=0;i<4;i++)page->border_width[i]=0;page->outline_width=0;t->root=web_box_new(t,BOX_FLOW,page,NULL);}
     if(!t->root){web_tree_free(t);return NULL;}
     t->root->bfc=1;t->root->is_root=1;if(root)element(&b,t->root,root,page);
-    normalize(&b,t->root);free(b.counters);return t;
+    for(unsigned k=1;b.top_count&&k<100000;k++){int more=0;for(size_t i=0;i<b.top_count;i++){if(b.tops[i]->top==k)for(web_box_t *x=b.tops[i]->first,*next;x;x=next){next=x->next;web_box_append(t->root,x);}more|=b.tops[i]->top>k;}if(!more)break;}
+    normalize(&b,t->root);free(b.counters);free(b.tops);return t;
 }
 web_box_t *web_tree_box(const web_tree_t *t,const lxb_dom_node_t *n){web_box_t *b=web_map_get(&t->boxes,n);while(b&&b->hidden&&b->same)b=b->same;return b;}

@@ -15,6 +15,6 @@ int css_end(css_cur_t);
 int css_read_len(css_cur_t *,const css_env_t *,css_len_t *);
 int css_read_position(css_cur_t *,const css_env_t *,css_len_t *x,css_len_t *y);
 int css_read_image(css_cur_t *,const css_env_t *,web_arena_t *,const char *base,css_image_t *);
-int css_read_timing(css_cur_t *,css_timing_t *);
+int css_read_timing(css_cur_t *,css_timing_t *); void css_transform_make(css_transform_t *);
 int css_keyword(const css_tok_t *,const char *words); /* index in "a|b|c" or -1 */
 #endif

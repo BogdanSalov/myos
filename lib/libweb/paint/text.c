@@ -155,33 +155,78 @@ static web_control_t state(web_paint_t *p,const web_box_t *b){
         if(!isnan(x))c.value=hi>lo?max_f(0,min_f(1,(x-lo)/(hi-lo))):0;
     }else if(b->control==CONTROL_COLOR){c.color=0xff000000;v=css_attr(n,"value",&k);css_color_t q;if(v&&css_parse_color(v,k,NULL,&q))c.color=q;}
     if(p->p->control)p->p->control(p->p->ctx,n,b->control,&c);
-    if(!c.text&&(b->control==CONTROL_TEXT||b->control==CONTROL_TEXTAREA)){v=css_attr(n,"placeholder",&k);if(v&&k){c.text=copy(v,k);c.placeholder=1;}}
+    if((!c.text||!*c.text)&&(b->control==CONTROL_TEXT||b->control==CONTROL_TEXTAREA)){free(c.text);c.text=NULL;v=css_attr(n,"placeholder",&k);if(v&&k){c.text=copy(v,k);c.placeholder=1;}}
     return c;
 }
-static void field_text(web_paint_t *p,const web_box_t *b,const web_control_t *c){
-    css_style_t st=*(c->placeholder&&b->extra_style?b->extra_style:b->style);const css_style_t *s=&st;if(!c->text||s->opacity<=0)return;
-    if(c->placeholder&&s->opacity<1){uint32_t q=ink_of(s);st.color=(q&0xffffff)|(uint32_t)((float)(q>>24)*s->opacity)<<24;st.text_fill_set=0;}
-    float x=b->ax+content_x(b),y=b->ay+content_y(b),w=b->w-box_hpad(b),h=b->h-box_vpad(b),a,d,l,xh;web_clip_t keep=p->clip;web_frame_t f=web_frame_of(p);
-    if(f.straight)p->clip=web_clip_rect(p->clip,(int)floor(x*p->m.a+p->m.e),(int)floor((b->ay+b->border[0])*p->m.a+p->m.f),(int)ceil((x+w)*p->m.a+p->m.e),(int)ceil((b->ay+b->h-b->border[2])*p->m.a+p->m.f));
-    web_font_metrics(p->p->fonts,s,&a,&d,&l,&xh);float lh=css_line_height(s);if(lh<=0)lh=l;
-    char *t=c->text;
-    if(c->hide_text){size_t n=0;for(const char *q=t;*q;q++)if(((unsigned char)*q&0xc0)!=0x80)n++;char *o=malloc(n*3+1);if(o){for(size_t i=0;i<n;i++)memcpy(o+i*3,"\u2022",3);o[n*3]=0;}t=o?o:t;}
-    if(b->control==CONTROL_TEXT){
-        size_t n=strlen(t);float tw=part(p,s,t,(uint32_t)n,0),at=x;int al=s->text_align&15,rtl=s->direction;if(al==CSS_TA_CENTER)at=x+(w-tw)/2;else if(al==CSS_TA_RIGHT||(al==CSS_TA_END&&!rtl)||(al==CSS_TA_START&&rtl))at=x+w-tw;
-        if(at<x&&tw>w)at=x;
-        letters(p,s,t,n,at,y+roundf((h-a-d)/2)+a,NULL,ink_of(s));
-    }else{ /* words wrap at the width of the field */
-        float base=y+(lh-a-d)/2+a;
-        for(const char *q=t;*q;){
-            const char *end=strchr(q,'\n');size_t n=end?(size_t)(end-q):strlen(q),used=n;
-            if(part(p,s,q,(uint32_t)n,0)>w&&n){size_t lo=0;for(size_t i=1;i<=n;i++)if(i==n||q[i]==' '){if(part(p,s,q,(uint32_t)i,0)>w)break;lo=i;}if(!lo){lo=1;while(lo<n&&part(p,s,q,(uint32_t)lo+1,0)<=w)lo++;while(lo<n&&((unsigned char)q[lo]&0xc0)==0x80)lo++;}n=used=lo;while(q[used]==' ')used++;if(q[used]=='\n')used++;}
-            else used=n+(end?1:0);
-            if(base-a<y+h+d)letters(p,s,q,n,x,base,NULL,ink_of(s));
-            base+=lh;q+=used;if(!used)break;
-        }
+static float wide(web_fonts_t *f,const css_style_t *s,const char *t,uint32_t n){ /* with everything between the letters */
+    float w=web_font_width(f,s,t,n);if(s->letter_spacing!=0||s->word_spacing!=0)for(uint32_t i=0;i<n;i++)if(((unsigned char)t[i]&0xc0)!=0x80)w+=s->letter_spacing+(t[i]==' '?s->word_spacing:0);
+    return w;
+}
+static uint32_t after(const char *t,uint32_t i){if(!t[i])return i;i++;while(((unsigned char)t[i]&0xc0)==0x80)i++;return i;}
+void web_field_layout(web_fonts_t *fonts,const web_box_t *b,const web_control_t *c,web_field_text_t *o){
+    memset(o,0,sizeof(*o));const css_style_t *s=o->style=c->placeholder&&b->extra_style?b->extra_style:b->style;const char *t=c->text?c->text:"";
+    if(c->hide_text&&!c->placeholder){size_t n=0;for(const char *q=t;*q;q++)if(((unsigned char)*q&0xc0)!=0x80)n++;o->shown=malloc(n*3+1);if(o->shown){for(size_t i=0;i<n;i++)memcpy(o->shown+i*3,"\u2022",3);o->shown[n*3]=0;o->hidden=1;}}
+    else o->shown=strdup(t);
+    if(!o->shown)return;
+    t=o->shown;float a,d,l,xh,w=b->w-box_hpad(b),h=b->h-box_vpad(b),lh=css_line_height(s);web_font_metrics(fonts,s,&a,&d,&l,&xh);if(lh<=0)lh=l;
+    o->ascent=a;o->descent=d;size_t cap=0;
+    if(b->control!=CONTROL_TEXTAREA){
+        uint32_t n=(uint32_t)strlen(t);float tw=wide(fonts,s,t,n),at=0;int al=s->text_align&15,rtl=s->direction;if(al==CSS_TA_CENTER)at=(w-tw)/2;else if(al==CSS_TA_RIGHT||(al==CSS_TA_END&&!rtl)||(al==CSS_TA_START&&rtl))at=w-tw;
+        if(at<0)at=0;
+        if(WEB_GROW(o->lines,cap,1))return;
+        o->lines[0]=(web_field_line_t){0,n,at,roundf((h-a-d)/2)};o->count=1;o->height=a+d;o->width=tw;return;
     }
-    if(t!=c->text)free(t);
-    p->clip=keep;
+    o->height=lh;float y=(lh-a-d)/2;int wrap=s->white_space!=CSS_WS_PRE&&s->white_space!=CSS_WS_NOWRAP;
+    for(uint32_t i=0;;){
+        const char *e=strchr(t+i,'\n');uint32_t n=e?(uint32_t)(e-t)-i:(uint32_t)strlen(t+i),used=n;
+        if(wrap&&n&&wide(fonts,s,t+i,n)>w){
+            /* the last space that still fits; widths only grow, so halves find the place */
+            uint32_t lo=0,hi=n;while(lo<hi){uint32_t m=(lo+hi+1)/2;while(m>lo&&((unsigned char)t[i+m]&0xc0)==0x80)m--;if(m==lo){m=after(t+i,lo);if(m>hi)break;}if(wide(fonts,s,t+i,m)<=w)lo=m;else{hi=m-1;while(hi>lo&&((unsigned char)t[i+hi]&0xc0)==0x80)hi--;}}
+            uint32_t k=lo;while(k&&t[i+k]!=' ')k--;
+            if(k){while(t[i+k]==' ')k++;n=k;}else n=lo?lo:after(t+i,0);
+            used=n;
+        }
+        if(WEB_GROW(o->lines,cap,o->count+1))return;
+        o->lines[o->count]=(web_field_line_t){i,n,0,y+lh*(float)o->count};o->count++;float tw=wide(fonts,s,t+i,n);if(tw>o->width)o->width=tw;
+        i+=used;if(t[i]=='\n'&&e==t+i){i++;if(!t[i]){if(WEB_GROW(o->lines,cap,o->count+1))return;o->lines[o->count]=(web_field_line_t){i,0,0,y+lh*(float)o->count};o->count++;return;}}
+        if(!t[i])return;
+    }
+}
+void web_field_text_free(web_field_text_t *l){free(l->shown);free(l->lines);memset(l,0,sizeof(*l));}
+void web_field_place(web_fonts_t *f,const web_field_text_t *l,uint32_t at,float *x,float *y,unsigned *line){
+    unsigned i=0;while(i+1<l->count&&l->lines[i+1].start<=at)i++;
+    *x=*y=0;if(line)*line=i;
+    if(!l->count)return;
+    const web_field_line_t *k=&l->lines[i];uint32_t n=at-k->start;if(n>k->length)n=k->length;
+    *x=k->x+wide(f,l->style,l->shown+k->start,n);*y=k->y;
+}
+uint32_t web_field_in_line(web_fonts_t *f,const web_field_text_t *l,unsigned line,float x){
+    if(!l->count)return 0;
+    if(line>=l->count)line=l->count-1;
+    const web_field_line_t *k=&l->lines[line];const char *t=l->shown+k->start;uint32_t at=0;float last=0;x-=k->x;
+    while(at<k->length){uint32_t n=after(t,at);float w=wide(f,l->style,t,n);if(x<(last+w)/2)break;last=w;at=n;}
+    if(at==k->length&&line+1<l->count&&l->lines[line+1].start==k->start+at&&at)do at--;while(at&&((unsigned char)t[at]&0xc0)==0x80);
+    return k->start+at;
+}
+uint32_t web_field_at(web_fonts_t *f,const web_field_text_t *l,float x,float y){unsigned i=0;while(i+1<l->count&&y>=l->lines[i+1].y)i++;return web_field_in_line(f,l,i,x);}
+static void field_text(web_paint_t *p,const web_box_t *b,const web_control_t *c){
+    web_field_text_t l;web_field_layout(p->p->fonts,b,c,&l);css_style_t st=*l.style;const css_style_t *s=&st;if(!l.count||s->opacity<=0){web_field_text_free(&l);return;}
+    if(c->placeholder&&s->opacity<1){uint32_t q=ink_of(s);st.color=(q&0xffffff)|(uint32_t)((float)(q>>24)*s->opacity)<<24;st.text_fill_set=0;}
+    float x=b->ax+content_x(b),y=b->ay+content_y(b),w=b->w-box_hpad(b);web_clip_t keep=p->clip;web_frame_t f=web_frame_of(p);int area=b->control==CONTROL_TEXTAREA;
+    if(f.straight)p->clip=web_clip_rect(p->clip,(int)floor((x-(area?0:1))*p->m.a+p->m.e),(int)floor((b->ay+b->border[0])*p->m.a+p->m.f),(int)ceil((x+w+1)*p->m.a+p->m.e),(int)ceil((b->ay+b->h-b->border[2])*p->m.a+p->m.f));
+    x-=c->scroll_x;y-=c->scroll_y;uint32_t a=c->from<c->to?c->from:c->to,z=c->from<c->to?c->to:c->from;float top=b->ay-l.height*2,end=b->ay+b->h+l.height;
+    for(unsigned i=0;i<l.count;i++){
+        const web_field_line_t *k=&l.lines[i];float ly=y+k->y;if(ly<top||ly>end)continue;
+        const char *t=l.shown+k->start;uint32_t n=k->length;
+        if(!c->placeholder&&a<z&&z>k->start&&a<=k->start+n){
+            uint32_t u=a>k->start?a-k->start:0,v=z-k->start<n?z-k->start:n;float x0=x+k->x+wide(p->p->fonts,s,t,u),x1=x+k->x+wide(p->p->fonts,s,t,v);if(z>k->start+n)x1+=4;
+            fill(p,x0,ly,x1,ly+l.ascent+l.descent,c->selected?0xffb4d5feu:0xffdcdcdcu);
+        }
+        while(n&&t[n-1]=='\n')n--;
+        if(n)letters(p,s,t,n,x+k->x,ly+l.ascent,NULL,ink_of(s));
+    }
+    if(c->caret&&a==z){float cx=0,cy=0;if(!c->placeholder)web_field_place(p->p->fonts,&l,c->to,&cx,&cy,NULL);else{cx=l.lines[0].x;cy=l.lines[0].y;}fill(p,x+cx,y+cy,x+cx+1,y+cy+l.ascent+l.descent,b->style->color);}
+    web_field_text_free(&l);p->clip=keep;
 }
 int web_option_chosen(web_paint_t *p,const lxb_dom_node_t *n){web_control_t c={.checked=css_attr(n,"selected",NULL)!=NULL};if(p->p->control)p->p->control(p->p->ctx,n,CONTROL_LIST,&c);free(c.text);return c.checked;}
 #define FRAME_COLOR 0xff767676u

@@ -46,7 +46,7 @@ int web_tree_rect(const web_tree_t *t,const lxb_dom_node_t *n,web_rect_t *out){
 /* For css_media_t.container: the nearest container around the node in an earlier tree. */
 int web_tree_container(void *tree,const lxb_dom_node_t *n,const char *name,int axis,float *w,float *h){
     const web_tree_t *t=tree;if(!t)return 0;
-    for(n=n->parent;n&&n->type==LXB_DOM_NODE_TYPE_ELEMENT;n=n->parent){
+    while((n=t->above?t->above(n):n->parent)&&n->type==LXB_DOM_NODE_TYPE_ELEMENT){
         const web_box_t *b=web_tree_box(t,n);if(!b||!b->style->container_type||(axis==2&&b->style->container_type!=1))continue;
         if(name&&(!b->style->container_name||strcmp(b->style->container_name,name)))continue;
         *w=b->w-box_hpad(b);*h=b->style->container_type==1?b->h-box_vpad(b):-1;return 1;

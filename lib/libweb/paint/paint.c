@@ -1,6 +1,7 @@
 /* Layers of a page: what is drawn over what, clips, scrolling, transforms,
  * groups with effects, and which box is under a point. Interface: paint.h. */
 #include "paint.h"
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,7 +73,7 @@ static void prepare(web_scene_t *s,web_box_t *b,float px,float py,around_t a){
         if(k->position==CSS_ABSOLUTE)b->space=a.absolute;else if(k->position==CSS_FIXED)b->space=a.fixed;
         if(placed||top){
             l=WEB_NEW(&s->arena,web_layer_t);if(!l)return;
-            l->box=b;l->up=a.sc;l->stacking=(uint8_t)top;l->effect=(uint8_t)group;l->z=k->z_set&&(placed||item)?k->z_index:0;l->line=(uint8_t)line;b->layer=l;add_kid(s,a.sc,l);
+            l->box=b;l->up=a.sc;l->stacking=(uint8_t)top;l->effect=(uint8_t)group;l->z=b->top?INT_MAX-100000+(int)b->top:k->z_set&&(placed||item)?k->z_index:0;l->line=(uint8_t)line;b->layer=l;add_kid(s,a.sc,l);
             if(top)in.sc=l;
             if(line)for(web_box_t *q=b->parent;q;q=q->parent)if(q->inner!=BOX_INLINE){q->layered=1;break;}
         }
@@ -384,12 +385,12 @@ static void draw_layer(web_paint_t *p,web_layer_t *l){
     else if(l->isolate&&l->stacking)draw_group(p,l,&plain);
     else draw_context(p,l->box,l);
 }
-static void start(web_paint_t *p,web_scene_t *s,web_surface_t *to,const web_clip_t *clip,const web_view_t *v){
+static void start(web_paint_t *p,web_scene_t *s,web_surface_t *to,const web_clip_t *clip,const web_look_t *v){
     web_clip_t all=to?(web_clip_t){to->x,to->y,to->x+to->width,to->y+to->height,NULL,0}:(web_clip_t){-10000000,-10000000,10000000,10000000,NULL,0};
     *p=(web_paint_t){.s=s,.p=s->painter,.v=v,.to=to};p->base_clip=clip?web_clip_rect(*clip,all.x0,all.y0,all.x1,all.y1):all;s->serial++;
 }
 static void finish(web_paint_t *p){for(size_t i=0;i<p->mask_count;i++)free(p->masks[i]);free(p->masks);}
-void web_scene_draw(web_scene_t *s,web_surface_t *to,const web_clip_t *clip,const web_view_t *v){
+void web_scene_draw(web_scene_t *s,web_surface_t *to,const web_clip_t *clip,const web_look_t *v){
     web_paint_t p;start(&p,s,to,clip,v);web_brush_t c=web_brush_color(v->canvas);web_fill_rect(to,&p.base_clip,p.base_clip.x0,p.base_clip.y0,p.base_clip.x1,p.base_clip.y1,&c,WEB_OP_OVER);
     if(s->canvas){
         use(&p,s->page);const web_box_t *r=s->tree->root->first;while(r&&!r->node)r=r->next;
@@ -476,7 +477,7 @@ static void letter_at(probe_t *h,const web_box_t *c,web_text_place_t *o){ /* the
     }
     o->box=f->box;o->at=f->start+at;
 }
-int web_scene_hit(web_scene_t *s,const web_view_t *v,float x,float y,web_hit_t *o){
+int web_scene_hit(web_scene_t *s,const web_look_t *v,float x,float y,web_hit_t *o){
     *o=(web_hit_t){0};probe_t h={.x=x*v->zoom,.y=y*v->zoom};start(&h.p,s,NULL,NULL,v);
     if(probe_layer(&h,s->root)){
         o->box=h.box;use(&h.p,h.space);web_matrix_t i;double a,b;const web_box_t *c=container_of(h.box);
@@ -496,7 +497,7 @@ int web_scene_hit(web_scene_t *s,const web_view_t *v,float x,float y,web_hit_t *
     }
     finish(&h.p);return o->box!=NULL;
 }
-int web_scene_rect(web_scene_t *s,const web_view_t *v,const web_box_t *b,web_rect_t *o){
+int web_scene_rect(web_scene_t *s,const web_look_t *v,const web_box_t *b,web_rect_t *o){
     web_paint_t p;start(&p,s,NULL,NULL,v);const web_box_t *c=container_of(b);float r[4]={INFINITY,INFINITY,-INFINITY,-INFINITY};int any=0;if(!c)return 0;
     if(c==b){float q[4]={b->ax,b->ay,b->ax+b->w,b->ay+b->h};use(&p,b->space);device_box(&p.m,q,r);any=1;}
     else{use(&p,c->inside);for(uint32_t i=0;i<c->frag_count;i++)if(c->frags[i].box==b){const web_frag_t *f=&c->frags[i];float q[4]={c->ax+f->x,c->ay+f->y,c->ax+f->x+f->w,c->ay+f->y+f->h},d[4];device_box(&p.m,q,d);join(r,d);any=1;}}

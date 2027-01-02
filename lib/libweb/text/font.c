@@ -173,6 +173,13 @@ static int generic(const char *n){
     for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++)if(!strcasecmp(n,names[i]))return kind[i];
     return 0;
 }
+/* What sites and the style of form fields name on other systems: when it is not installed the kind is clear. */
+static const char *instead(const char *n){
+    static const char *const names[][2]={{"arial","sans-serif"},{"helvetica","sans-serif"},{"helvetica neue","sans-serif"},{"verdana","sans-serif"},{"tahoma","sans-serif"},{"segoe ui","sans-serif"},
+        {"times new roman","serif"},{"times","serif"},{"georgia","serif"},{"courier new","monospace"},{"courier","monospace"},{"consolas","monospace"},{"menlo","monospace"},{"monaco","monospace"}};
+    for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++)if(!strcasecmp(n,names[i][0]))return names[i][1];
+    return NULL;
+}
 static int fits(const face_t *a,const char *name,int kind){
     if(!kind)return !strcasecmp(a->family,name);
     if(a->web)return 0;
@@ -203,7 +210,7 @@ static set_t *find_set(web_fonts_t *f,const css_style_t *st){
         css_cur_t c={family,family+strlen(family)};char name[160];size_t n=0;
         for(;;){
             css_tok_t t=css_next(&c);int end=t.t==CSS_T_END;
-            if(end||(t.t==CSS_T_DELIM&&t.c==',')){while(n&&name[n-1]==' ')n--;name[n]=0;if(n)add_family(f,l,name);n=0;if(end)break;continue;}
+            if(end||(t.t==CSS_T_DELIM&&t.c==',')){while(n&&name[n-1]==' ')n--;name[n]=0;if(n&&!add_family(f,l,name)&&!l->count&&instead(name))add_family(f,l,instead(name));n=0;if(end)break;continue;}
             if(t.t==CSS_T_STRING||t.t==CSS_T_IDENT){size_t k=css_unescape(t.s,t.n,name+n,sizeof(name)-n);n+=k<sizeof(name)-n?k:0;}
             else if(t.t==CSS_T_WS&&n&&n<sizeof(name)-1)name[n++]=' ';
         }

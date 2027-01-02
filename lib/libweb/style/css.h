@@ -43,7 +43,7 @@ enum { CSS_REPEAT, CSS_NO_REPEAT, CSS_REPEAT_SPACE, CSS_REPEAT_ROUND };
 typedef struct css_kw_list { const struct css_kw_list *next; uint8_t a,b; } css_kw_list_t;
 typedef struct css_shadow { const struct css_shadow *next; float x,y,blur,spread; css_color_t color; uint8_t inset; } css_shadow_t;
 enum { CSS_TF_MATRIX, CSS_TF_TRANSLATE, CSS_TF_SCALE, CSS_TF_ROTATE, CSS_TF_SKEW };
-typedef struct css_transform { const struct css_transform *next; uint8_t fn; css_len_t x,y; double m[6]; } css_transform_t;
+typedef struct css_transform { const struct css_transform *next; uint8_t fn,axis; css_len_t x,y; double m[6],turn[2]; } css_transform_t; /* m: also of ROTATE (turn[0] degrees around axis 0 z, 1 x, 2 y), SCALE and SKEW (turn: degrees), which are kept for animations */
 enum { CSS_F_BLUR, CSS_F_BRIGHTNESS, CSS_F_CONTRAST, CSS_F_GRAYSCALE, CSS_F_INVERT, CSS_F_OPACITY, CSS_F_SATURATE, CSS_F_SEPIA, CSS_F_HUE, CSS_F_SHADOW, CSS_F_URL };
 typedef struct css_filter { const struct css_filter *next; uint8_t fn; float v; css_shadow_t shadow; const char *url; } css_filter_t;
 enum { CSS_TRACK_LEN, CSS_TRACK_FR, CSS_TRACK_AUTO, CSS_TRACK_MIN, CSS_TRACK_MAX, CSS_TRACK_FIT };
@@ -220,6 +220,8 @@ typedef struct { css_decl_t *list; size_t count,capacity; web_arena_t *arena; co
 #define CSS_CUSTOM 0x7fff
 int css_find_property(const char *,size_t);
 const char *css_property_name(int);
+int css_serialize_name(const css_style_t *,const char *name,size_t,char *,size_t cap); /* the same by name: knows transition-duration and the like; <0: no such property */
+const char *css_known_name(unsigned); /* longhands, shorthands, other names; NULL behind the last one */
 int css_property_inherited(int);
 /* Appends the longhands of `name: value`. 0 if the property or the value is unknown. */
 int css_parse_declaration(css_decls_t *,const char *name,size_t,const char *value,size_t,int important);
@@ -252,6 +254,13 @@ float css_line_height(const css_style_t *); /* 0 is `normal` */
 /* Text of a computed property for getComputedStyle(). */
 int css_serialize(const css_style_t *,int prop,char *out,size_t cap);
 int css_supports(const char *name,size_t,const char *value,size_t);
+/* mix.c: values between two styles, for animations. */
+typedef struct { uint16_t at,size,at2,size2; } css_field_t; /* places in css_style_t */
+css_field_t css_field(int prop,int *type);
+int css_same(const css_style_t *,const css_style_t *,int prop); int css_animatable(int prop);
+int css_mix(css_style_t *out,int prop,const css_style_t *a,const css_style_t *b,double t,web_arena_t *); /* 0: these two have nothing between them, the value switches in the middle */
+void css_keep(css_style_t *,const css_style_t *from,web_arena_t *); /* a copy for css_same() and css_mix() that outlives the memory of `from` */
+double css_ease(const css_timing_t *,double t);
 
 /* ---- selectors ---- */
 typedef struct css_simple css_simple_t;
@@ -260,9 +269,11 @@ typedef struct css_selector { css_complex_t *first; } css_selector_t; /* a list 
 enum { CSS_PE_NONE, CSS_PE_BEFORE, CSS_PE_AFTER, CSS_PE_MARKER, CSS_PE_PLACEHOLDER, CSS_PE_SELECTION, CSS_PE_BACKDROP, CSS_PE_FIRST_LETTER, CSS_PE_FIRST_LINE, CSS_PE_OTHER };
 struct css_complex {
     css_complex_t *next; css_simple_t *last; /* compounds from right to left */
-    uint32_t specificity; uint8_t pseudo,stateful; /* stateful: depends on :hover, :focus... */
+    uint32_t specificity; uint8_t pseudo,stateful,tree; /* stateful: depends on :hover, :focus... */
+    css_simple_t *behind; /* of ::slotted() and ::part(), tree says which: what the element itself must be; `last` is about the slot or the host */
 };
-enum { CSS_S_ANY, CSS_S_TAG, CSS_S_ID, CSS_S_CLASS, CSS_S_ATTR, CSS_S_PSEUDO, CSS_S_NTH, CSS_S_NTH_LAST, CSS_S_NTH_TYPE, CSS_S_NTH_LAST_TYPE, CSS_S_NOT, CSS_S_IS, CSS_S_WHERE, CSS_S_HAS, CSS_S_LANG, CSS_S_NEVER };
+enum { CSS_S_ANY, CSS_S_TAG, CSS_S_ID, CSS_S_CLASS, CSS_S_ATTR, CSS_S_PSEUDO, CSS_S_NTH, CSS_S_NTH_LAST, CSS_S_NTH_TYPE, CSS_S_NTH_LAST_TYPE, CSS_S_NOT, CSS_S_IS, CSS_S_WHERE, CSS_S_HAS, CSS_S_LANG, CSS_S_NEVER, CSS_S_HOST, CSS_S_HOST_CONTEXT, CSS_S_PART };
+enum { CSS_TREE_SLOTTED=1, CSS_TREE_PART };
 struct css_simple {
     css_simple_t *next;      /* the same compound */
     css_simple_t *left;      /* first simple of the compound on the left */
@@ -274,20 +285,24 @@ struct css_simple {
 };
 /* parent is what & means, NULL at the top level. NULL result: the whole list is invalid. */
 css_selector_t *css_parse_selector(web_arena_t *,const char *,size_t,const css_selector_t *parent,int relative);
-enum { CSS_CONTROL_CHECKED, CSS_CONTROL_EMPTY, CSS_CONTROL_VALID, CSS_CONTROL_INDETERMINATE };
+enum { CSS_CONTROL_CHECKED, CSS_CONTROL_EMPTY, CSS_CONTROL_VALID, CSS_CONTROL_INDETERMINATE, CSS_CONTROL_POPOVER, CSS_CONTROL_MODAL };
 typedef struct {
     const lxb_dom_node_t *hover,*active,*focus,*target,*scope; int focus_visible; unsigned budget; /* steps of :has() left */
     /* The live state of a form control; -1 when only its attributes count. */
     int (*control)(void *,const lxb_dom_node_t *,int what); void *control_ctx;
     const lxb_dom_node_t *anchor; /* of the :has() being matched */
+    const lxb_dom_node_t *host; /* of the shadow tree whose rules are being matched */
+    const lxb_dom_node_t *(*above)(const lxb_dom_node_t *); /* the parent on the screen: through slots and out of shadow trees. NULL: there are none */
 } css_state_t;
 int css_match(const css_complex_t *,const lxb_dom_node_t *,css_state_t *);
 int css_match_list(const css_selector_t *,const lxb_dom_node_t *,css_state_t *);
+int css_match_tree(const css_complex_t *,const lxb_dom_node_t *n,const lxb_dom_node_t *from,css_state_t *); /* ::slotted() and ::part(): from is the slot or the host */
+int css_about_host(const css_complex_t *); /* :host is in its last compound */
 const char *css_attr(const lxb_dom_node_t *,const char *name,size_t *n); /* NULL if absent */
 
 /* ---- style sheets ---- */
 /* What @media and @container ask. */
-typedef struct { float width,height,dppx; int dark,print,touch,reduced_motion; } css_media_t;
+typedef struct { float width,height,dppx; int dark,print,touch,reduced_motion,scripting; } css_media_t;
 enum { CSS_COND_MEDIA, CSS_COND_CONTAINER };
 typedef struct css_cond { const struct css_cond *up; uint8_t kind; const char *text,*name; size_t length; unsigned index; } css_cond_t; /* all of the chain must hold */
 typedef struct { const css_complex_t *selector; const css_decl_t *decls; unsigned count; uint8_t normal,important; const css_cond_t *cond; unsigned layer; } css_rule_t; /* layer 0: none, else layers[layer-1] */
@@ -300,12 +315,13 @@ typedef struct {
     web_arena_t arena; css_rule_t *rules; size_t rule_count,rule_capacity;
     const char **layers; size_t layer_count,layer_capacity; /* dotted names in order of appearance */
     const css_import_t *imports; const css_keyframes_t *keyframes; const css_font_face_t *fonts; const css_registered_t *registered;
-    unsigned cond_count,states; /* states: some rule depends on :hover and the like */
+    unsigned cond_count,serial,states; /* states: some rule depends on :hover and the like */
     int containers;
 } css_sheet_t;
 css_sheet_t *css_sheet_parse(const char *text,size_t,const char *base); /* the text is copied */
 void css_sheet_free(css_sheet_t *);
 int css_media_match(const char *,size_t,const css_media_t *);
+int css_supports_condition(const char *,size_t); /* what stands after @supports */
 /* width and height <0: the container has no such size. */
 int css_container_match(const char *,size_t,float width,float height,float em,const css_vars_t *);
 /* Attributes such as bgcolor= as declarations. */
@@ -318,8 +334,15 @@ typedef struct {
     /* Size of the nearest container of the element with that name (NULL: any); 0 if there is none. */
     int (*container)(void *,const lxb_dom_node_t *,const char *name,int axis,float *w,float *h); void *container_ctx;
     const char *base; /* of inline styles */
+    /* Shadow trees (NULL without any): the root in an element, the slot an element stands in, the element of a root and the styler for what is inside. */
+    const lxb_dom_node_t *(*shadow)(const lxb_dom_node_t *),*(*slot)(const lxb_dom_node_t *),*(*host)(const lxb_dom_node_t *); struct css_styler *(*inner)(const lxb_dom_node_t *root);
+    /* Animations: changes a style before css_style_finish(). */
+    void (*animate)(void *,const lxb_dom_node_t *,int pseudo,css_style_t *,const css_style_t *parent,const css_style_t *initial,const css_env_t *,web_arena_t *); void *animate_ctx;
 } css_context_t;
+void css_style_finish(css_style_t *,const css_style_t *parent);
+void css_apply_decl(css_style_t *,const css_decl_t *,const css_style_t *parent,const css_style_t *initial,const css_env_t *,web_arena_t *,uint32_t *set); /* also shorthands and var(); set: a bit for each property that changed, may be NULL */
 css_styler_t *css_styler_create(const css_context_t *);
+css_styler_t *css_styler_scoped(const css_context_t *); /* for shadow trees: only their own rules, used by the main one through inner() */
 void css_styler_destroy(css_styler_t *);
 css_context_t *css_styler_context(css_styler_t *);
 /* Sheets in the order of the document; the styler borrows them. */
@@ -331,6 +354,7 @@ css_style_t *css_styler_style(css_styler_t *,const lxb_dom_node_t *,int pseudo,c
 void css_styler_enter(css_styler_t *,const lxb_dom_node_t *);
 void css_styler_leave(css_styler_t *,const lxb_dom_node_t *);
 const css_style_t *css_styler_initial(css_styler_t *);
+void css_styler_join(css_styler_t *,const css_styler_t *scoped); /* what its rules depend on counts for the main one too */
 const css_keyframes_t *css_styler_keyframes(css_styler_t *,const char *name);
 const css_font_face_t *css_styler_font(css_styler_t *,const css_font_face_t *after); /* iterates */
 unsigned css_styler_states(const css_styler_t *);

@@ -6,7 +6,8 @@
 #include <string.h>
 
 /* Groups of the cascade from weak to strong. */
-enum { G_UA=1, G_HINT, G_AUTHOR, G_INLINE, G_AUTHOR_IMPORTANT, G_INLINE_IMPORTANT, G_UA_IMPORTANT };
+/* Deep: of the shadow tree in the element or the one it stands in (:host, ::slotted). Part: from outside (::part). */
+enum { G_UA=1, G_HINT, G_DEEP, G_AUTHOR, G_INLINE, G_PART, G_PART_IMPORTANT, G_AUTHOR_IMPORTANT, G_INLINE_IMPORTANT, G_DEEP_IMPORTANT, G_UA_IMPORTANT };
 /* above: names some ancestor must have, for the filter. */
 typedef struct entry {const struct entry *next;const css_rule_t *rule;const struct source *source;uint32_t order,above[3];uint16_t layer;uint8_t ua,conds,pseudo;} entry_t;
 typedef struct layer {char *name;unsigned parent,rank;} layer_t;
@@ -17,11 +18,11 @@ struct css_styler {
     css_context_t ctx;web_arena_t arena;css_style_t initial;
     source_t *sources;size_t source_count,source_capacity;
     layer_t *layers;size_t layer_count,layer_capacity;
-    buckets_t ids,classes,tags;entry_t *any;unsigned states;int containers;
+    buckets_t ids,classes,tags;entry_t *any,*hosts,*slotted,*parts;unsigned states;int containers;
     const css_registered_t *registered;int resets; /* some registered name is not inherited */
     /* Names of the ancestors of the elements being styled: css_styler_enter(). */
     uint16_t filter[4096];const lxb_dom_node_t *inside;
-    struct {const css_vars_t *parent,*result;uint64_t key;const web_arena_t *arena;} known[8];unsigned known_next;
+    struct {const css_vars_t *parent,*result;uint64_t key;unsigned arena;} known[8];unsigned known_next;
     struct match *matches;size_t match_capacity;css_decls_t pending,hints,inline_;
 };
 typedef struct match {uint64_t key;const css_decl_t *decls;unsigned count;uint8_t important,ua;} match_t;
@@ -32,9 +33,10 @@ static css_sheet_t *ua_sheet(void){
     if(mine&&!__atomic_compare_exchange_n(&shared,&none,mine,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){css_sheet_free(mine);return none;}
     return mine;
 }
+css_styler_t *css_styler_scoped(const css_context_t *ctx){css_styler_t *s=calloc(1,sizeof(*s));if(s)s->ctx=*ctx;return s;}
 css_styler_t *css_styler_create(const css_context_t *ctx){
-    css_styler_t *s=calloc(1,sizeof(*s));if(!s)return NULL;
-    s->ctx=*ctx;css_style_initial(&s->initial);css_sheet_t *ua=ua_sheet();
+    css_styler_t *s=css_styler_scoped(ctx);if(!s)return NULL;
+    css_style_initial(&s->initial);css_sheet_t *ua=ua_sheet();
     if(!ua||!css_styler_add(s,ua,NULL,NULL)){css_styler_destroy(s);return NULL;}
     s->sources[0].ua=1;return s;
 }
@@ -46,6 +48,7 @@ void css_styler_destroy(css_styler_t *s){
 }
 css_context_t *css_styler_context(css_styler_t *s){return &s->ctx;}
 const css_style_t *css_styler_initial(css_styler_t *s){return &s->initial;}
+void css_styler_join(css_styler_t *s,const css_styler_t *k){s->states|=k->states;s->containers|=k->containers;}
 unsigned css_styler_states(const css_styler_t *s){return s->states;}
 int css_styler_containers(const css_styler_t *s){return s->containers;}
 
@@ -110,8 +113,14 @@ static void filter(css_styler_t *s,const lxb_dom_node_t *n,int step){
     }
 #undef COUNT
 }
-void css_styler_enter(css_styler_t *s,const lxb_dom_node_t *n){if(s->inside!=(n->parent&&n->parent->type==LXB_DOM_NODE_TYPE_ELEMENT?n->parent:NULL))return;filter(s,n,1);s->inside=n;}
-void css_styler_leave(css_styler_t *s,const lxb_dom_node_t *n){if(s->inside!=n)return;filter(s,n,-1);s->inside=n->parent&&n->parent->type==LXB_DOM_NODE_TYPE_ELEMENT?n->parent:NULL;}
+static css_styler_t *styler_of(css_styler_t *s,const lxb_dom_node_t *n,const lxb_dom_node_t **host){ /* whose rules are about the element */
+    *host=NULL;if(!s->ctx.inner)return s;
+    while(n->parent)n=n->parent;
+    css_styler_t *k=s->ctx.inner(n);if(k)*host=s->ctx.host(n);
+    return k?k:s;
+}
+void css_styler_enter(css_styler_t *s,const lxb_dom_node_t *n){const lxb_dom_node_t *h;s=styler_of(s,n,&h);if(s->inside!=(n->parent&&n->parent->type==LXB_DOM_NODE_TYPE_ELEMENT?n->parent:NULL))return;filter(s,n,1);s->inside=n;}
+void css_styler_leave(css_styler_t *s,const lxb_dom_node_t *n){const lxb_dom_node_t *h;s=styler_of(s,n,&h);if(s->inside!=n)return;filter(s,n,-1);s->inside=n->parent&&n->parent->type==LXB_DOM_NODE_TYPE_ELEMENT?n->parent:NULL;}
 int css_styler_finish(css_styler_t *s){
     unsigned rank=1;rank_layers(s,0,&rank);uint32_t order=0;
     for(size_t i=0;i<s->source_count;i++){
@@ -120,7 +129,7 @@ int css_styler_finish(css_styler_t *s){
             const css_rule_t *r=&x->sheet->rules[k];entry_t *e=WEB_NEW(&s->arena,entry_t);if(!e)return 0;
             unsigned l=x->layers[r->layer];
             *e=(entry_t){.rule=r,.order=order++,.ua=x->ua,.layer=(uint16_t)(l?s->layers[l-1].rank:4095),.conds=(uint8_t)(r->cond||x->cond),.source=x,.pseudo=r->selector->pseudo};above(e,r->selector);
-            entry_t **b=bucket(s,r->selector);e->next=*b;*b=e;
+            entry_t **b=r->selector->tree==CSS_TREE_PART?&s->parts:r->selector->tree?&s->slotted:css_about_host(r->selector)?&s->hosts:bucket(s,r->selector);e->next=*b;*b=e;
         }
         memset(x->conds,-1,x->sheet->cond_count+1);
     }
@@ -141,21 +150,21 @@ static int holds(css_styler_t *s,const entry_t *e,const lxb_dom_node_t *n,const 
     }
     return 1;
 }
-typedef struct {css_styler_t *s;const lxb_dom_node_t *n;int pseudo;size_t count;const css_vars_t *vars;float em;} collect_t;
+typedef struct {css_styler_t *s,*from;const lxb_dom_node_t *n,*origin;int pseudo;size_t count;const css_vars_t *vars;float em;uint8_t normal,important;} collect_t; /* from: whose rules; origin: the slot or the host of ::slotted and ::part */
 static void add(collect_t *c,int group,unsigned layer,uint32_t specificity,uint32_t order,const css_decl_t *d,unsigned count,int important){
     css_styler_t *s=c->s;if(WEB_GROW(s->matches,s->match_capacity,c->count+1))return;
     uint32_t spec=specificity>>16>255?0xffffff:specificity&0xffffff;
     s->matches[c->count++]=(match_t){.key=(uint64_t)group<<60|(uint64_t)layer<<48|(uint64_t)spec<<24|(order&0xffffff),.decls=d,.count=count,.important=(uint8_t)important,.ua=group==G_UA||group==G_UA_IMPORTANT};
 }
 static void walk(collect_t *c,const entry_t *e){
-    const uint16_t *filter=c->s->inside&&c->s->inside==c->n->parent?c->s->filter:NULL;
+    const uint16_t *filter=!c->origin&&c->from->inside&&c->from->inside==c->n->parent?c->from->filter:NULL;
     for(;e;e=e->next){
-        const css_rule_t *r=e->rule;if(e->pseudo!=c->pseudo)continue;
+        const css_rule_t *r=e->rule;if(e->pseudo!=c->pseudo||(!c->normal&&!e->ua))continue;
         if(filter&&((e->above[0]&&!filter[e->above[0]&4095])||(e->above[1]&&!filter[e->above[1]&4095])||(e->above[2]&&!filter[e->above[2]&4095])))continue;
-        if(!css_match(r->selector,c->n,&c->s->ctx.state))continue;
-        if(e->conds&&!holds(c->s,e,c->n,c->vars,c->em))continue;
-        if(r->normal)add(c,e->ua?G_UA:G_AUTHOR,e->layer,r->selector->specificity,e->order,r->decls,r->count,0);
-        if(r->important)add(c,e->ua?G_UA_IMPORTANT:G_AUTHOR_IMPORTANT,4095u-e->layer,r->selector->specificity,e->order,r->decls,r->count,1);
+        if(c->origin?!css_match_tree(r->selector,c->n,c->origin,&c->s->ctx.state):!css_match(r->selector,c->n,&c->s->ctx.state))continue;
+        if(e->conds&&!holds(c->from,e,c->n,c->vars,c->em))continue;
+        if(r->normal)add(c,e->ua?G_UA:c->normal,e->layer,r->selector->specificity,e->order,r->decls,r->count,0);
+        if(r->important)add(c,e->ua?G_UA_IMPORTANT:c->important,4095u-e->layer,r->selector->specificity,e->order,r->decls,r->count,1);
     }
 }
 static int by_key(const void *a,const void *b){uint64_t x=((const match_t *)a)->key,y=((const match_t *)b)->key;return x<y?-1:x>y;}
@@ -174,7 +183,7 @@ static void index_vars(css_vars_t *v,unsigned count,web_arena_t *a){
     for(const css_var_t *x=v->list;x;x=x->next){uint32_t i=x->hash&(n-1);while(t[i]&&!(t[i]->hash==x->hash&&t[i]->length==x->length&&!memcmp(t[i]->name,x->name,x->length)))i=(i+1)&(n-1);if(!t[i])t[i]=x;}
     v->mask=n-1;v->table=t;
 }
-#define REMEMBER(r) do{if(own){s->known[s->known_next]=(__typeof__(s->known[0])){parent,r,key,a};s->known_next=(s->known_next+1)&7;}}while(0)
+#define REMEMBER(r) do{if(own){s->known[s->known_next]=(__typeof__(s->known[0])){parent,r,key,a->serial};s->known_next=(s->known_next+1)&7;}}while(0)
 /* The custom properties of the element. Their own var() is resolved here, so that children inherit results. */
 static const css_vars_t *custom(css_styler_t *s,size_t count,const css_vars_t *parent,web_arena_t *a){
     const css_var_t *list=NULL;unsigned n=0;int refer=0;
@@ -182,7 +191,7 @@ static const css_vars_t *custom(css_styler_t *s,size_t count,const css_vars_t *p
     uint64_t key=1469598103934665603ull;unsigned own=0;
     for(size_t i=0;i<count;i++)for(unsigned k=0;k<s->matches[i].count;k++)if(s->matches[i].decls[k].prop==CSS_CUSTOM){key=(key^(uint64_t)(uintptr_t)s->matches[i].decls)*1099511628211ull+s->matches[i].important;own++;break;}
     for(size_t i=0;i<count;i++)if(s->matches[i].decls==s->inline_.list)own=0; /* that buffer is used again */
-    if(own)for(unsigned i=0;i<8;i++)if(s->known[i].key==key&&s->known[i].parent==parent&&s->known[i].arena==a&&s->known[i].result)return s->known[i].result;
+    if(own)for(unsigned i=0;i<8;i++)if(s->known[i].key==key&&s->known[i].parent==parent&&s->known[i].arena==a->serial&&s->known[i].result)return s->known[i].result;
     for(size_t i=0;i<count;i++){ /* from weak to strong: a later one goes in front and hides the earlier */
         const match_t *m=&s->matches[i];
         for(unsigned k=0;k<m->count;k++){
@@ -220,7 +229,14 @@ static void resolve(css_decls_t *out,const css_decl_t *d,const css_vars_t *vars,
     char *text=css_resolve_vars(vars,d->v.p,d->v.len,a,&len);
     if(text)css_parse_pending(out,d,text,len);
 }
-static void finish_style(css_style_t *s,const css_style_t *parent){
+void css_apply_decl(css_style_t *s,const css_decl_t *d,const css_style_t *up,const css_style_t *initial,const css_env_t *e,web_arena_t *a,uint32_t *set){
+    if(d->prop<CSS_LONGHANDS&&d->v.t!=CSS_V_VAR){css_apply(s,d->prop,&d->v,up,initial,e);if(set)set[d->prop>>5]|=1u<<(d->prop&31);return;}
+    if(d->prop==CSS_CUSTOM||d->v.t!=CSS_V_VAR)return;
+    css_decls_t out={0};resolve(&out,d,e->vars,a);
+    for(size_t i=0;i<out.count;i++){int p=out.list[i].prop;if(p<CSS_LONGHANDS&&out.list[i].v.t!=CSS_V_VAR&&(d->prop>=CSS_LONGHANDS||p==d->prop)){css_apply(s,p,&out.list[i].v,up,initial,e);if(set)set[p>>5]|=1u<<(p&31);}}
+    free(out.list);
+}
+void css_style_finish(css_style_t *s,const css_style_t *parent){
     css_color_t c=s->color;
     for(int i=0;i<4;i++){if(s->border_color[i]==CSS_CURRENT)s->border_color[i]=c;if(s->border_style[i]<=CSS_LINE_HIDDEN)s->border_width[i]=0;}
     if(s->outline_color==CSS_CURRENT)s->outline_color=c;
@@ -250,18 +266,10 @@ static void finish_style(css_style_t *s,const css_style_t *parent){
     default:break;
     }
 }
-css_style_t *css_styler_style(css_styler_t *s,const lxb_dom_node_t *n,int pseudo,const css_style_t *parent,const char *inline_style,size_t inline_length,web_arena_t *a){
-    collect_t c={.s=s,.n=n,.pseudo=pseudo};const css_style_t *up=parent?parent:&s->initial;
-    c.vars=up->vars;c.em=up->font_size;
-    size_t k;const char *v;
-    s->hints.count=0;s->inline_.count=0;s->ctx.state.budget=20000;
-    const lxb_dom_element_t *el=(const lxb_dom_element_t *)n;
-    if(!pseudo){
-        s->hints.arena=a;css_hints(&s->hints,n);
-        if(inline_style){s->inline_.arena=a;s->inline_.base=s->ctx.base;css_parse_declarations(&s->inline_,inline_style,inline_length);}
-    }
-    v=(const char *)lxb_dom_element_local_name((lxb_dom_element_t *)(uintptr_t)n,&k);walk(&c,s->tags.head[web_hash_lower(v,k)&(BUCKETS-1)]);
-    if(el->attr_id){v=(const char *)lxb_dom_attr_value(el->attr_id,&k);if(v)walk(&c,s->ids.head[web_hash(v,k)&(BUCKETS-1)]);}
+static void walk_all(collect_t *c){
+    const lxb_dom_element_t *el=(const lxb_dom_element_t *)c->n;size_t k;const char *v;
+    v=(const char *)lxb_dom_element_local_name((lxb_dom_element_t *)(uintptr_t)c->n,&k);walk(c,c->from->tags.head[web_hash_lower(v,k)&(BUCKETS-1)]);
+    if(el->attr_id){v=(const char *)lxb_dom_attr_value(el->attr_id,&k);if(v)walk(c,c->from->ids.head[web_hash(v,k)&(BUCKETS-1)]);}
     if(el->attr_class&&(v=(const char *)lxb_dom_attr_value(el->attr_class,&k))){
         uint32_t seen[64];unsigned count=0;
         for(size_t i=0;i<k;){
@@ -271,10 +279,39 @@ css_style_t *css_styler_style(css_styler_t *s,const lxb_dom_node_t *n,int pseudo
             uint32_t h=web_hash(v+at,i-at)&(BUCKETS-1);unsigned j=0;while(j<count&&seen[j]!=h)j++;
             if(j<count)continue; /* the bucket was walked */
             if(count<64)seen[count++]=h;
-            walk(&c,s->classes.head[h]);
+            walk(c,c->from->classes.head[h]);
         }
     }
-    walk(&c,s->any);
+    walk(c,c->from->any);
+}
+/* The rules of other trees: of the one in the element, of those with the slots it stands in, of those outside for its part= names. */
+static void around(collect_t *c,css_styler_t *own,const lxb_dom_node_t *host){
+    css_styler_t *s=c->s;const lxb_dom_node_t *n=c->n,*root=s->ctx.shadow(n),*up;css_state_t *st=&s->ctx.state;css_styler_t *in;
+    c->normal=G_DEEP;c->important=G_DEEP_IMPORTANT;
+    if(root&&(in=s->ctx.inner(root))&&in->hosts){st->host=n;c->from=in;walk(c,in->hosts);}
+    for(const lxb_dom_node_t *slot=s->ctx.slot(n);slot;slot=s->ctx.slot(slot)){
+        in=styler_of(s,slot,&up);if(in==s||!in->slotted)continue;
+        st->host=up;c->from=in;c->origin=slot;walk(c,in->slotted);
+    }
+    c->normal=G_PART;c->important=G_PART_IMPORTANT;
+    if(own!=s&&css_attr(n,"part",NULL))for(const lxb_dom_node_t *at=host;at;at=up){
+        in=styler_of(s,at,&up);st->host=up;c->from=in;c->origin=at;if(in->parts)walk(c,in->parts);
+        if(!css_attr(at,"exportparts",NULL))break;
+    }
+    st->host=NULL;c->origin=NULL;
+}
+css_style_t *css_styler_style(css_styler_t *s,const lxb_dom_node_t *n,int pseudo,const css_style_t *parent,const char *inline_style,size_t inline_length,web_arena_t *a){
+    collect_t c={.s=s,.n=n,.pseudo=pseudo};const css_style_t *up=parent?parent:&s->initial;
+    c.vars=up->vars;c.em=up->font_size;
+    s->hints.count=0;s->inline_.count=0;s->ctx.state.budget=20000;
+    if(!pseudo){
+        s->hints.arena=a;css_hints(&s->hints,n);
+        if(inline_style){s->inline_.arena=a;s->inline_.base=s->ctx.base;css_parse_declarations(&s->inline_,inline_style,inline_length);}
+    }
+    css_state_t *st=&s->ctx.state;const lxb_dom_node_t *host;css_styler_t *own=styler_of(s,n,&host);
+    c.from=s;c.normal=own==s?G_AUTHOR:0;c.important=G_AUTHOR_IMPORTANT;walk_all(&c); /* in a shadow tree only the sheet of the browser comes from here */
+    if(own!=s){st->host=host;c.from=own;c.normal=G_AUTHOR;walk_all(&c);st->host=NULL;}
+    if(s->ctx.inner)around(&c,own,host);
     if(pseudo&&!c.count)return NULL;
     if(s->hints.count)add(&c,G_HINT,0,0,0,s->hints.list,(unsigned)s->hints.count,0);
     if(s->inline_.count){add(&c,G_INLINE,0,0,0,s->inline_.list,(unsigned)s->inline_.count,0);add(&c,G_INLINE_IMPORTANT,0,0,0,s->inline_.list,(unsigned)s->inline_.count,1);}
@@ -331,7 +368,8 @@ restart:
     out->em_parent=up->font_size;
     out->native=win[CSS_P_BG_COLOR]==ua[CSS_P_BG_COLOR]&&win[CSS_P_BG_IMAGE]==ua[CSS_P_BG_IMAGE]&&win[CSS_P_BORDER_TOP_STYLE]==ua[CSS_P_BORDER_TOP_STYLE]&&win[CSS_P_BORDER_TOP_WIDTH]==ua[CSS_P_BORDER_TOP_WIDTH];
     if(!out->native&&win[CSS_P_BG_COLOR]==ua[CSS_P_BG_COLOR]&&!pseudo&&n->local_name==LXB_TAG_SELECT&&!css_attr(n,"multiple",NULL)&&!css_attr(n,"size",NULL))out->bg_color=0xffefefefu;
-    finish_style(out,up);
+    if(s->ctx.animate)s->ctx.animate(s->ctx.animate_ctx,n,pseudo,out,up,&s->initial,&e,a);
+    css_style_finish(out,up);
     return a->failed?NULL:out;
 }
 const css_keyframes_t *css_styler_keyframes(css_styler_t *s,const char *name){
