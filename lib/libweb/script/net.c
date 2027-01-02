@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define FN(name) static WEB_FN(name)
 typedef struct web_call { struct web_call *next; web_script_t *s; uint32_t id; web_fetch_t *fetch; JSValue fn; int credentials,open; } web_call_t; /* open: no-cors, the script gets no content */
@@ -73,15 +74,15 @@ void web_net_free(web_script_t *s){
 /* ---- XMLHttpRequest that waits ---- */
 typedef struct { pthread_mutex_t lock; pthread_cond_t done; int over; } wait_t;
 static void waited(void *x,web_load_t *l,int event){(void)l;wait_t *w=x;if(event!=WEB_LOAD_DONE)return;pthread_mutex_lock(&w->lock);w->over=1;pthread_cond_signal(&w->done);pthread_mutex_unlock(&w->lock);}
-FN(fetch_wait){ /* (url, method, headers, body or null, credentials, milliseconds) -> [status, headers, address, bytes, may be read], null: not allowed */
+FN(fetch_wait){ /* (url, method, headers, body or null, credentials, milliseconds, for importScripts()) -> [status, headers, address, bytes, may be read], null: not allowed */
     WEB_SCRIPT(c);char *url=web_js_dup(c,ARG(0)),*method=web_js_dup(c,ARG(1)),*headers=web_js_dup(c,ARG(2)),*o=web_page_origin(p),*h=NULL;int32_t cred=0,ms=0;JS_ToInt32(c,&cred,ARG(4));JS_ToInt32(c,&ms,ARG(5));size_t z=0;uint8_t *b=JS_IsObject(ARG(3))?web_bytes(c,a[3],&z):NULL;JSValue r=JS_NULL;
-    if(!url||!method||!headers||!o||strncmp(url,"http",4)||!web_page_may(p,WEB_FOR_FETCH,url,NULL))goto out;
+    if(!url||!method||!headers||!o||strncmp(url,"http",4)||!web_page_may(p,JS_ToBool(c,ARG(6))>0?WEB_FOR_SCRIPT:WEB_FOR_FETCH,url,NULL))goto out;
     int same=web_page_same_origin(p,url);web_page_t *top=p;while(top->up)top=top->up;
     if(asprintf(&h,"%s%s%s%s",headers,same?"":"Origin: ",same?"":o,same?"":"\n")<0){h=NULL;goto out;}
     wait_t w={.over=0};pthread_mutex_init(&w.lock,NULL);pthread_cond_init(&w.done,NULL);
     web_load_request_t q={.url=url,.method=method,.headers=h,.body=b,.body_size=z,.top=top->url,.referrer=p->url,.timeout_ms=ms>0?ms:30000,.no_cookies=!same&&cred<1};web_load_t *l=web_loader_start(p->engine->loader,&q,waited,&w,NULL);
     if(l){
-        pthread_mutex_lock(&w.lock);while(!w.over)pthread_cond_wait(&w.done,&w.lock);pthread_mutex_unlock(&w.lock);
+        pthread_mutex_lock(&w.lock);int gone=0;while(!w.over){struct timespec t;clock_gettime(CLOCK_REALTIME,&t);if((t.tv_nsec+=100000000)>999999999){t.tv_nsec-=1000000000;t.tv_sec++;}pthread_cond_timedwait(&w.done,&w.lock,&t);if(!w.over&&!gone&&web_view_stopping(p->view)){gone=1;pthread_mutex_unlock(&w.lock);web_load_cancel(l);pthread_mutex_lock(&w.lock);}}pthread_mutex_unlock(&w.lock);
         web_fetch_t f={.page=p,.status=l->status,.url=l->url,.headers=l->headers};int ok=l->status&&web_page_cors(p,&f,cred);
         r=JS_NewArray(c);JS_SetPropertyUint32(c,r,0,JS_NewInt32(c,l->status));JS_SetPropertyUint32(c,r,1,JS_NewString(c,l->headers?l->headers:""));JS_SetPropertyUint32(c,r,2,JS_NewString(c,l->url?l->url:""));JS_SetPropertyUint32(c,r,3,web_buffer(c,l->body,l->size));JS_SetPropertyUint32(c,r,4,JS_NewBool(c,ok));web_load_free(l);
     }
@@ -89,5 +90,5 @@ FN(fetch_wait){ /* (url, method, headers, body or null, credentials, millisecond
 out:
     free(url);free(method);free(headers);free(o);free(h);return r;
 }
-static const JSCFunctionListEntry own[]={JS_CFUNC_DEF("fetchWait",6,fetch_wait),JS_CFUNC_DEF("fetch",8,fetch_start),JS_CFUNC_DEF("abort",1,fetch_stop),JS_CFUNC_DEF("beacon",3,beacon),JS_CFUNC_DEF("socket",3,socket_open),JS_CFUNC_DEF("socketSend",2,socket_send),JS_CFUNC_DEF("socketClose",3,socket_close)};
+static const JSCFunctionListEntry own[]={JS_CFUNC_DEF("fetchWait",7,fetch_wait),JS_CFUNC_DEF("fetch",8,fetch_start),JS_CFUNC_DEF("abort",1,fetch_stop),JS_CFUNC_DEF("beacon",3,beacon),JS_CFUNC_DEF("socket",3,socket_open),JS_CFUNC_DEF("socketSend",2,socket_send),JS_CFUNC_DEF("socketClose",3,socket_close)};
 void web_add_net(JSContext *c,JSValue to){WEB_LIST(c,to,own);}

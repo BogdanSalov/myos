@@ -8,7 +8,7 @@
 #include <quickjs/quickjs.h>
 
 typedef struct { JSRuntime *rt; int refs,depth,stopped; double deadline; web_view_t *view; web_script_t *all,*entered[64]; } web_heap_t; /* entered: whose scripts are on the stack, from outside */
-#define WEB_HOOKS(X) X(fire) X(mouse) X(key) X(input) X(named) X(focus) X(submit) X(inline) X(report) X(rejected) X(frame) X(observe) X(mutated) X(reactions) X(dom_error) X(message)
+#define WEB_HOOKS(X) X(fire) X(mouse) X(key) X(input) X(named) X(focus) X(submit) X(inline) X(report) X(rejected) X(frame) X(observe) X(mutated) X(reactions) X(dom_error) X(message) X(port)
 enum {
 #define X(n) HOOK_##n,
     WEB_HOOKS(X)
@@ -22,11 +22,11 @@ enum { PROTO_ELEMENT=LXB_TAG__LAST_ENTRY, PROTO_HTML, PROTO_UNKNOWN, PROTO_SVG, 
 struct web_script {
     web_page_t *page; web_heap_t *heap; JSContext *ctx; web_script_t *next; JSValue hook[HOOK_COUNT],proto[PROTO_COUNT],current;
     web_timer_t *timers; size_t timer_count,timer_capacity; uint32_t timer_id,nesting; uint8_t wants_frame,wants_observe,observes,watches,reacting,ready;
-    uint16_t listening[256]; web_reaction_t *reactions,**last_reaction;
+    uint16_t listening[256]; struct web_client *workers; /* ports.c */ web_reaction_t *reactions,**last_reaction;
     web_module_t *modules; struct web_graph *graphs; struct web_run { struct web_run *next; uint32_t id; web_module_fn done; void *ctx; } *runs; uint32_t run_id,inline_id; web_scope_t *map;
     struct { JSValue promise,reason; } *rejections; size_t rejection_count,rejection_capacity;
     struct web_selector { char *text; css_selector_t *list; } selectors[256]; web_arena_t arena;
-    struct web_call *calls; /* requests on the way, net.c */ struct web_wire *wires; /* sockets */ struct web_blob *blobs; int busy; struct web_after *afters; JSValue svg; /* lower-case tags of SVG -> prototypes */
+    struct web_call *calls; /* requests on the way, net.c */ struct web_wire *wires; /* sockets */ int busy; struct web_after *afters; JSValue svg; /* lower-case tags of SVG -> prototypes */
     web_arena_t computed; web_map_t computed_styles; uint32_t computed_ticks; /* styles of elements without a box */
 };
 #define MAYBE_UNUSED __attribute__((unused))
@@ -53,6 +53,8 @@ void web_listen(web_script_t *,const char *type,int delta);
 css_selector_t *web_selector(web_script_t *,const char *,size_t); /* NULL: not valid */
 /* What each file gives to N. */
 void web_add_dom(JSContext *,JSValue); void web_add_cssom(JSContext *,JSValue); void web_add_native(JSContext *,JSValue); void web_add_net(JSContext *,JSValue); void web_add_canvas(JSContext *,JSValue); void web_add_keys(JSContext *,JSValue);
+void web_add_ports(JSContext *,JSValue);
+void web_ports_free(web_script_t *); uint8_t *web_value_write(JSContext *,JSValueConst,size_t *n); /* numbers, text, lists and ArrayBuffers; malloc; NULL: an exception is set */ JSValue web_value_read(JSContext *,const uint8_t *,size_t);
 void web_net_free(web_script_t *); void web_blobs_free(web_script_t *); void web_afters_free(web_script_t *);
 /* storage.c; session: 1 for sessionStorage. Values are malloc; set: value NULL removes, 0: no room. */
 char *web_store_get(web_page_t *,int session,const char *key); int web_store_set(web_page_t *,int session,const char *key,const char *value); char *web_store_key(web_page_t *,int session,int i); int web_store_count(web_page_t *,int session); void web_store_clear(web_page_t *,int session);

@@ -158,6 +158,8 @@ static void step(web_view_t *v,int to){
 }
 /* ---- state ---- */
 web_page_t *web_view_page(web_view_t *v){return v->page;}
+void web_view_next(web_view_t *v,web_page_t *p){v->next=p;v->next_step=-1;}
+pthread_t web_view_thread(const web_view_t *v){return v->thread;}
 void web_view_changed(web_view_t *v){v->state_changed=1;}
 int web_view_visible(const web_view_t *v){return v->visible;}
 int web_view_stopping(web_view_t *v){return __atomic_load_n(&v->quit,__ATOMIC_RELAXED)||__atomic_load_n(&v->halt,__ATOMIC_RELAXED);}
@@ -208,7 +210,7 @@ static void run(web_view_t *v,task_t *t){
 }
 static void frame(web_view_t *v,double now){
     web_page_t *p=v->page;if(!p||v->width<1||v->height<1)return;
-    double due=p->script?web_script_next(p->script):INFINITY;
+    double due=p->script?web_script_next(p->script):INFINITY;if(p->worker){p->dirty=0;if(due==0)web_script_frame(p->script,now);return;}
     if(v->visible&&due==0)web_script_frame(p->script,now);
     if(v->visible)web_anims_tick(p,now);
     if(!p->dirty&&!(p->script&&due==0)&&p->next_picture>now)return;

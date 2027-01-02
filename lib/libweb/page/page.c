@@ -314,7 +314,7 @@ void web_page_free(web_page_t *p){
     free(p->extras);if(p->fragments)lxb_html_parser_destroy(p->fragments);
     if(p->document)lxb_html_document_destroy(p->document);
     web_page_t **at=&pages;while(*at&&*at!=p)at=&(*at)->next_alive;if(*at)*at=p->next_alive;
-    web_surface_free(&p->work);web_csp_free(&p->csp);web_input_free(p->input);free(p->fresh);free(p->refresh);free(p->url);free(p->base);free(p->referrer);free(p->type);free(p->charset);free(p->title);free(p);
+    web_worker_scope_free(p->worker);web_surface_free(&p->work);web_csp_free(&p->csp);web_input_free(p->input);free(p->fresh);free(p->refresh);free(p->url);free(p->base);free(p->referrer);free(p->type);free(p->charset);free(p->title);free(p);
 }
 /* ---- frames ---- */
 static void frame_arrived(void *ctx,web_fetch_t *f,int event){

@@ -23,9 +23,11 @@ typedef struct web_sheet web_sheet_t;
 typedef lxb_dom_node_t web_node_t;
 struct web_engine {
     web_loader_t *loader; web_font_file_t *fonts; size_t font_count; char *storage,*languages; void (*log)(const char *,const char *);
-    pthread_mutex_t lock; struct web_store *stores; /* localStorage, script/storage.c */
+    pthread_mutex_t lock,port_lock; struct web_port *ports; struct web_worker *shared; /* script/ports.c */ struct web_blob *blobs; struct web_store *stores; /* localStorage, script/storage.c */
     char agent[200];
 };
+/* The page of a worker: no picture and no window, script/ports.c. */
+struct web_worker_scope { int shared; uint32_t port; char *name,*origin; struct web_module *module; }; void web_worker_scope_free(struct web_worker_scope *); void web_ports_end(web_engine_t *);
 void web_stores_free(web_engine_t *); void web_stores_leave(web_engine_t *,web_view_t *); /* sessionStorage of a closed tab */
 uint64_t web_now(void); /* milliseconds, steady */
 double web_clock(void); /* the same with fractions */
@@ -72,6 +74,7 @@ void web_fetch_cancel(web_fetch_t *); /* no callback comes any more */
 char *web_fetch_header(const web_fetch_t *,const char *name);
 int web_page_may(web_page_t *,int kind,const char *url,const web_node_t *n); /* the policy of the page; n: the element that asks, may be NULL */
 char *web_decode_text(const char *,size_t,const char *type,const char *other,size_t *out); /* to UTF-8: BOM, charset of the Content-Type, <meta>, `other` */
+char *web_data_url(const char *url,size_t *n,char **type); /* what is in it; NULL: not valid */
 uint8_t *web_decode_base64(const char *,size_t,size_t *out);
 
 struct web_sheet {
@@ -104,7 +107,7 @@ struct web_page {
     web_surface_t work; web_script_t *script; unsigned script_errors,failed_loads; uint64_t started; char *title; double next_picture,blink; struct web_anim *animations;
     /* of page.c */
     web_node_t **roots,**tops,**templates; size_t root_count,root_capacity,top_count,top_capacity,template_count,template_capacity; struct web_scope *scopes; /* shadow roots, the top layer from below, declarative shadow roots not yet read to the end */
-    web_page_t *next_alive; uint32_t serial; /* a number for scripts of other frames */ web_extra_t **extras; size_t extra_count,extra_capacity; lxb_dom_interface_create_f create; web_node_t **fresh,*autofocus; size_t fresh_count,fresh_capacity;
+    struct web_worker_scope *worker; web_page_t *next_alive; uint32_t serial; /* a number for scripts of other frames */ web_extra_t **extras; size_t extra_count,extra_capacity; lxb_dom_interface_create_f create; web_node_t **fresh,*autofocus; size_t fresh_count,fresh_capacity;
     uint32_t version; struct web_known { uint32_t hash,version; web_node_t *node; } known[256]; uint8_t collecting,updating,restarted,checking,opaque,late; /* collecting: the parser makes nodes right now */ int buttons; /* of the mouse, as in MouseEvent */ char *refresh; double refresh_at;
 };
 web_page_t *web_page_create(web_view_t *,web_page_t *up,web_node_t *frame,const char *url,const char *referrer);
@@ -228,7 +231,7 @@ void web_view_ask(web_view_t *,const web_request_t *,void (*answer)(void *ctx,in
 char *web_view_ask_wait(web_view_t *,const web_request_t *,int *ok); /* stops the page until the answer */
 void web_view_timer(web_view_t *,double at); /* web_clock() at which the page wants to run */
 void web_view_changed(web_view_t *); /* the state has to be told again */
-web_page_t *web_view_page(web_view_t *);
+web_page_t *web_view_page(web_view_t *); void web_view_next(web_view_t *,web_page_t *); /* the page it goes to */ pthread_t web_view_thread(const web_view_t *);
 int web_view_visible(const web_view_t *); int web_view_stopping(web_view_t *); /* the script that runs has to end: the person pressed stop or closed the tab */
 const web_screen_t *web_view_screen_of(const web_view_t *);
 void web_view_committed(web_view_t *,web_page_t *); /* the new document is there */

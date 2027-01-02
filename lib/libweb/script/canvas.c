@@ -21,7 +21,7 @@ typedef struct {
     web_matrix_t m; uint32_t fill,stroke,shadow; JSValue fill_with,stroke_with; float alpha,width,miter,dash_offset,blur,sx,sy,spacing; float *dash; unsigned dashes; clip_t *clip;
     uint8_t cap,join,op,smooth,align,baseline,rtl; const font_t *font; char *filter;
 } state_t;
-typedef struct { web_page_t *page; web_node_t *node; web_surface_t own,*to; web_path_t path; state_t *stack; size_t depth,capacity; font_t *fonts; int tainted,opaque; } canvas_t; /* node NULL: an OffscreenCanvas or ImageBitmap with `own` */
+typedef struct { web_page_t *page; web_node_t *node; web_surface_t own,*to; web_path_t path; state_t *stack; size_t depth,capacity; font_t *fonts; int tainted,opaque,watched; } canvas_t; /* node NULL: an OffscreenCanvas or ImageBitmap with `own` */
 typedef struct { web_path_t p; } outline_t; /* Path2D */
 static JSClassID canvas_class,paint_class,path_class;
 #define S (&x->stack[x->depth-1])
@@ -49,7 +49,7 @@ static canvas_t *canvas_make(web_page_t *p,web_surface_t *to,int w,int h){
 static void restart(JSContext *c,canvas_t *x){while(x->depth)state_free(JS_GetRuntime(c),&x->stack[--x->depth]);state_start(x);web_path_clear(&x->path);x->tainted=0;if(x->opaque&&x->to->px)for(int i=0;i<x->to->stride*x->to->height;i++)x->to->px[i]=0xff000000u;}
 static canvas_t *canvas_of(JSContext *c,JSValueConst v){canvas_t *x=JS_GetOpaque(v,canvas_class);if(!x){JS_ThrowTypeError(c,"Illegal invocation");return NULL;}if(!web_page_alive(x->page)){JS_ThrowTypeError(c,"The page is gone");return NULL;}web_extra_t *e=web_extra_of(x->node);if(e&&e->canvas_reset){e->canvas_reset=0;restart(c,x);}return x;}
 #define ME canvas_t *x=canvas_of(c,self);if(!x)return JS_EXCEPTION
-static void touched(canvas_t *x){if(x->node)web_page_dirty(x->page,WEB_DIRTY_PAINT);}
+static void touched(canvas_t *x){if(x->node)web_page_dirty(x->page,WEB_DIRTY_PAINT);else if(x->watched==1){x->watched=2;if(x->page->script)x->page->script->wants_frame=1;}}
 static int numbers(JSContext *c,int n,JSValueConst *a,int count,double *v){for(int i=0;i<count;i++){if(i>=n||JS_ToFloat64(c,&v[i],a[i])){if(i<n)JS_FreeValue(c,JS_GetException(c));return 0;}if(!isfinite(v[i]))return 0;}return 1;}
 #define TAKE(count) double v[count];if(!numbers(c,n,a,count,v))return JS_UNDEFINED
 /* ---- state ---- */
@@ -350,7 +350,8 @@ static const JSCFunctionListEntry context_list[]={
     JS_CFUNC_MAGIC_DEF("fillRect",4,some_rect,0),JS_CFUNC_MAGIC_DEF("strokeRect",4,some_rect,1),JS_CFUNC_MAGIC_DEF("clearRect",4,some_rect,2),JS_CFUNC_MAGIC_DEF("fillText",3,some_text,0),JS_CFUNC_MAGIC_DEF("strokeText",3,some_text,1)};
 static const JSCFunctionListEntry path_list[]={JS_CFUNC_DEF("closePath",0,close_path),JS_CFUNC_DEF("moveTo",2,move_to),JS_CFUNC_DEF("lineTo",2,line_to),JS_CFUNC_DEF("quadraticCurveTo",4,quad_to),JS_CFUNC_DEF("bezierCurveTo",6,cubic_to),JS_CFUNC_DEF("arcTo",5,arc_to),JS_CFUNC_DEF("rect",4,rect),JS_CFUNC_MAGIC_DEF("arc",5,arc,0),JS_CFUNC_MAGIC_DEF("ellipse",7,arc,1)};
 /* For js/canvas.js, to be called with a context. */
-static const JSCFunctionListEntry inside_list[]={JS_CFUNC_MAGIC_DEF("setMatrix",6,matrix,1),JS_CFUNC_MAGIC_DEF("addMatrix",6,matrix,0),JS_CFUNC_DEF("matrix",0,matrix_now),JS_CFUNC_DEF("roundRect",12,round_rect),JS_CFUNC_DEF("measure",1,measure),JS_CFUNC_DEF("draw",3,draw_image),JS_CFUNC_DEF("pixels",4,pixels),JS_CFUNC_DEF("putPixels",9,put_pixels),JS_CFUNC_DEF("png",0,png),JS_CFUNC_DEF("size",2,size),JS_CFUNC_DEF("tainted",1,tainted),JS_CFUNC_DEF("addPath",7,add_path),JS_CFUNC_DEF("addStop",2,add_stop),JS_CFUNC_DEF("setPattern",6,pattern_matrix)};
+FN(drawn){ME;int was=x->watched==2;x->watched=1;return JS_NewBool(c,was);} /* since the last call; from now on drawing asks for the next picture */
+static const JSCFunctionListEntry inside_list[]={JS_CFUNC_DEF("drawn",0,drawn),JS_CFUNC_MAGIC_DEF("setMatrix",6,matrix,1),JS_CFUNC_MAGIC_DEF("addMatrix",6,matrix,0),JS_CFUNC_DEF("matrix",0,matrix_now),JS_CFUNC_DEF("roundRect",12,round_rect),JS_CFUNC_DEF("measure",1,measure),JS_CFUNC_DEF("draw",3,draw_image),JS_CFUNC_DEF("pixels",4,pixels),JS_CFUNC_DEF("putPixels",9,put_pixels),JS_CFUNC_DEF("png",0,png),JS_CFUNC_DEF("size",2,size),JS_CFUNC_DEF("tainted",1,tainted),JS_CFUNC_DEF("addPath",7,add_path),JS_CFUNC_DEF("addStop",2,add_stop),JS_CFUNC_DEF("setPattern",6,pattern_matrix)};
 /* ---- shapes of SVG by the text of their path ---- */
 static int outline(JSContext *c,JSValueConst v,web_path_t *o){size_t k;const char *t=web_str(c,v,&k);if(!t)return 0;web_path_parse(o,t,k);JS_FreeCString(c,t);return 1;}
 FN(path_length){(void)self;web_path_t o={0};if(!outline(c,ARG(0),&o))return JS_EXCEPTION;double d=web_path_length(&o);web_path_free(&o);return NUM(d);}

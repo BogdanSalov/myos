@@ -64,7 +64,7 @@ FN(info){
     else if(IS("agent"))r=JS_NewString(c,p->engine->agent);else if(IS("languages"))r=JS_NewString(c,p->engine->languages);else if(IS("current"))r=JS_DupValue(c,s->current);
     else if(IS("width"))r=NUM(p->width);else if(IS("height"))r=NUM(p->height);else if(IS("scale"))r=NUM(p->scale);else if(IS("scrollX"))r=NUM(p->scroll_x);else if(IS("scrollY"))r=NUM(p->scroll_y);
     else if(IS("started"))r=NUM((double)time(NULL)*1000-(web_clock()-(double)p->started));else if(IS("history"))r=JS_NewInt32(c,web_view_length(p->view));else if(IS("state"))r=web_js_str(c,p->up?NULL:web_view_entry_state(p->view));
-    else if(IS("status"))r=JS_NewInt32(c,p->status);else if(IS("opaque"))r=BOOL(p->opaque);else if(IS("secure"))r=BOOL(web_url_is(p->url,"https")||p->local||!strncmp(p->url,"http://localhost",16)||!strncmp(p->url,"http://127.0.0.1",16));
+    else if(IS("module"))r=BOOL(p->worker&&p->worker->module);else if(IS("status"))r=JS_NewInt32(c,p->status);else if(IS("opaque"))r=BOOL(p->opaque);else if(IS("secure")){char *o=web_page_origin(p);r=BOOL(p->local||(o&&(!strncmp(o,"https:",6)||!strncmp(o,"http://localhost",16)||!strncmp(o,"http://127.0.0.1",16))));free(o);}
     else if(IS("document"))r=web_wrap(c,(web_node_t *)p->document);else if(IS("frame"))r=p->up&&p->up->script?web_wrap(c,p->frame_node):JS_NULL;else if(IS("fullscreen"))r=web_wrap(c,p->fullscreen);
     else if(IS("painted"))r=BOOL(p->painted);else if(IS("processors"))r=JS_NewInt32(c,(int)sysconf(_SC_NPROCESSORS_ONLN));else if(IS("memory")){double g=(double)sysconf(_SC_PHYS_PAGES)*(double)sysconf(_SC_PAGESIZE)/1073741824,m=0.25;while(m<8&&m*1.5<g)m*=2;r=NUM(m);}
     else if(IS("zone")){const char *z=getenv("TZ");r=web_js_str(c,z&&*z?z:NULL);}
@@ -255,16 +255,17 @@ FN(squeeze){ /* (bytes, "gzip" "deflate" "deflate-raw", decompress) */
     JSValue r=st==Z_STREAM_END?web_buffer(c,o,used):JS_NULL;free(o);return r;
 }
 /* ---- blob: addresses ---- */
-struct web_blob { struct web_blob *next; char *url,*type; uint8_t *data; size_t size; };
-FN(blob_put){WEB_SCRIPT(c);size_t k;uint8_t *b=web_bytes(c,ARG(1),&k);struct web_blob *o=calloc(1,sizeof(*o));if(!b||!o||!(o->data=malloc(k+1))){free(o);return JS_ThrowOutOfMemory(c);}memcpy(o->data,b,k);o->data[k]=0;o->size=k;o->url=web_js_dup(c,ARG(0));o->type=web_js_dup(c,ARG(2));o->next=s->blobs;s->blobs=o;return JS_UNDEFINED;}
+struct web_blob { struct web_blob *next; web_script_t *owner; char *url,*type; uint8_t *data; size_t size; }; /* in the engine: workers and frames share them; they go with the page that made them */
+FN(blob_put){WEB_SCRIPT(c);size_t k;uint8_t *b=web_bytes(c,ARG(1),&k);struct web_blob *o=calloc(1,sizeof(*o));if(!b||!o||!(o->data=malloc(k+1))){free(o);return JS_ThrowOutOfMemory(c);}memcpy(o->data,b,k);o->data[k]=0;o->size=k;o->url=web_js_dup(c,ARG(0));o->type=web_js_dup(c,ARG(2));o->owner=s;pthread_mutex_lock(&p->engine->port_lock);o->next=p->engine->blobs;p->engine->blobs=o;pthread_mutex_unlock(&p->engine->port_lock);return JS_UNDEFINED;}
 static void blob_free(struct web_blob *b){free(b->url);free(b->type);free(b->data);free(b);}
-FN(blob_drop){WEB_SCRIPT(c);TEXT(0,t);for(struct web_blob **at=&s->blobs;*at;at=&(*at)->next)if((*at)->url&&!strcmp((*at)->url,t)){struct web_blob *b=*at;*at=b->next;blob_free(b);break;}free(t);return JS_UNDEFINED;}
+FN(blob_drop){WEB_SCRIPT(c);web_engine_t *e=p->engine;TEXT(0,t);pthread_mutex_lock(&e->port_lock);for(struct web_blob **at=&e->blobs;*at;at=&(*at)->next)if((*at)->url&&!strcmp((*at)->url,t)){struct web_blob *b=*at;*at=b->next;blob_free(b);break;}pthread_mutex_unlock(&e->port_lock);free(t);return JS_UNDEFINED;}
 char *web_script_blob(web_page_t *p,const char *url,size_t *n,char **type){
-    size_t k=strcspn(url,"#");
-    for(web_page_t *q=p;q;q=q->up)for(struct web_blob *b=q->script?q->script->blobs:NULL;b;b=b->next)if(b->url&&strlen(b->url)==k&&!memcmp(b->url,url,k)){char *o=malloc(b->size+1);if(!o)return NULL;memcpy(o,b->data,b->size+1);*n=b->size;*type=b->type?strdup(b->type):NULL;return o;}
-    return NULL;
+    size_t k=strcspn(url,"#");char *o=NULL,*mine=web_page_origin(p);size_t m=mine?strlen(mine):0;if(!m||strncmp(url+5,mine,m)||url[5+m]!='/'){free(mine);return NULL;}
+    free(mine);pthread_mutex_lock(&p->engine->port_lock);
+    for(struct web_blob *b=p->engine->blobs;b;b=b->next)if(b->url&&strlen(b->url)==k&&!memcmp(b->url,url,k)){if((o=malloc(b->size+1))){memcpy(o,b->data,b->size+1);*n=b->size;*type=b->type?strdup(b->type):NULL;}break;}
+    pthread_mutex_unlock(&p->engine->port_lock);return o;
 }
-void web_blobs_free(web_script_t *s){while(s->blobs){struct web_blob *b=s->blobs;s->blobs=b->next;blob_free(b);}}
+void web_blobs_free(web_script_t *s){web_engine_t *e=s->page->engine;pthread_mutex_lock(&e->port_lock);for(struct web_blob **at=&e->blobs;*at;)if((*at)->owner==s){struct web_blob *b=*at;*at=b->next;blob_free(b);}else at=&(*at)->next;pthread_mutex_unlock(&e->port_lock);}
 /* ---- the storage ---- */
 FN(store_get){WEB_SCRIPT(c);TEXT(1,k);char *v=web_store_get(p,whole(c,ARG(0)),k);free(k);return web_take_str(c,v);}
 FN(store_set){WEB_SCRIPT(c);TEXT(1,k);char *v=JS_IsNull(ARG(2))?NULL:web_js_dup(c,ARG(2));int ok=web_store_set(p,whole(c,ARG(0)),k,v);free(k);free(v);return BOOL(ok);}

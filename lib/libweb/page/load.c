@@ -56,13 +56,12 @@ uint8_t *web_decode_base64(const char *s,size_t n,size_t *out){
 }
 static int hex(int c){return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:c>='A'&&c<='F'?c-'A'+10:-1;}
 static void unescape(char *s,size_t *n){size_t k=0;for(size_t i=0;i<*n;i++){if(s[i]=='%'&&i+2<*n&&hex(s[i+1])>=0&&hex(s[i+2])>=0){s[k++]=(char)(hex(s[i+1])<<4|hex(s[i+2]));i+=2;}else s[k++]=s[i];}s[k]=0;*n=k;}
-static void data_url(web_fetch_t *f,const char *url){ /* data:[type][;base64],... */
-    const char *c=strchr(url,','),*end=url+strcspn(url,"#");if(!c)return;
-    size_t tn=(size_t)(c-url-5),n=c<end?(size_t)(end-c-1):0;char *type=strndup(url+5,tn),*body=NULL;if(!type)return;
+char *web_data_url(const char *url,size_t *size,char **kind){ /* data:[type][;base64],... */
+    const char *c=strchr(url,','),*end=url+strcspn(url,"#");if(!c)return NULL;
+    size_t n=c<end?(size_t)(end-c-1):0;char *type=strndup(url+5,(size_t)(c-url-5)),*body=type?malloc(n+1):NULL;if(!body){free(type);return NULL;}
     char *b=strcasestr(type,";base64");int base64=b&&!b[7];if(base64)*b=0;
-    body=malloc(n+1);if(body){memcpy(body,c+1,n);body[n]=0;unescape(body,&n);if(base64){size_t k=0;char *q=(char *)web_decode_base64(body,n,&k);free(body);body=q;n=k;}}
-    if(body){char *h=NULL;if(asprintf(&h,"content-type: %s\n",*type&&*type!=';'?type:"text/plain;charset=US-ASCII")>0){f->headers=h;f->body=body;f->size=n;f->status=200;body=NULL;}}
-    free(body);free(type);
+    memcpy(body,c+1,n);body[n]=0;unescape(body,&n);if(base64){size_t k=0;char *q=(char *)web_decode_base64(body,n,&k);free(body);body=q;n=k;}
+    *size=n;*kind=type;return body;
 }
 static const char *type_of(const char *path){
     static const char *const t[][2]={{"html","text/html"},{"htm","text/html"},{"xhtml","application/xhtml+xml"},{"css","text/css"},{"js","text/javascript"},{"mjs","text/javascript"},{"json","application/json"},{"svg","image/svg+xml"},{"png","image/png"},{"jpg","image/jpeg"},{"jpeg","image/jpeg"},{"gif","image/gif"},{"webp","image/webp"},{"bmp","image/bmp"},{"woff","font/woff"},{"woff2","font/woff2"},{"ttf","font/ttf"},{"txt","text/plain"},{"c","text/plain"},{"h","text/plain"},{"md","text/plain"},{"log","text/plain"},{"wasm","application/wasm"},{"mp4","video/mp4"},{"webm","video/webm"},{"mp3","audio/mpeg"}};
@@ -95,9 +94,8 @@ web_fetch_t *web_page_fetch(web_page_t *p,const web_load_request_t *r,int kind,w
     int web=web_url_is(r->url,"http")||web_url_is(r->url,"https");char *blob=NULL;
     if(!web){
         f->url=strdup(r->url);size_t n=0;char *type=NULL;
-        if(web_url_is(r->url,"data"))data_url(f,r->url);
-        else if(web_url_is(r->url,"file")&&(kind==WEB_FOR_PAGE||p->local))file_url(f,r->url);
-        else if(web_url_is(r->url,"blob")&&(blob=web_script_blob(p,r->url,&n,&type))){char *h=NULL;if(asprintf(&h,"content-type: %s\ncontent-length: %zu\n",type?type:"",n)>0)f->headers=h;f->body=blob;f->size=n;f->status=200;free(type);}
+        if(web_url_is(r->url,"file")&&(kind==WEB_FOR_PAGE||p->local))file_url(f,r->url);
+        else if((blob=web_url_is(r->url,"blob")?web_script_blob(p,r->url,&n,&type):web_url_is(r->url,"data")?web_data_url(r->url,&n,&type):NULL)){char *h=NULL;if(asprintf(&h,"content-type: %s\ncontent-length: %zu\n",type&&*type&&*type!=';'?type:web_url_is(r->url,"data")?"text/plain;charset=US-ASCII":"",n)>0)f->headers=h;f->body=blob;f->size=n;f->status=200;free(type);}
         if(!f->status&&!f->error[0])snprintf(f->error,sizeof(f->error),"This kind of address isn't supported");
         void **a=malloc(2*sizeof(*a));if(a){a[0]=f;a[1]=p->view;count(p->view,1);web_view_post(p->view,own_done,a);}return f;
     }
@@ -117,6 +115,7 @@ web_fetch_t *web_page_fetch(web_page_t *p,const web_load_request_t *r,int kind,w
 }
 /* ---- CORS ---- */
 char *web_page_origin(const web_page_t *p){ /* "null": a page without one */
+    if(p->worker&&p->worker->origin)return strdup(p->worker->origin);
     if(!p->opaque)for(const web_page_t *k=p;k;k=k->up){web_url_parts_t u;if(web_url_is(k->url,"about"))continue;if(web_url_split(k->url,&u))break;char *o=strdup(u.origin);web_url_parts_free(&u);return o;}
     return strdup("null");
 }
