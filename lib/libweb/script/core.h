@@ -8,7 +8,7 @@
 #include <quickjs/quickjs.h>
 
 typedef struct { JSRuntime *rt; int refs,depth,stopped; double deadline; web_view_t *view; web_script_t *all,*entered[64]; struct web_wasm *wasm; /* wasm.c */ } web_heap_t; /* entered: whose scripts are on the stack, from outside */
-#define WEB_HOOKS(X) X(fire) X(mouse) X(key) X(input) X(named) X(focus) X(submit) X(inline) X(report) X(rejected) X(frame) X(observe) X(mutated) X(reactions) X(dom_error) X(message) X(port)
+#define WEB_HOOKS(X) X(fire) X(mouse) X(key) X(input) X(named) X(focus) X(submit) X(inline) X(report) X(rejected) X(frame) X(observe) X(mutated) X(reactions) X(dom_error) X(message) X(window) X(port)
 enum {
 #define X(n) HOOK_##n,
     WEB_HOOKS(X)

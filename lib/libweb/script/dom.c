@@ -324,14 +324,16 @@ static int list_names(JSContext *c,JSPropertyEnum **out,uint32_t *count,JSValueC
     for(size_t i=0;i<l->count;i++){e[i].is_enumerable=1;e[i].atom=JS_NewAtomUInt32(c,(uint32_t)i);}
     *out=e;*count=(uint32_t)l->count;return 0;
 }
-/* ---- window.name_of_an_element: an object in the prototype chain of the window ---- */
+/* ---- window.name_of_a_frame_or_element: an object in the prototype chain of the window ----
+ * The context is of the page that asks, and that may be another one than the window belongs to. */
 static int named_own(JSContext *c,JSPropertyDescriptor *d,JSValueConst v,JSAtom atom){
-    (void)v;web_script_t *s=JS_GetContextOpaque(c);if(!s||(atom&ATOM_INT)||!s->page->document)return 0;
+    web_page_t *p=(atom&ATOM_INT)?NULL:web_page_by_serial((uint32_t)(uintptr_t)JS_GetOpaque(v,named_class));if(!p||!p->script||!p->document)return 0;
     JSValue k=JS_AtomToValue(c,atom);if(!JS_IsString(k)){JS_FreeValue(c,k);return 0;}
     size_t z;const char *t=JS_ToCStringLen(c,&z,k);JS_FreeValue(c,k);if(!t)return -1;
-    web_node_t *n=web_by_id(s->page,t,z);JSValue r=n?web_wrap(c,n):JS_UNDEFINED;
-    for(web_page_t *f=n?NULL:s->page->frames;f;f=f->next_frame)if(f->frame_node&&f->script&&!f->opaque&&web_attr_is(f->frame_node,"name",t)){r=JS_GetGlobalObject(f->script->ctx);n=f->frame_node;break;}
-    JS_FreeCString(c,t);if(!n)return 0;
+    JSValue r=JS_UNDEFINED;int found=0;
+    for(web_page_t *f=z?p->frames:NULL;f&&!found;f=f->next_frame)if(f->frame_node&&web_attr_is(f->frame_node,"name",t)){JSValue id=JS_NewUint32(c,f->serial);r=web_call_hook(p->script,HOOK_window,1,&id);found=JS_IsObject(r);}
+    web_node_t *n=found?NULL:web_by_id(p,t,z);if(n){r=web_wrap(c,n);found=1;}
+    JS_FreeCString(c,t);if(!found){JS_FreeValue(c,r);return 0;}
     if(d){d->flags=JS_PROP_CONFIGURABLE|JS_PROP_WRITABLE;d->getter=d->setter=JS_UNDEFINED;d->value=r;}else JS_FreeValue(c,r);
     return 1;
 }
@@ -468,7 +470,7 @@ FN(event_path){
 }
 FN(set_proto){WEB_SCRIPT(c);JSValue k=ARG(0);int id=-1;if(JS_IsString(k)){size_t z;const char *t=web_str(c,k,&z);if(t&&p->document)id=(int)lxb_tag_id_by_name(p->document->dom_document.tags,(const lxb_char_t *)t,z);else if(t){const lxb_tag_data_t *q=lxb_tag_data_by_name(NULL,(const lxb_char_t *)t,z);id=q?(int)q->tag_id:-1;}JS_FreeCString(c,t);}else{JS_ToInt32(c,&id,k);id+=PROTO_ELEMENT;}if(id<0||id>=PROTO_COUNT)return JS_UNDEFINED;JS_FreeValue(c,s->proto[id]);s->proto[id]=JS_DupValue(c,ARG(1));return JS_UNDEFINED;}
 FN(svg_names){WEB_SCRIPT(c);JS_FreeValue(c,s->svg);s->svg=JS_DupValue(c,ARG(0));return JS_UNDEFINED;} /* lower-case name of an SVG tag -> its prototype */
-FN(named_object){(void)self;(void)n;(void)a;return JS_NewObjectProtoClass(c,ARG(0),named_class);}
+FN(named_object){WEB_SCRIPT(c);JSValue r=JS_NewObjectProtoClass(c,ARG(0),named_class);if(!JS_IsException(r))JS_SetOpaque(r,(void *)(uintptr_t)p->serial);return r;}
 FN(listen){WEB_SCRIPT(c);int d=0;const char *t=JS_ToCString(c,ARG(0));JS_ToInt32(c,&d,ARG(1));if(t)web_listen(s,t,d);JS_FreeCString(c,t);return JS_UNDEFINED;}
 FN(watch){WEB_SCRIPT(c);int bit=0;JS_ToInt32(c,&bit,ARG(0));if(JS_ToBool(c,ARG(1))>0)s->watches|=(uint8_t)bit;else s->watches&=(uint8_t)~bit;return JS_UNDEFINED;}
 FN(custom){WEB_SCRIPT(c);NODE_ARG(0,k);web_extra_t *e=web_extra(k);if(e){static char yes;if(n>1)e->custom=JS_ToBool(c,a[1])>0?&yes:NULL;return BOOL(e->custom);}return JS_UNDEFINED;} /* is the element one of a defined custom element */

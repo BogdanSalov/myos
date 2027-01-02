@@ -16,7 +16,7 @@ typedef struct {
     const char *referrer; /* NULL: none */
     const char *top; /* address of the page in the window: cookies go only to its site */
     size_t limit; int timeout_ms; /* 0: the usual ones */
-    uint8_t no_cookies,no_cache,reload,stream,manual_redirect; /* reload: ask the server even when the copy is fresh */
+    uint8_t cors,no_cookies,no_cache,reload,stream,manual_redirect; /* reload: ask the server even when the copy is fresh */
 } web_load_request_t;
 struct web_load {
     char *url; /* after redirects */

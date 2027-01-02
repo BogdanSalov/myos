@@ -226,6 +226,7 @@ static int thumb(float room,float content,float at,float *from,float *size){if(c
 static int root_bar(web_page_t *p,int axis,bar_t *b){
     const web_box_t *r=p->tree?web_tree_box(p->tree,web_page_root(p)):NULL,*y=p->tree?web_tree_box(p->tree,web_page_body(p)):NULL;if(!r)return 0;
     const css_style_t *s=r->style;if(s->overflow_x==CSS_OVERFLOW_VISIBLE&&s->overflow_y==CSS_OVERFLOW_VISIBLE&&y)s=y->style;
+    if(p->frame_node&&(web_attr_is(p->frame_node,"scrolling","no")||web_attr_is(p->frame_node,"scrolling","off")))return 0;
     int o=axis?s->overflow_y:s->overflow_x;if(o==CSS_OVERFLOW_HIDDEN||o==CSS_OVERFLOW_CLIP||r->style->scrollbar_width==2)return 0;
     if(axis){*b=(bar_t){.x=p->width-BAR,.w=BAR,.h=p->height,.style=r->style};return thumb(p->height,p->extent_h,p->scroll_y,&b->from,&b->size);}
     *b=(bar_t){.y=p->height-BAR,.w=p->width,.h=BAR,.style=r->style};return thumb(p->width,p->extent_w,p->scroll_x,&b->from,&b->size);

@@ -72,6 +72,7 @@ web_fetch_t *web_page_fetch(web_page_t *,const web_load_request_t *,int kind,web
 char *web_page_origin(const web_page_t *); int web_page_same_origin(const web_page_t *,const char *url);
 /* The same as CORS wants it: with the origin, cookies only where they may go (credentials: -1 never, 0 own origin, 1 always). After HEAD web_page_cors() says if the answer may be read. */
 web_fetch_t *web_page_fetch_cors(web_page_t *,const web_load_request_t *,int kind,web_fetch_fn,void *ctx,int credentials); int web_page_cors(web_page_t *,const web_fetch_t *,int credentials);
+web_fetch_t *web_page_fetch_of(web_page_t *,const web_node_t *,const char *url,int kind,web_fetch_fn,void *ctx); int web_page_cors_of(web_page_t *,const web_node_t *,const web_fetch_t *); /* as the crossorigin attribute of the element (or NULL) wants it */
 void web_fetch_cancel(web_fetch_t *); /* no callback comes any more */
 char *web_fetch_header(const web_fetch_t *,const char *name);
 int web_page_may(web_page_t *,int kind,const char *url,const web_node_t *n); /* the policy of the page; n: the element that asks, may be NULL */

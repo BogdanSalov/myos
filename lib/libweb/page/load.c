@@ -107,8 +107,9 @@ web_fetch_t *web_page_fetch(web_page_t *p,const web_load_request_t *r,int kind,w
     if(!q.referrer&&kind!=WEB_FOR_PAGE)q.referrer=web_url_is(p->url,"http")||web_url_is(p->url,"https")?p->url:NULL;
     static const char *const accept[]={"text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8","text/css,*/*;q=0.1","*/*","image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5","*/*","*/*","*/*"},*const dest[]={"document","style","script","image","font","empty","video"};
     const char *site=kind==WEB_FOR_PAGE?(!q.referrer?"none":web_url_same_origin(q.referrer,q.url)?"same-origin":web_url_same_site(q.referrer,q.url)?"same-site":"cross-site"):web_url_same_origin(p->url,q.url)?"same-origin":web_url_same_site(p->url,q.url)?"same-site":"cross-site";
-    if(asprintf(&headers,"%s%s%s%s%sSec-Fetch-Dest: %s\nSec-Fetch-Mode: %s\nSec-Fetch-Site: %s\n%s",r->headers?r->headers:"",r->headers&&strcasestr(r->headers,"accept:")?"":"Accept: ",r->headers&&strcasestr(r->headers,"accept:")?"":accept[kind],r->headers&&strcasestr(r->headers,"accept:")?"":"\n","",
-        kind==WEB_FOR_PAGE&&p->up?"iframe":dest[kind],kind==WEB_FOR_PAGE?"navigate":kind==WEB_FOR_FONT||kind==WEB_FOR_FETCH?"cors":"no-cors",site,kind==WEB_FOR_PAGE?"Upgrade-Insecure-Requests: 1\n":"")>0)q.headers=headers;
+    const web_page_t *from=web_view_page(p->view);int user=kind==WEB_FOR_PAGE&&!p->up&&(!q.referrer||(from&&from->activated)); /* typed, or after a click in the page before */
+    if(asprintf(&headers,"%s%s%s%s%sSec-Fetch-Dest: %s\nSec-Fetch-Mode: %s\nSec-Fetch-Site: %s\n%s%s",r->headers?r->headers:"",r->headers&&strcasestr(r->headers,"accept:")?"":"Accept: ",r->headers&&strcasestr(r->headers,"accept:")?"":accept[kind],r->headers&&strcasestr(r->headers,"accept:")?"":"\n","",
+        kind==WEB_FOR_PAGE&&p->up?"iframe":dest[kind],kind==WEB_FOR_PAGE?"navigate":kind==WEB_FOR_FONT||kind==WEB_FOR_FETCH||r->cors?"cors":"no-cors",site,kind==WEB_FOR_PAGE?"Upgrade-Insecure-Requests: 1\n":"",user?"Sec-Fetch-User: ?1\n":"")>0)q.headers=headers;
     count(p->view,1);f->load=web_loader_start(p->engine->loader,&q,arrived,p->view,f);free(url);free(headers);
     if(!f->load){count(p->view,-1);unlink_fetch(f);free(f);return NULL;}
     return f;
@@ -126,7 +127,7 @@ int web_page_same_origin(const web_page_t *p,const char *url){
     free(mine);return same;
 }
 web_fetch_t *web_page_fetch_cors(web_page_t *p,const web_load_request_t *r,int kind,web_fetch_fn fn,void *ctx,int credentials){
-    web_load_request_t q=*r;int same=web_page_same_origin(p,r->url);char *origin=web_page_origin(p),*h=NULL;
+    web_load_request_t q=*r;q.cors=1;int same=web_page_same_origin(p,r->url);char *origin=web_page_origin(p),*h=NULL;
     if(origin&&(!same||(r->method&&strcmp(r->method,"GET")&&strcmp(r->method,"HEAD")))&&asprintf(&h,"%sOrigin: %s\n",r->headers?r->headers:"",origin)>0)q.headers=h;
     if(credentials<0||(!same&&credentials<1))q.no_cookies=1;
     web_fetch_t *f=web_page_fetch(p,&q,kind,fn,ctx);free(h);free(origin);return f;
@@ -136,6 +137,9 @@ int web_page_cors(web_page_t *p,const web_fetch_t *f,int credentials){
     char *a=web_fetch_header(f,"access-control-allow-origin"),*c=credentials>0?web_fetch_header(f,"access-control-allow-credentials"):NULL,*o=web_page_origin(p);
     int ok=a&&o&&((!strcmp(a,"*")&&credentials<1)||!strcmp(a,o))&&(credentials<1||(c&&!strcmp(c,"true")));free(a);free(c);free(o);return ok;
 }
+static int cors_of(const web_node_t *n){return !n||!web_has(n,"crossorigin")?-1:web_attr_is(n,"crossorigin","use-credentials");}
+web_fetch_t *web_page_fetch_of(web_page_t *p,const web_node_t *n,const char *url,int kind,web_fetch_fn fn,void *ctx){web_load_request_t r={.url=url};int c=cors_of(n);return c<0?web_page_fetch(p,&r,kind,fn,ctx):web_page_fetch_cors(p,&r,kind,fn,ctx,c);}
+int web_page_cors_of(web_page_t *p,const web_node_t *n,const web_fetch_t *f){int c=cors_of(n);return c<0||web_page_cors(p,f,c);}
 void web_fetch_cancel(web_fetch_t *f){if(!f)return;unlink_fetch(f);f->page=NULL;f->fn=NULL;if(f->load)web_load_cancel(f->load);}
 char *web_fetch_header(const web_fetch_t *f,const char *name){web_load_t l={.headers=(char *)(uintptr_t)f->headers};return web_load_header(&l,name);}
 
@@ -197,7 +201,7 @@ static unsigned kind(const web_sheet_t *s){return web_sheet_inside(s)?WEB_DIRTY_
 static void sheet_done(void *ctx,web_fetch_t *f,int event){
     web_sheet_t *s=ctx;web_page_t *p=f->page;if(event!=WEB_LOAD_DONE)return;
     s->fetch=NULL;char *type=web_fetch_header(f,"content-type"),*sri=s->node?web_attr(s->node,"integrity"):NULL;
-    int ok=f->status>=200&&f->status<300&&(!type||!*type||!strncasecmp(type,"text/css",8)||(web_page_quirks(p)&&web_url_same_origin(p->url,f->url)))&&web_sri_verify(sri,f->body,f->size);
+    int ok=f->status>=200&&f->status<300&&(!type||!*type||!strncasecmp(type,"text/css",8)||(web_page_quirks(p)&&web_url_same_origin(p->url,f->url)))&&web_page_cors_of(p,s->node,f)&&web_sri_verify(sri,f->body,f->size);
     if(ok){size_t n=0;char *t=web_decode_text(f->body,f->size,type,p->charset,&n);free(s->base);s->base=strdup(f->url);if(t)sheet_text(p,s,t,n);free(t);}
     else{s->failed=1;if(f->status)p->failed_loads++;web_page_log(p,"error","Cannot use the style sheet %.300s (%d %s)",f->url,f->status,f->error);}
     free(type);free(sri);web_sheet_t *top=s;while(top->owner)top=top->owner;
@@ -206,7 +210,7 @@ static void sheet_done(void *ctx,web_fetch_t *f,int event){
 }
 static void sheet_fetch(web_page_t *p,web_sheet_t *s,int blocks){
     if(!web_page_may(p,WEB_FOR_STYLE,s->url,s->node)){s->failed=1;return;}
-    web_load_request_t r={.url=s->url};s->fetch=web_page_fetch(p,&r,WEB_FOR_STYLE,sheet_done,s);if(s->fetch&&blocks)sheet_wait(p,s,1);
+    s->fetch=web_page_fetch_of(p,s->node,s->url,WEB_FOR_STYLE,sheet_done,s);if(s->fetch&&blocks)sheet_wait(p,s,1);
 }
 static void sheet_text(web_page_t *p,web_sheet_t *s,const char *text,size_t n){
     css_sheet_t *k=css_sheet_parse(text,n,s->base,web_page_quirks(p));if(!k)return;
@@ -286,7 +290,7 @@ static void release(web_page_t *p,web_picture_t *k,int ok){ /* tells the element
     web_node_t **w=k->waiting;size_t n=k->waiting_count;k->waiting=NULL;k->waiting_count=k->waiting_capacity=0;
     for(size_t i=0;i<n;i++){
         web_extra_t *e=web_extra_of(w[i]);if(p->waiting_other>0)p->waiting_other--;
-        if(e&&e->picture_url&&!strcmp(e->picture_url,k->url)){e->loaded=(uint8_t)(ok?1:2);web_event(p,w[i],ok?"load":"error",0);}
+        if(e&&e->picture_url&&!strcmp(e->picture_url,k->url)){e->loaded=(uint8_t)(ok?1:2);if(!ok&&web_is(w[i],LXB_TAG_IMG)&&!css_attr(w[i],"alt",NULL))web_page_dirty(p,WEB_DIRTY_BOXES);web_event(p,w[i],ok?"load":"error",0);}
     }
     free(w);web_page_check_load(p);
 }
@@ -314,7 +318,7 @@ web_picture_t *web_page_picture(web_page_t *p,const char *url,web_node_t *waits)
     if(!k){
         k=calloc(1,sizeof(*k));if(!k)return NULL;
         k->url=strdup(url);k->next=p->pictures;p->pictures=k;if(!k->url)return k;
-        web_load_request_t r={.url=url};if(web_page_may(p,WEB_FOR_IMAGE,url,NULL))k->fetch=waits&&web_has(waits,"crossorigin")?web_page_fetch_cors(p,&r,WEB_FOR_IMAGE,picture_done,k,web_attr_is(waits,"crossorigin","use-credentials")):web_page_fetch(p,&r,WEB_FOR_IMAGE,picture_done,k);
+        if(web_page_may(p,WEB_FOR_IMAGE,url,NULL))k->fetch=web_page_fetch_of(p,waits,url,WEB_FOR_IMAGE,picture_done,k);
         if(!k->fetch)k->state=2;
     }
     if(waits){

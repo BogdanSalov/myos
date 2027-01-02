@@ -160,7 +160,12 @@ FN(window_id){ /* 0 this, 1 parent, 2 top, (3, number) the parent of that one, o
     return JS_NewUint32(c,o?o->serial:0);
 }
 FN(window_of){WEB_SCRIPT(c);web_page_t *o=page_number(p,(uint32_t)whole(c,ARG(0)));return o&&o->script&&friends(p,o)?JS_GetGlobalObject(o->script->ctx):JS_NULL;} /* the global object when this page may touch it */
-FN(frame_numbers){WEB_SCRIPT(c);web_page_t *o=n?page_number(p,(uint32_t)whole(c,a[0])):p;JSValue r=JS_NewArray(c);uint32_t u=0,count=0;if(!o)return r;web_page_t *list[256];for(web_page_t *f=o->frames;f&&count<256;f=f->next_frame)list[count++]=f;while(count--)PUSH(JS_NewUint32(c,list[count]->serial));return r;}
+FN(frame_numbers){ /* (number, name): the frames of a page, or only those with this name */
+    WEB_SCRIPT(c);char *want=n>1?web_js_dup(c,a[1]):NULL;web_page_t *o=n?page_number(p,(uint32_t)whole(c,a[0])):p;JSValue r=JS_NewArray(c);uint32_t u=0,count=0;web_page_t *list[256];
+    for(web_page_t *f=o?o->frames:NULL;f&&count<256;f=f->next_frame)if(!want||(f->frame_node&&web_attr_is(f->frame_node,"name",want)))list[count++]=f;
+    while(count--)PUSH(JS_NewUint32(c,list[count]->serial));
+    free(want);return r;
+}
 FN(caller){WEB_SCRIPT(c);web_heap_t *h=s->heap;web_script_t *k=h->depth>0&&h->depth<=64?h->entered[h->depth-1]:s;return JS_NewUint32(c,k->page->serial);} /* the page whose script runs, not the one whose function this is */
 FN(target_of){ /* the name of a frame -> number, 0: there is none */
     WEB_SCRIPT(c);TEXT(0,t);web_page_t *o=p,*stack[64];int k=0;while(o->up)o=o->up;stack[k++]=o;o=NULL;
@@ -283,7 +288,7 @@ static const JSCFunctionListEntry own[]={
     JS_CFUNC_DEF("dialog",3,dialog),JS_CFUNC_DEF("copy",1,copy),JS_CFUNC_DEF("openTab",1,open_tab),JS_CFUNC_DEF("closeTab",0,close_tab),JS_CFUNC_DEF("print",0,print_page),
     JS_CFUNC_DEF("value",1,value),JS_CFUNC_DEF("setValue",2,set_value),JS_CFUNC_DEF("checked",1,checked),JS_CFUNC_DEF("check",2,check),JS_CFUNC_DEF("mixed",1,mixed),JS_CFUNC_DEF("optionOn",1,option_on),JS_CFUNC_DEF("choose",3,choose),JS_CFUNC_DEF("chosen",1,chosen),JS_CFUNC_DEF("formOf",1,form_of),JS_CFUNC_DEF("submit",3,submit),JS_CFUNC_DEF("reset",1,reset),
     JS_CFUNC_DEF("problem",1,problem),JS_CFUNC_DEF("customError",2,custom_error),JS_CFUNC_DEF("disabled",1,disabled),JS_CFUNC_DEF("fieldRange",1,field_range),JS_CFUNC_DEF("formData",2,form_data),JS_CFUNC_DEF("files",1,files),JS_CFUNC_DEF("readFile",1,read_file),JS_CFUNC_DEF("picture",1,picture),JS_CFUNC_DEF("parsed",1,parsed),JS_CFUNC_DEF("opened",1,opened),
-    JS_CFUNC_DEF("windowId",1,window_id),JS_CFUNC_DEF("windowOf",1,window_of),JS_CFUNC_DEF("frameIds",0,frame_numbers),JS_CFUNC_DEF("post",3,post),JS_CFUNC_DEF("compile",4,compile),
+    JS_CFUNC_DEF("windowId",1,window_id),JS_CFUNC_DEF("windowOf",1,window_of),JS_CFUNC_DEF("frameIds",2,frame_numbers),JS_CFUNC_DEF("post",3,post),JS_CFUNC_DEF("compile",4,compile),
     JS_CFUNC_DEF("encode",1,encode),JS_CFUNC_DEF("decode",3,decode),JS_CFUNC_DEF("encodingName",1,encoding_name),JS_CFUNC_DEF("latinText",1,latin_text),JS_CFUNC_DEF("latinBytes",1,latin_bytes),JS_CFUNC_DEF("toBase64",1,to_base64),JS_CFUNC_DEF("fromBase64",1,from_base64),
     JS_CFUNC_DEF("random",1,random_bytes),JS_CFUNC_DEF("digest",2,digest),JS_CFUNC_DEF("hmac",3,hmac),JS_CFUNC_DEF("derive",6,derive),JS_CFUNC_DEF("aes",7,aes),JS_CFUNC_DEF("squeeze",3,squeeze),
     JS_CFUNC_DEF("blobPut",3,blob_put),JS_CFUNC_DEF("blobDrop",1,blob_drop),JS_CFUNC_DEF("storeGet",2,store_get),JS_CFUNC_DEF("storeSet",3,store_set),JS_CFUNC_DEF("storeKey",2,store_key),JS_CFUNC_DEF("storeLength",1,store_length),JS_CFUNC_DEF("storeClear",1,store_clear),
