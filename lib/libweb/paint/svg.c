@@ -22,8 +22,10 @@ struct node {
     const char *href; const lxb_dom_node_t *dom; float x,y,w,h; /* images; for markers the reference point and size */
     float view[4]; uint8_t align,slice,scaled; /* of a marker */
 };
-struct web_svg { web_arena_t own; css_styler_t *styler; css_sheet_t **sheets; size_t sheet_count; lxb_html_document_t *doc; node_t *root; float w,h,view[4]; uint8_t has_w,has_h,has_view,align,slice,pct; };
-typedef struct { css_styler_t *s; web_arena_t *a; const lxb_dom_node_t *top; const web_host_t *host; float vw,vh; int depth; unsigned count; const lxb_dom_node_t *busy[16]; unsigned busy_count; } make_t;
+/* An <svg> or a <symbol> with a viewBox that takes a whole drawing without one: only layout gives its size. */
+typedef struct filler { struct filler *next; node_t *node; web_matrix_t around; float view[4]; uint8_t align,slice; } filler_t;
+struct web_svg { web_arena_t own; filler_t *fillers; css_styler_t *styler; css_sheet_t **sheets; size_t sheet_count; lxb_html_document_t *doc; node_t *root; float w,h,view[4]; uint8_t has_w,has_h,has_view,align,slice,pct; };
+typedef struct { css_styler_t *s; web_arena_t *a; const lxb_dom_node_t *top; const web_host_t *host; float vw,vh; web_svg_t *open; /* vw, vh are only a guess of its size */ int depth; unsigned count; const lxb_dom_node_t *busy[16]; unsigned busy_count; } make_t;
 
 /* ---- attributes ---- */
 static const char *attr(const lxb_dom_node_t *n,const char *name,size_t *k){*k=0;return css_attr(n,name,k);}
@@ -238,8 +240,13 @@ static node_t *element(make_t *c,const lxb_dom_node_t *n,const css_style_t *up,i
         else o->first=children(c,n,s);
     }else if(tag_is(n,"svg")||tag_is(n,"symbol")){
         float w=number(n,"width",c->vw,em,c->vw),h=number(n,"height",c->vh,em,c->vh),x=tag_is(n,"svg")?number(n,"x",c->vw,em,0):0,y=tag_is(n,"svg")?number(n,"y",c->vh,em,0):0,view[4],kw=c->vw,kh=c->vh;uint8_t a,z;
-        o->m=web_matrix_mul(o->m,(web_matrix_t){1,0,0,1,x,y});c->vw=w;c->vh=h;if(view_of(n,view)){aspect(n,&a,&z);o->m=web_matrix_mul(o->m,fit(view,a,z,w,h));c->vw=view[2];c->vh=view[3];}
-        o->first=children(c,n,s);c->vw=kw;c->vh=kh;
+        o->m=web_matrix_mul(o->m,(web_matrix_t){1,0,0,1,x,y});web_svg_t *open=c->open;if(w!=kw||h!=kh||x||y)c->open=NULL;c->vw=w;c->vh=h;
+        if(view_of(n,view)){
+            aspect(n,&a,&z);filler_t *q=c->open?WEB_NEW(c->a,filler_t):NULL;
+            if(q){*q=(filler_t){.next=c->open->fillers,.node=o,.around=o->m,.align=a,.slice=z};memcpy(q->view,view,sizeof(view));c->open->fillers=q;}
+            o->m=web_matrix_mul(o->m,fit(view,a,z,w,h));c->open=NULL;c->vw=view[2];c->vh=view[3];
+        }
+        o->first=children(c,n,s);c->vw=kw;c->vh=kh;c->open=open;
     }else if(tag_is(n,"use")){
         v=href_of(n,&k);const lxb_dom_node_t *t=v&&k>1&&*v=='#'?by_id(c,v+1,k-1):NULL,*top=c->top;css_styler_t *own=c->s;const char *part=v&&!t?memchr(v,'#',k):NULL;
         if(part&&part>v&&c->host&&c->host->drawing){ /* of another file, with the styles of that one */
@@ -247,9 +254,9 @@ static node_t *element(make_t *c,const lxb_dom_node_t *n,const css_style_t *up,i
             if(g&&g->doc){c->top=lxb_dom_interface_node(g->doc);t=by_id(c,part+1,k-(size_t)(part+1-v));if(t)c->s=g->styler;else c->top=top;}
         }
         if(t&&begin(c,t)){
-            float kw=c->vw,kh=c->vh;o->m=web_matrix_mul(o->m,(web_matrix_t){1,0,0,1,number(n,"x",c->vw,em,0),number(n,"y",c->vh,em,0)});
-            if(tag_is(t,"symbol")||tag_is(t,"svg")){c->vw=number(n,"width",c->vw,em,c->vw);c->vh=number(n,"height",c->vh,em,c->vh);}
-            css_styler_leave(own,n);enter_around(c,t,1);o->first=element(c,t,s,1);enter_around(c,t,0);css_styler_enter(own,n);c->vw=kw;c->vh=kh;c->busy_count--;
+            float kw=c->vw,kh=c->vh;web_svg_t *open=c->open;o->m=web_matrix_mul(o->m,(web_matrix_t){1,0,0,1,number(n,"x",c->vw,em,0),number(n,"y",c->vh,em,0)});
+            if(tag_is(t,"symbol")||tag_is(t,"svg")){c->vw=number(n,"width",c->vw,em,c->vw);c->vh=number(n,"height",c->vh,em,c->vh);if(c->vw!=kw||c->vh!=kh)c->open=NULL;}
+            css_styler_leave(own,n);enter_around(c,t,1);o->first=element(c,t,s,1);enter_around(c,t,0);css_styler_enter(own,n);c->vw=kw;c->vh=kh;c->open=open;c->busy_count--;
         }
         c->top=top;c->s=own;
     }else if(tag_is(n,"text")){unsigned cap=0;int space=1;o->type=NODE_TEXT;spans(c,n,s,o,&cap,&space);}
@@ -271,7 +278,10 @@ web_svg_t *web_svg_build(css_styler_t *s,const lxb_dom_node_t *n,const css_style
     const lxb_dom_node_t *top=n;while(top->parent)top=top->parent;
     make_t c={.s=s,.a=a,.top=top,.host=host};size_t k;const char *v=attr(n,"width",&k);g->w=length_of(v,k,0,16,-1);g->has_w=v&&g->w>=0&&!memchr(v,'%',k);v=attr(n,"height",&k);g->h=length_of(v,k,0,16,-1);g->has_h=v&&g->h>=0&&!memchr(v,'%',k);
     g->has_view=(uint8_t)view_of(n,g->view);aspect(n,&g->align,&g->slice);
-    c.vw=g->has_view?g->view[2]:g->has_w?g->w:css_is_len(&style->width)&&!css_has_pct(&style->width)?css_len(&style->width,0):300;c.vh=g->has_view?g->view[3]:g->has_h?g->h:css_is_len(&style->height)&&!css_has_pct(&style->height)?css_len(&style->height,0):150;
+    /* Without a viewBox the sheet says how large the window of the drawing is; the attributes are in the style too. */
+    int cw=css_is_len(&style->width)&&!css_has_pct(&style->width),ch=css_is_len(&style->height)&&!css_has_pct(&style->height);
+    c.vw=g->has_view?g->view[2]:cw?css_len(&style->width,0):g->has_w?g->w:300;c.vh=g->has_view?g->view[3]:ch?css_len(&style->height,0):g->has_h?g->h:150;
+    if(!g->has_view)c.open=g;
     g->root=WEB_NEW(a,node_t);if(!g->root)return NULL;
     g->root->m=(web_matrix_t)WEB_IDENTITY;g->root->style=style;g->root->first=children(&c,n,style);return g;
 }
@@ -463,7 +473,9 @@ static void draw(web_paint_t *p,const node_t *n,web_matrix_t m){
     }else plain(p,n,m,alpha);
     p->clip=keep;free(own);
 }
+static void fill_size(const web_svg_t *g,float w,float h){for(filler_t *q=g->fillers;q;q=q->next)q->node->m=web_matrix_mul(q->around,fit(q->view,q->align,q->slice,w,h));}
 void web_svg_draw(web_paint_t *p,const web_svg_t *g,float w,float h,const web_matrix_t *m){
+    fill_size(g,w,h);
     web_matrix_t k=*m;if(g->has_view)k=web_matrix_mul(k,fit(g->view,g->align,g->slice,w,h));
     draw_all(p,g->root->first,k);
 }
@@ -472,6 +484,7 @@ static const node_t *dom_find(const node_t *n,const lxb_dom_node_t *d,web_matrix
     return NULL;
 }
 int web_svg_bounds(const web_svg_t *g,web_fonts_t *fonts,const lxb_dom_node_t *d,float w,float h,web_matrix_t *m,float box[4]){
+    fill_size(g,w,h);
     *m=(web_matrix_t)WEB_IDENTITY;if(g->has_view)*m=fit(g->view,g->align,g->slice,w,h);
     const node_t *n=d?dom_find(g->root->first,d,m):g->root;if(!n)return 0;
     node_t q=*n;q.m=(web_matrix_t)WEB_IDENTITY;web_matrix_t one=WEB_IDENTITY;if(!bounds(fonts,&q,&one,box))memset(box,0,4*sizeof(*box));
