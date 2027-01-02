@@ -9,7 +9,7 @@
 struct web_width_cache {struct {uint64_t key;float w;} slot[16384];};
 static uint64_t font_key(const css_style_t *s){
     uint64_t h=(uint64_t)(uintptr_t)s->font_family*0x9e3779b97f4a7c15ull;uint32_t size;memcpy(&size,&s->font_size,4);
-    return (h^size^((uint64_t)(uint16_t)s->font_weight<<32)^((uint64_t)s->font_style<<50))*0xff51afd7ed558ccdull;
+    return (h^size^((uint64_t)(uint16_t)s->font_weight<<32)^((uint64_t)s->font_style<<50)^((uint64_t)s->font_caps<<53))*0xff51afd7ed558ccdull;
 }
 static float measure(web_tree_t *t,const css_style_t *s,uint64_t font,const char *text,size_t n){
     if(!n)return 0;
@@ -155,7 +155,7 @@ void web_intrinsic_lines(web_tree_t *t,web_box_t *b,float *min,float *max){
 typedef struct {float a,d,line,x;} metrics_t;
 static metrics_t metrics(web_tree_t *t,const css_style_t *s){
     metrics_t m;float line;t->host->metrics(t->host->ctx,s,&m.a,&m.d,&line,&m.x);
-    float lh=css_line_height(s);m.line=s->line_height.t==CSS_NORMAL?line:lh;return m;
+    float lh=css_line_height(s);m.line=s->line_height.t==CSS_NORMAL?line:s->line_height.pct!=0?web_grid(lh):roundf(lh*64)/64;return m;
 }
 static float lead(const metrics_t *m){return floorf((m->line-m->a-m->d)/2);} /* half of the leading, above the letters; whole pixels, as browsers do */
 /* One inline box that is open on the line; level 0 is the container itself. */
@@ -172,8 +172,8 @@ static web_frag_t *frag(ifc_t *f,int type,web_box_t *b){
 static float shift_of(const level_t *parent,const level_t *me,float line){ /* of the baseline, down */
     const css_style_t *s=me->box->style;
     switch(me->align){
-    case CSS_VA_SUB:return parent->shift+parent->box->style->font_size*0.2f;
-    case CSS_VA_SUPER:return parent->shift-parent->box->style->font_size*0.34f;
+    case CSS_VA_SUB:return parent->shift+parent->box->style->font_size*0.2f+1;
+    case CSS_VA_SUPER:return parent->shift-parent->box->style->font_size/3-1;
     case CSS_VA_MIDDLE:return parent->shift-parent->m.x/2-(me->m.line/2-(me->m.a+lead(&me->m)));
     case CSS_VA_TEXT_TOP:return parent->shift-parent->m.a+me->m.a+lead(&me->m);
     case CSS_VA_TEXT_BOTTOM:return parent->shift+parent->m.d-me->m.d-lead(&me->m);
@@ -345,8 +345,8 @@ static float lines(web_tree_t *t,web_box_t *b,float cw,float ch,web_floats_t *fl
                 if(v==CSS_VA_BOTTOM){sp.tall_bottom=max_f(sp.tall_bottom,h);q->start=2;break;}
                 float base=l->shift,up=atom_baseline(c)+c->margin[0]; /* of the margin box above the baseline */
                 if(v==CSS_VA_MIDDLE)base=l->shift-l->m.x/2-h/2+up;
-                else if(v==CSS_VA_SUB)base+=l->box->style->font_size*0.2f;
-                else if(v==CSS_VA_SUPER)base-=l->box->style->font_size*0.34f;
+                else if(v==CSS_VA_SUB)base+=l->box->style->font_size*0.2f+1;
+                else if(v==CSS_VA_SUPER)base-=l->box->style->font_size/3-1;
                 else if(v==CSS_VA_TEXT_TOP)base=l->shift-l->m.a+up;
                 else if(v==CSS_VA_TEXT_BOTTOM)base=l->shift+l->m.d-h+up;
                 else if(v==CSS_VA_LEN)base-=css_len(&c->style->vertical_offset,metrics(t,c->style).line);

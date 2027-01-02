@@ -224,6 +224,7 @@ static void finish_style(css_style_t *s,const css_style_t *parent){
     css_color_t c=s->color;
     for(int i=0;i<4;i++){if(s->border_color[i]==CSS_CURRENT)s->border_color[i]=c;if(s->border_style[i]<=CSS_LINE_HIDDEN)s->border_width[i]=0;}
     if(s->outline_color==CSS_CURRENT)s->outline_color=c;
+    if(s->text_stroke==CSS_CURRENT&&s->text_stroke_width>0)s->text_stroke=c;
     if(s->column_rule_color==CSS_CURRENT)s->column_rule_color=c;
     if(s->decoration_color==CSS_CURRENT)s->decoration_color=s->text_fill_set?s->text_fill:c;
     if(!s->outline_style)s->outline_width=0;
@@ -294,20 +295,19 @@ restart:
             for(;*l>=0;l++){int q=*l;if(d->logical&&direction)q=mirrored(q);win[q]=d;}
         }
     }
+    if(!author)memcpy(ua,win,sizeof(ua));
     if(!again&&win[CSS_P_DIRECTION]&&win[CSS_P_DIRECTION]->v.t==CSS_V_KW&&win[CSS_P_DIRECTION]->v.kw!=direction){direction=win[CSS_P_DIRECTION]->v.kw;again=1;goto restart;}
     if((pseudo==CSS_PE_BEFORE||pseudo==CSS_PE_AFTER)&&!win[CSS_P_CONTENT])return NULL;
     out->vars=custom(s,c.count,up->vars,a);
-    /* Monospace text is smaller by default, but only with the plain generic family. */
-    if(win[CSS_P_FONT_SIZE]&&win[CSS_P_FONT_SIZE]==ua[CSS_P_FONT_SIZE]&&win[CSS_P_FONT_SIZE]->v.n==0.8125&&win[CSS_P_FONT_FAMILY]!=ua[CSS_P_FONT_FAMILY])win[CSS_P_FONT_SIZE]=NULL;
     css_env_t e={.em=up->font_size,.rem=s->initial.font_size,.vw=s->ctx.media.width,.vh=s->ctx.media.height,.line_height=css_line_height(up),.dark=s->ctx.media.dark,.current=up->color,.vars=out->vars,.arena=a};
     if(s->ctx.container){float w=-1,h=-1;if(s->containers&&s->ctx.container(s->ctx.container_ctx,n,NULL,1,&w,&h)&&w>0)e.cqw=w;if(s->containers&&s->ctx.container(s->ctx.container_ctx,n,NULL,2,&w,&h)&&h>0)e.cqh=h;}
     if(!parent||n->parent==NULL||n->parent->type==LXB_DOM_NODE_TYPE_DOCUMENT)e.root=1;
     /* rem is the font size of the root, which css_styler_style() saw first. */
     if(!e.root&&s->ctx.media.width>=0)e.rem=s->initial.em_parent>0?s->initial.em_parent:16;
-    static const short first[]={CSS_P_FONT_SIZE,CSS_P_LINE_HEIGHT,CSS_P_COLOR,CSS_P_DIRECTION};
-    for(unsigned i=0;i<CSS_LONGHANDS+4u;i++){
-        int p=i<4?first[i]:(int)i-4;const css_decl_t *d=win[p];
-        if(i>=4&&(p==CSS_P_FONT_SIZE||p==CSS_P_LINE_HEIGHT||p==CSS_P_COLOR||p==CSS_P_DIRECTION))continue;
+    static const short first[]={CSS_P_FONT_FAMILY,CSS_P_FONT_SIZE,CSS_P_LINE_HEIGHT,CSS_P_COLOR,CSS_P_DIRECTION};
+    for(unsigned i=0;i<CSS_LONGHANDS+5u;i++){
+        int p=i<5?first[i]:(int)i-5;const css_decl_t *d=win[p];
+        if(i>=5&&(p==CSS_P_FONT_FAMILY||p==CSS_P_FONT_SIZE||p==CSS_P_LINE_HEIGHT||p==CSS_P_COLOR||p==CSS_P_DIRECTION))continue;
         if(d){
             if(d->v.t!=CSS_V_VAR)css_apply(out,p,&d->v,up,&s->initial,&e);
             else{
@@ -316,9 +316,13 @@ restart:
                 css_value_t unset={.t=CSS_V_UNSET};css_apply(out,p,found&&found->v.t!=CSS_V_REVERT?&found->v:&unset,up,&s->initial,&e);
             }
         }
-        if(i==0){e.em=out->font_size;if(e.root){s->initial.em_parent=out->font_size;e.rem=out->font_size;}}
-        else if(i==1)e.line_height=css_line_height(out);
-        else if(i==2)e.current=out->color;
+        if(i==1){
+            /* The default size of monospace text is 13px; sizes that depend on the default one follow it. */
+            int mono=out->font_family&&!strcasecmp(out->font_family,"monospace");
+            if(mono!=out->font_mono){if(!out->font_fixed)out->font_size*=mono?0.8125f:1/0.8125f;out->font_mono=(uint8_t)mono;}
+            e.em=out->font_size;if(e.root){s->initial.em_parent=out->font_size;e.rem=out->font_size;}}
+        else if(i==2)e.line_height=css_line_height(out);
+        else if(i==3)e.current=out->color;
     }
     for(unsigned i=0;i<part_count;i++){
         if(parts[i]->v.t==CSS_V_TEXT){css_apply_anim_part(out,parts[i],a);continue;}
@@ -326,6 +330,7 @@ restart:
     }
     out->em_parent=up->font_size;
     out->native=win[CSS_P_BG_COLOR]==ua[CSS_P_BG_COLOR]&&win[CSS_P_BG_IMAGE]==ua[CSS_P_BG_IMAGE]&&win[CSS_P_BORDER_TOP_STYLE]==ua[CSS_P_BORDER_TOP_STYLE]&&win[CSS_P_BORDER_TOP_WIDTH]==ua[CSS_P_BORDER_TOP_WIDTH];
+    if(!out->native&&win[CSS_P_BG_COLOR]==ua[CSS_P_BG_COLOR]&&!pseudo&&n->local_name==LXB_TAG_SELECT&&!css_attr(n,"multiple",NULL)&&!css_attr(n,"size",NULL))out->bg_color=0xffefefefu;
     finish_style(out,up);
     return a->failed?NULL:out;
 }

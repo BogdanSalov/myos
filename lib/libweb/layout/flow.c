@@ -39,7 +39,7 @@ float web_floats_place(web_floats_t *f,int right,float y,float w,float h,float l
 void web_edges(web_box_t *b,float base){
     const css_style_t *s=b->style;if(base<0)base=0;
     for(int i=0;i<4;i++){
-        b->margin[i]=css_len(&s->margin[i],base);b->padding[i]=max_f(css_len(&s->padding[i],base),0);
+        b->margin[i]=web_grid(css_len(&s->margin[i],base));b->padding[i]=web_grid(max_f(css_len(&s->padding[i],base),0));
         if(!b->collapsed_borders)b->border[i]=s->border_width[i];
     }
     if(b->inner==BOX_TABLE&&s->border_collapse)for(int i=0;i<4;i++)b->padding[i]=0;
@@ -51,7 +51,7 @@ void web_edges(web_box_t *b,float base){
 float web_size(web_tree_t *t,web_box_t *b,const css_len_t *l,float base,int vertical){
     if(css_is_len(l)){
         if(css_has_pct(l)&&base<0)return -1;
-        float v=max_f(css_len(l,base),0),pad=vertical?box_vpad(b):box_hpad(b);
+        float v=web_grid(max_f(css_len(l,base),0)),pad=vertical?box_vpad(b):box_hpad(b);
         return b->style->box_sizing?max_f(v,pad):v+pad;
     }
     if(vertical||l->t<CSS_MIN_CONTENT||l->t>CSS_FIT_CONTENT)return -1;
@@ -75,13 +75,13 @@ float web_shrink_width(web_tree_t *t,web_box_t *b,float avail){
 }
 static void control_size(web_tree_t *t,web_box_t *b,float *w,float *h){ /* of the content box */
     float a,d,line,x;const css_style_t *s=b->style;t->host->metrics(t->host->ctx,s,&a,&d,&line,&x);float lh=css_line_height(s);if(lh>0&&b->control!=CONTROL_TEXT)line=lh;
-    float zero=web_text_width(t,s,"0",1);size_t k;const char *v;
+    float zero=web_text_width(t,s,"0",1);int mono=web_text_width(t,s,"i",1)==zero;float avg=mono?zero:zero*0.797f; /* close to what fonts say about their average letter */size_t k;const char *v;
     switch(b->control){
-    case CONTROL_TEXT:{int n=20;v=css_attr(b->node,"size",&k);if(v&&atoi(v)>0)n=atoi(v);*w=ceilf(zero*(float)n*0.93f);*h=ceilf(max_f(line,lh));break;}
+    case CONTROL_TEXT:{int n=20;v=css_attr(b->node,"size",&k);if(v&&atoi(v)>0)n=atoi(v);*w=ceilf(avg*(float)(n-1)+zero*(mono?2.84f:5.08f)); /* browsers: the average letters and one of the widest */ *h=ceilf(max_f(line,lh));break;}
     case CONTROL_TEXTAREA:{
         int cols=20,rows=2;v=css_attr(b->node,"cols",&k);if(v&&atoi(v)>0)cols=atoi(v);
         v=css_attr(b->node,"rows",&k);if(v&&atoi(v)>0)rows=atoi(v);
-        *w=ceilf(zero*(float)cols);*h=line*(float)rows;break;
+        *w=ceilf(avg*(float)cols)+15;*h=line*(float)rows;break; /* room for a scrollbar */
     }
     case CONTROL_SELECT:{
         float widest=0; /* of all options, so that a choice does not move the page */
@@ -96,7 +96,7 @@ static void control_size(web_tree_t *t,web_box_t *b,float *w,float *h){ /* of th
             while(!o->next&&o->parent!=b->node)o=o->parent;
             o=o->next;
         }
-        *w=ceilf(max_f(widest,b->length?web_text_width(t,s,b->text,b->length):0));*h=ceilf(line);break;
+        *w=ceilf(max_f(widest,b->length?web_text_width(t,s,b->text,b->length):0))+(s->native?17:20); /* room for the arrow */ *h=ceilf(line);break;
     }
     case CONTROL_FILE:*w=ceilf(web_text_width(t,s,"Choose File  No file chosen",27))+16;*h=ceilf(line)+6;break;
     default:*w=*h=0;break;

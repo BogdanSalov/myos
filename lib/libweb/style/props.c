@@ -27,7 +27,8 @@ static const field_t fields[CSS_LONGHANDS]={
     [CSS_P_WHITE_SPACE]={F(white_space)},[CSS_P_TEXT_WRAP]={F(text_wrap)},[CSS_P_WORD_BREAK]={F(word_break)},[CSS_P_OVERFLOW_WRAP]={F(overflow_wrap)},[CSS_P_HYPHENS]={F(hyphens)},[CSS_P_VISIBILITY]={F(visibility)},
     [CSS_P_LIST_TYPE]={F(list_type),G(list_string)},[CSS_P_LIST_POSITION]={F(list_position)},[CSS_P_LIST_IMAGE]={F(list_image)},[CSS_P_CURSOR]={F(cursor)},[CSS_P_POINTER_EVENTS]={F(pointer_events)},[CSS_P_DIRECTION]={F(direction)},
     [CSS_P_BORDER_COLLAPSE]={F(border_collapse)},[CSS_P_BORDER_SPACING]={F(border_spacing_x),G(border_spacing_y)},[CSS_P_CAPTION_SIDE]={F(caption_side)},[CSS_P_EMPTY_CELLS]={F(empty_cells)},[CSS_P_TAB_SIZE]={F(tab_size)},[CSS_P_TEXT_SHADOW]={F(text_shadow)},
-    [CSS_P_FILL]={F(fill)},[CSS_P_STROKE]={F(stroke)},[CSS_P_STROKE_WIDTH]={F(stroke_width)},[CSS_P_TEXT_FILL]={F(text_fill),G(text_fill_set)},[CSS_P_USER_SELECT]={F(user_select)},[CSS_P_UNDERLINE_OFFSET]={F(underline_offset)},[CSS_P_ACCENT]={F(accent),G(accent_set)},[CSS_P_WRITING_MODE]={F(writing_mode)},
+    [CSS_P_FILL]={F(fill)},[CSS_P_STROKE]={F(stroke)},[CSS_P_STROKE_WIDTH]={F(stroke_width)},[CSS_P_FILL_OPACITY]={F(fill_opacity)},[CSS_P_STROKE_OPACITY]={F(stroke_opacity)},[CSS_P_FILL_RULE]={F(fill_rule)},[CSS_P_CLIP_RULE]={F(clip_rule)},[CSS_P_LINECAP]={F(linecap)},[CSS_P_LINEJOIN]={F(linejoin)},[CSS_P_MITER]={F(miter)},[CSS_P_DASHARRAY]={F(dasharray)},[CSS_P_DASHOFFSET]={F(dashoffset)},[CSS_P_TEXT_ANCHOR]={F(text_anchor)},[CSS_P_DOMINANT]={F(dominant_baseline)},[CSS_P_MARKER_START]={F(marker_start)},[CSS_P_MARKER_MID]={F(marker_mid)},[CSS_P_MARKER_END]={F(marker_end)},[CSS_P_STOP_COLOR]={F(stop_color)},[CSS_P_STOP_OPACITY]={F(stop_opacity)},[CSS_P_VECTOR_EFFECT]={F(vector_effect)},
+    [CSS_P_TEXT_FILL]={F(text_fill),G(text_fill_set)},[CSS_P_TEXT_STROKE_COLOR]={F(text_stroke)},[CSS_P_TEXT_STROKE_WIDTH]={F(text_stroke_width)},[CSS_P_BORDER_IMAGE]={F(border_image)},[CSS_P_USER_SELECT]={F(user_select)},[CSS_P_UNDERLINE_OFFSET]={F(underline_offset)},[CSS_P_ACCENT]={F(accent),G(accent_set)},[CSS_P_WRITING_MODE]={F(writing_mode)},
     [CSS_P_DISPLAY]={F(display)},[CSS_P_POSITION]={F(position)},[CSS_P_FLOAT]={F(float_)},[CSS_P_CLEAR]={F(clear)},[CSS_P_TOP]={F(inset[0])},[CSS_P_RIGHT]={F(inset[1])},[CSS_P_BOTTOM]={F(inset[2])},[CSS_P_LEFT]={F(inset[3])},[CSS_P_Z_INDEX]={F(z_index),G(z_set)},
     [CSS_P_WIDTH]={F(width)},[CSS_P_HEIGHT]={F(height)},[CSS_P_MIN_WIDTH]={F(min_width)},[CSS_P_MIN_HEIGHT]={F(min_height)},[CSS_P_MAX_WIDTH]={F(max_width)},[CSS_P_MAX_HEIGHT]={F(max_height)},
     [CSS_P_MARGIN_TOP]={F(margin[0])},[CSS_P_MARGIN_RIGHT]={F(margin[1])},[CSS_P_MARGIN_BOTTOM]={F(margin[2])},[CSS_P_MARGIN_LEFT]={F(margin[3])},[CSS_P_PADDING_TOP]={F(padding[0])},[CSS_P_PADDING_RIGHT]={F(padding[1])},[CSS_P_PADDING_BOTTOM]={F(padding[2])},[CSS_P_PADDING_LEFT]={F(padding[3])},
@@ -35,7 +36,7 @@ static const field_t fields[CSS_LONGHANDS]={
     [CSS_P_BORDER_TOP_STYLE]={F(border_style[0])},[CSS_P_BORDER_RIGHT_STYLE]={F(border_style[1])},[CSS_P_BORDER_BOTTOM_STYLE]={F(border_style[2])},[CSS_P_BORDER_LEFT_STYLE]={F(border_style[3])},
     [CSS_P_BORDER_TOP_COLOR]={F(border_color[0])},[CSS_P_BORDER_RIGHT_COLOR]={F(border_color[1])},[CSS_P_BORDER_BOTTOM_COLOR]={F(border_color[2])},[CSS_P_BORDER_LEFT_COLOR]={F(border_color[3])},
     [CSS_P_RADIUS_TL]={F(radius[0])},[CSS_P_RADIUS_TR]={F(radius[1])},[CSS_P_RADIUS_BR]={F(radius[2])},[CSS_P_RADIUS_BL]={F(radius[3])},[CSS_P_BOX_SIZING]={F(box_sizing)},[CSS_P_OVERFLOW_X]={F(overflow_x)},[CSS_P_OVERFLOW_Y]={F(overflow_y)},
-    [CSS_P_BG_COLOR]={F(bg_color)},[CSS_P_BG_IMAGE]={F(bg_image)},[CSS_P_BG_POSITION]={F(bg_position)},[CSS_P_BG_SIZE]={F(bg_size)},[CSS_P_BG_REPEAT]={F(bg_repeat)},[CSS_P_BG_ATTACHMENT]={F(bg_attachment)},[CSS_P_BG_ORIGIN]={F(bg_origin)},[CSS_P_BG_CLIP]={F(bg_clip)},
+    [CSS_P_BG_COLOR]={F(bg_color)},[CSS_P_BG_IMAGE]={F(bg_image)},[CSS_P_BG_POSITION]={F(bg_position)},[CSS_P_BG_SIZE]={F(bg_size)},[CSS_P_BG_REPEAT]={F(bg_repeat)},[CSS_P_BG_ATTACHMENT]={F(bg_attachment)},[CSS_P_BG_ORIGIN]={F(bg_origin)},[CSS_P_BG_CLIP]={F(bg_clip)},[CSS_P_BG_BLEND]={F(bg_blend)},
     [CSS_P_OPACITY]={F(opacity)},[CSS_P_TRANSFORM]={F(transform)},[CSS_P_TRANSLATE]={F(translate)},[CSS_P_ROTATE]={F(rotate)},[CSS_P_SCALE]={F(scale)},[CSS_P_ORIGIN]={.at=offsetof(css_style_t,origin_x),.size=offsetof(css_style_t,origin_set)+1-offsetof(css_style_t,origin_x)},
     [CSS_P_FILTER]={F(filter)},[CSS_P_BACKDROP]={F(backdrop)},[CSS_P_CLIP_PATH]={F(clip_path)},[CSS_P_CLIP]={F(clip)},[CSS_P_MASK_IMAGE]={F(mask_image)},[CSS_P_MASK_SIZE]={F(mask_size)},[CSS_P_MASK_POSITION]={F(mask_position)},[CSS_P_MASK_REPEAT]={F(mask_repeat)},
     [CSS_P_BOX_SHADOW]={F(box_shadow)},[CSS_P_OUTLINE_WIDTH]={F(outline_width)},[CSS_P_OUTLINE_STYLE]={F(outline_style)},[CSS_P_OUTLINE_COLOR]={F(outline_color)},[CSS_P_OUTLINE_OFFSET]={F(outline_offset)},
@@ -56,7 +57,7 @@ enum { SH_MARGIN=CSS_LONGHANDS, SH_PADDING, SH_INSET, SH_MARGIN_BLOCK, SH_MARGIN
     SH_BORDER, SH_BORDER_TOP, SH_BORDER_RIGHT, SH_BORDER_BOTTOM, SH_BORDER_LEFT, SH_BORDER_BLOCK, SH_BORDER_INLINE, SH_BORDER_WIDTH, SH_BORDER_STYLE, SH_BORDER_COLOR,
     SH_BORDER_BLOCK_WIDTH, SH_BORDER_BLOCK_STYLE, SH_BORDER_BLOCK_COLOR, SH_BORDER_INLINE_WIDTH, SH_BORDER_INLINE_STYLE, SH_BORDER_INLINE_COLOR,
     SH_RADIUS, SH_OUTLINE, SH_BACKGROUND, SH_MASK, SH_BG_X, SH_BG_Y, SH_FONT, SH_FLEX, SH_FLOW, SH_GAP, SH_OVERFLOW, SH_PLACE_CONTENT, SH_PLACE_ITEMS, SH_PLACE_SELF,
-    SH_GRID_ROW, SH_GRID_COLUMN, SH_GRID_AREA, SH_GRID_TEMPLATE, SH_GRID, SH_LIST_STYLE, SH_DECORATION, SH_COLUMNS, SH_COLUMN_RULE, SH_CONTAINER, SH_FONT_VARIANT, SH_ALL,
+    SH_GRID_ROW, SH_GRID_COLUMN, SH_GRID_AREA, SH_GRID_TEMPLATE, SH_GRID, SH_LIST_STYLE, SH_DECORATION, SH_COLUMNS, SH_COLUMN_RULE, SH_CONTAINER, SH_FONT_VARIANT, SH_TEXT_STROKE, SH_ALL,
     SH_TRANSITION_PART, SH_ANIMATION_PART, SH_END };
 #define P(x) CSS_P_##x
 #define SIDES(a) P(a##_TOP),P(a##_RIGHT),P(a##_BOTTOM),P(a##_LEFT)
@@ -82,7 +83,7 @@ static const shorthand_t shorthands[]={
     {"grid-row",SH_GRID_ROW,L(P(GRID_ROW_START),P(GRID_ROW_END))},{"grid-column",SH_GRID_COLUMN,L(P(GRID_COLUMN_START),P(GRID_COLUMN_END))},{"grid-area",SH_GRID_AREA,L(P(GRID_ROW_START),P(GRID_COLUMN_START),P(GRID_ROW_END),P(GRID_COLUMN_END))},
     {"grid-template",SH_GRID_TEMPLATE,L(P(GRID_ROWS),P(GRID_COLUMNS),P(GRID_AREAS))},{"grid",SH_GRID,L(P(GRID_ROWS),P(GRID_COLUMNS),P(GRID_AREAS),P(GRID_AUTO_ROWS),P(GRID_AUTO_COLUMNS),P(GRID_FLOW))},
     {"list-style",SH_LIST_STYLE,L(P(LIST_TYPE),P(LIST_POSITION),P(LIST_IMAGE))},{"text-decoration",SH_DECORATION,L(P(DECORATION_LINE),P(DECORATION_STYLE),P(DECORATION_COLOR),P(DECORATION_THICKNESS))},
-    {"columns",SH_COLUMNS,L(P(COLUMN_WIDTH),P(COLUMN_COUNT))},{"column-rule",SH_COLUMN_RULE,L(P(COLUMN_RULE_WIDTH),P(COLUMN_RULE_STYLE),P(COLUMN_RULE_COLOR))},{"container",SH_CONTAINER,L(P(CONTAINER_NAME),P(CONTAINER_TYPE))},{"all",SH_ALL,{-1}},
+    {"columns",SH_COLUMNS,L(P(COLUMN_WIDTH),P(COLUMN_COUNT))},{"column-rule",SH_COLUMN_RULE,L(P(COLUMN_RULE_WIDTH),P(COLUMN_RULE_STYLE),P(COLUMN_RULE_COLOR))},{"container",SH_CONTAINER,L(P(CONTAINER_NAME),P(CONTAINER_TYPE))},{"-webkit-text-stroke",SH_TEXT_STROKE,L(P(TEXT_STROKE_WIDTH),P(TEXT_STROKE_COLOR))},{"all",SH_ALL,{-1}},
 };
 /* Other names, logical ones among them. swap: left and right change places in right-to-left text. */
 static const struct {const char *name;short prop;uint8_t swap;} aliases[]={
@@ -96,7 +97,7 @@ static const struct {const char *name;short prop;uint8_t swap;} aliases[]={
     {"border-block-start-color",P(BORDER_TOP_COLOR),0},{"border-block-end-color",P(BORDER_BOTTOM_COLOR),0},{"border-inline-start-color",P(BORDER_LEFT_COLOR),1},{"border-inline-end-color",P(BORDER_RIGHT_COLOR),1},
     {"border-block-start",SH_BORDER_TOP,0},{"border-block-end",SH_BORDER_BOTTOM,0},{"border-inline-start",SH_BORDER_LEFT,1},{"border-inline-end",SH_BORDER_RIGHT,1},
     {"border-start-start-radius",P(RADIUS_TL),1},{"border-start-end-radius",P(RADIUS_TR),1},{"border-end-end-radius",P(RADIUS_BR),1},{"border-end-start-radius",P(RADIUS_BL),1},
-    {"word-wrap",P(OVERFLOW_WRAP),0},{"grid-row-gap",P(ROW_GAP),0},{"grid-column-gap",P(COLUMN_GAP),0},{"line-clamp",P(LINE_CLAMP),0},{"text-wrap-mode",P(TEXT_WRAP),0},{"text-wrap-style",P(TEXT_WRAP),0},
+    {"word-wrap",P(OVERFLOW_WRAP),0},{"-webkit-border-image",P(BORDER_IMAGE),0},{"grid-row-gap",P(ROW_GAP),0},{"grid-column-gap",P(COLUMN_GAP),0},{"line-clamp",P(LINE_CLAMP),0},{"text-wrap-mode",P(TEXT_WRAP),0},{"text-wrap-style",P(TEXT_WRAP),0},
     {"page-break-inside",P(BREAK_INSIDE),0},{"text-decoration-skip",-1,0},{"column-fill",-1,0},
     {"transition-property",SH_TRANSITION_PART,0},{"transition-duration",SH_TRANSITION_PART,0},{"transition-delay",SH_TRANSITION_PART,0},{"transition-timing-function",SH_TRANSITION_PART,0},
     {"animation-name",SH_ANIMATION_PART,0},{"animation-duration",SH_ANIMATION_PART,0},{"animation-delay",SH_ANIMATION_PART,0},{"animation-timing-function",SH_ANIMATION_PART,0},{"animation-iteration-count",SH_ANIMATION_PART,0},{"animation-direction",SH_ANIMATION_PART,0},{"animation-fill-mode",SH_ANIMATION_PART,0},{"animation-play-state",SH_ANIMATION_PART,0},
@@ -164,7 +165,7 @@ static int structure(int p,css_cur_t *c,web_arena_t *a,const char *base,css_valu
     css_skip_ws(c);css_cur_t at=*c;const void *out;web_arena_t scratch={0};
     int type=props[p].type;const char *words=type==CSS_TYPE_CONTENT?props[P(LIST_TYPE)].words:type==CSS_TYPE_COUNTER&&p==P(COUNTER_INCREMENT)?"1":props[p].words;
     css_env_t e=none;
-    css_cur_t whole=*c;int text=relative(whole)||type==CSS_TYPE_SHADOW||type==CSS_TYPE_FILTER;
+    css_cur_t whole=*c;int text=relative(whole)||type==CSS_TYPE_SHADOW||type==CSS_TYPE_FILTER||type==CSS_TYPE_BORDER_IMAGE;
     web_arena_t *to=text?&scratch:a;e.arena=to;
     int ok=css_read_structure(type,words,c,&e,to,base,&out);
     web_arena_free(&scratch);
@@ -261,7 +262,7 @@ static int parse_value(int p,css_cur_t *c,web_arena_t *a,const char *base,css_va
     case CSS_TYPE_FONT_SIZE:
         w=word_index(c,"xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|smaller|larger");
         if(w>=8){*v=(css_value_t){.t=CSS_V_LEN,.unit=2,.n=w==8?1/1.2:1.2};return 1;}
-        if(w>=0){static const double px[]={9,10,13,16,18,24,32,48};*v=(css_value_t){.t=CSS_V_LEN,.unit=1,.n=px[w]};return 1;}
+        if(w>=0){static const double px[]={9,10,13,16,18,24,32,48};*v=(css_value_t){.t=CSS_V_LEN,.unit=1,.n=px[w],.kw=1};return 1;}
         return length_value(c,v,0);
     case CSS_TYPE_FAMILY:return family(c,a,v);
     case CSS_TYPE_WEIGHT:
@@ -543,7 +544,7 @@ static int shorthand(sh_t *s,const shorthand_t *d){
     case SH_BORDER_INLINE:s->swap=1;return border(s,l);
     case SH_BORDER:case SH_BORDER_TOP:case SH_BORDER_RIGHT:case SH_BORDER_BOTTOM:case SH_BORDER_LEFT:case SH_BORDER_BLOCK:return border(s,l);
     case SH_OUTLINE:case SH_COLUMN_RULE:if(!any_order(s,l,3,v))return 0;break;
-    case SH_FLOW:case SH_COLUMNS:{
+    case SH_FLOW:case SH_COLUMNS:case SH_TEXT_STROKE:{
         if(d->id==SH_COLUMNS){while(css_take(&s->c,"auto")){}if(css_end(s->c)){v[0]=v[1]=INITIAL;break;}}
         if(!any_order(s,l,2,v))return 0;
         break;
@@ -716,11 +717,11 @@ int css_supports(const char *name,size_t n,const char *value,size_t len){
 static const css_len_t automatic={.t=CSS_AUTO};
 void css_style_initial(css_style_t *s){
     memset(s,0,sizeof(*s));
-    s->color=0xff000000u;s->font_size=16;s->font_weight=400;s->line_height.t=CSS_NORMAL;s->tab_size=8;s->stroke_width.px=1;s->underline_offset=automatic;
+    s->color=0xff000000u;s->font_size=16;s->font_weight=400;s->line_height.t=CSS_NORMAL;s->tab_size=8;s->stroke_width.px=1;s->fill_opacity=s->stroke_opacity=s->stop_opacity=1;s->miter=4;s->stop_color=0xff000000u;s->underline_offset=automatic;
     for(int i=0;i<4;i++){s->inset[i]=automatic;s->border_width[i]=3;s->border_color[i]=CSS_CURRENT;}
     s->width=s->height=s->min_width=s->min_height=s->flex_basis=s->column_width=s->decoration_thickness=automatic;
     s->max_width.t=s->max_height.t=CSS_NONE;s->outline_width=s->column_rule_width=3;
-    s->outline_color=s->column_rule_color=s->decoration_color=CSS_CURRENT;s->opacity=1;s->flex_shrink=1;
+    s->text_stroke=s->outline_color=s->column_rule_color=s->decoration_color=CSS_CURRENT;s->opacity=1;s->flex_shrink=1;
     s->row_gap.t=s->column_gap.t=CSS_NORMAL;s->ratio_auto=1;
     s->align_self=s->justify_self=CSS_A_AUTO;s->resize=0;
 }
@@ -764,7 +765,7 @@ void css_apply(css_style_t *s,int p,const css_value_t *v,const css_style_t *pare
         else *(int *)at=t==CSS_V_KW||v->n<1?0:(int)fmin(v->n,1000);
         return;
     case CSS_TYPE_ALPHA:*number=(float)(v->n<0?0:v->n>1?1:v->n);return;
-    case CSS_TYPE_FONT_SIZE:{css_env_t k=*e;k.em=parent->font_size;k.line_height=css_line_height(parent);len=css_compute_len(v,&k);s->font_size=css_len(&len,parent->font_size);if(!(s->font_size>=0))s->font_size=0;if(s->font_size>2000)s->font_size=2000;return;}
+    case CSS_TYPE_FONT_SIZE:{css_env_t k=*e;k.em=parent->font_size;k.line_height=css_line_height(parent);len=css_compute_len(v,&k);s->font_size=css_len(&len,parent->font_size);if(!(s->font_size>=0))s->font_size=0;if(s->font_size>2000)s->font_size=2000;if(v->unit==1)s->font_fixed=!v->kw;else if(v->unit!=2&&v->unit!=20)s->font_fixed=1;return;}
     case CSS_TYPE_FAMILY:case CSS_TYPE_PAINT:case CSS_TYPE_IDENT:*(const void **)at=v->p;return;
     case CSS_TYPE_WEIGHT:{
         int w=parent->font_weight;
@@ -946,6 +947,7 @@ int css_serialize(const css_style_t *s,int p,char *buffer,size_t cap){
         }break;
     case CSS_TYPE_KWS:if(!ptr)out_word(o,d->words,0);for(const css_kw_list_t *i=ptr;i;i=i->next){out_word(o,d->words,i->a);if(i->next)out(o,", ");}break;
     case CSS_TYPE_SHADOW:if(!ptr)out(o,"none");for(const css_shadow_t *i=ptr;i;i=i->next){out_shadow(o,i,p==P(BOX_SHADOW));if(i->next)out(o,", ");}break;
+    case CSS_TYPE_BORDER_IMAGE:{const css_border_image_t *b=ptr;if(!b){out(o,"none");break;}out_image(o,&b->image);for(int i=0;i<4;i++){out(o," ");out_number(o,b->slice[i]);if(b->slice_pct>>i&1)out(o,"%%");}if(b->fill)out(o," fill");break;}
     case CSS_TYPE_FILTER:
         if(!ptr)out(o,"none");
         for(const css_filter_t *i=ptr;i;i=i->next){

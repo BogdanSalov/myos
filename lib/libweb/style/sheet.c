@@ -392,8 +392,21 @@ static void hint_color(css_decls_t *d,const lxb_dom_node_t *n,const char *attr,c
     if(*v!='#'&&(k==6||k==3)&&strspn(v,"0123456789abcdefABCDEF")>=k){snprintf(b,sizeof(b),"#%.*s",(int)k,v);hint(d,name,b,k+1);}
     else hint(d,name,v,k);
 }
+static void svg_hints(css_decls_t *d,const lxb_dom_node_t *n){ /* presentation attributes; lengths may have no unit there */
+    static const struct {const char *name;int length;} list[]={{"fill",0},{"stroke",0},{"stroke-width",1},{"fill-opacity",0},{"stroke-opacity",0},{"opacity",0},{"fill-rule",0},{"clip-rule",0},{"stroke-linecap",0},{"stroke-linejoin",0},{"stroke-miterlimit",0},{"stroke-dasharray",0},{"stroke-dashoffset",1},
+        {"stop-color",0},{"stop-opacity",0},{"color",0},{"display",0},{"visibility",0},{"font-size",1},{"font-family",0},{"font-weight",0},{"font-style",0},{"letter-spacing",1},{"word-spacing",1},{"text-anchor",0},{"dominant-baseline",0},{"text-decoration",0},{"marker-start",0},{"marker-mid",0},{"marker-end",0},{"vector-effect",0},{"overflow",0},{"pointer-events",0}};
+    for(const lxb_dom_attr_t *a=lxb_dom_interface_element((lxb_dom_node_t *)(uintptr_t)n)->first_attr;a;a=a->next){
+        size_t m,k;const char *name=(const char *)lxb_dom_attr_qualified_name((lxb_dom_attr_t *)(uintptr_t)a,&m),*v=(const char *)lxb_dom_attr_value((lxb_dom_attr_t *)(uintptr_t)a,&k);if(!name||!v||!k||m<4)continue;
+        for(size_t i=0;i<sizeof(list)/sizeof(*list);i++){
+            if(!css_word(name,m,list[i].name))continue;
+            char t[64];if(list[i].length&&k<40){int plain=1;for(size_t q=0;q<k;q++)if(!strchr("0123456789.+-eE ",v[q]))plain=0;if(plain){memcpy(t,v,k);memcpy(t+k,"px",3);v=t;k+=2;}}
+            hint(d,list[i].name,v,k);break;
+        }
+    }
+}
 void css_hints(css_decls_t *d,const lxb_dom_node_t *n){
     size_t k=0;const char *v;uintptr_t tag=n->local_name;
+    if(n->ns==LXB_NS_SVG)svg_hints(d,n);
     if((v=css_attr(n,"dir",&k))&&(css_word(v,k,"rtl")||css_word(v,k,"ltr")))hint(d,"direction",v,k);
     if(css_attr(n,"hidden",NULL)&&!((v=css_attr(n,"hidden",&k))&&css_word(v,k,"until-found")))hint(d,"display","none",4);
     switch(tag){

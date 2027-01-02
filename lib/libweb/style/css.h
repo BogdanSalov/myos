@@ -26,13 +26,16 @@ static inline int css_has_pct(const css_len_t *l){return l->t==CSS_CALC||(l->t==
 enum { CSS_IMG_NONE, CSS_IMG_URL, CSS_IMG_LINEAR, CSS_IMG_RADIAL, CSS_IMG_CONIC };
 typedef struct { css_color_t color; css_len_t pos; uint8_t has_pos,hint; } css_stop_t;
 typedef struct css_image {
-    uint8_t type,repeating,to_corner,circle,extent,sized; /* extent: closest-side, closest-corner, farthest-side, farthest-corner */
+    uint8_t type,repeating,oklab,to_corner,circle,extent,sized; /* extent: closest-side, closest-corner, farthest-side, farthest-corner */
     int8_t dx,dy;
     float angle; /* degrees, 0 is up, clockwise */
     css_len_t x,y,rx,ry;
     unsigned stop_count; css_stop_t *stops;
     const char *url;
 } css_image_t;
+/* border-image; the widths and outsets may be numbers: multiples of the border (bit of the side). */
+typedef struct { css_image_t image; float slice[4]; css_len_t width[4],outset[4]; uint8_t slice_pct,fill,width_n,outset_n,repeat[2]; } css_border_image_t;
+enum { CSS_BI_STRETCH, CSS_BI_REPEAT, CSS_BI_ROUND, CSS_BI_SPACE };
 typedef struct css_image_list { const struct css_image_list *next; css_image_t image; } css_image_list_t;
 enum { CSS_SIZE_AUTO, CSS_SIZE_COVER, CSS_SIZE_CONTAIN, CSS_SIZE_LEN };
 typedef struct css_pos_list { const struct css_pos_list *next; css_len_t x,y; uint8_t kind; } css_pos_list_t; /* positions and sizes */
@@ -41,8 +44,8 @@ typedef struct css_kw_list { const struct css_kw_list *next; uint8_t a,b; } css_
 typedef struct css_shadow { const struct css_shadow *next; float x,y,blur,spread; css_color_t color; uint8_t inset; } css_shadow_t;
 enum { CSS_TF_MATRIX, CSS_TF_TRANSLATE, CSS_TF_SCALE, CSS_TF_ROTATE, CSS_TF_SKEW };
 typedef struct css_transform { const struct css_transform *next; uint8_t fn; css_len_t x,y; double m[6]; } css_transform_t;
-enum { CSS_F_BLUR, CSS_F_BRIGHTNESS, CSS_F_CONTRAST, CSS_F_GRAYSCALE, CSS_F_INVERT, CSS_F_OPACITY, CSS_F_SATURATE, CSS_F_SEPIA, CSS_F_HUE, CSS_F_SHADOW };
-typedef struct css_filter { const struct css_filter *next; uint8_t fn; float v; css_shadow_t shadow; } css_filter_t;
+enum { CSS_F_BLUR, CSS_F_BRIGHTNESS, CSS_F_CONTRAST, CSS_F_GRAYSCALE, CSS_F_INVERT, CSS_F_OPACITY, CSS_F_SATURATE, CSS_F_SEPIA, CSS_F_HUE, CSS_F_SHADOW, CSS_F_URL };
+typedef struct css_filter { const struct css_filter *next; uint8_t fn; float v; css_shadow_t shadow; const char *url; } css_filter_t;
 enum { CSS_TRACK_LEN, CSS_TRACK_FR, CSS_TRACK_AUTO, CSS_TRACK_MIN, CSS_TRACK_MAX, CSS_TRACK_FIT };
 typedef struct { uint8_t t; float fr; css_len_t len; } css_breadth_t;
 typedef struct { css_breadth_t min,max; } css_track_t;
@@ -72,6 +75,7 @@ typedef struct css_anim {
  * The field of css_style_t is the lower-case ID. */
 #define CSS_ALIGN_WORDS "normal|start|end|center|stretch|flex-start|flex-end|baseline|space-between|space-around|space-evenly|left|right|self-start|self-end|auto"
 #define CSS_LINE_WORDS "none|hidden|solid|dashed|dotted|double|groove|ridge|inset|outset"
+#define CSS_BLEND_WORDS "normal|multiply|screen|overlay|darken|lighten|color-dodge|color-burn|hard-light|soft-light|difference|exclusion|hue|saturation|color|luminosity|plus-lighter"
 #define CSS_PROPERTIES(X) \
 X(COLOR,"color",1,COLOR,0) X(FONT_SIZE,"font-size",1,FONT_SIZE,0) X(FONT_FAMILY,"font-family",1,FAMILY,0) X(FONT_WEIGHT,"font-weight",1,WEIGHT,0) \
 X(FONT_STYLE,"font-style",1,KW,"normal|italic|oblique") X(FONT_CAPS,"font-variant-caps",1,KW,"normal|small-caps|all-small-caps") \
@@ -87,8 +91,11 @@ X(CURSOR,"cursor",1,CURSOR,"auto|default|pointer|text|move|not-allowed|wait|prog
 X(POINTER_EVENTS,"pointer-events",1,KW,"auto|none|visiblepainted|visiblefill|visiblestroke|visible|painted|fill|stroke|all") \
 X(DIRECTION,"direction",1,KW,"ltr|rtl") X(BORDER_COLLAPSE,"border-collapse",1,KW,"separate|collapse") X(BORDER_SPACING,"border-spacing",1,PAIR,0) \
 X(CAPTION_SIDE,"caption-side",1,KW,"top|bottom") X(EMPTY_CELLS,"empty-cells",1,KW,"show|hide") X(TAB_SIZE,"tab-size",1,NUM,0) X(TEXT_SHADOW,"text-shadow",1,SHADOW,0) \
-X(FILL,"fill",1,PAINT,0) X(STROKE,"stroke",1,PAINT,0) X(STROKE_WIDTH,"stroke-width",1,LEN,0) X(TEXT_FILL,"-webkit-text-fill-color",1,COLOR,0) \
+X(FILL,"fill",1,PAINT,0) X(STROKE,"stroke",1,PAINT,0) X(STROKE_WIDTH,"stroke-width",1,LEN,0) X(TEXT_FILL,"-webkit-text-fill-color",1,COLOR,0) X(TEXT_STROKE_COLOR,"-webkit-text-stroke-color",1,COLOR,0) X(TEXT_STROKE_WIDTH,"-webkit-text-stroke-width",1,LEN,0) \
 X(USER_SELECT,"user-select",1,KW,"auto|none|text|all|contain") X(UNDERLINE_OFFSET,"text-underline-offset",1,LEN_AUTO,0) X(ACCENT,"accent-color",1,COLOR_AUTO,0) \
+X(FILL_OPACITY,"fill-opacity",1,ALPHA,0) X(STROKE_OPACITY,"stroke-opacity",1,ALPHA,0) X(FILL_RULE,"fill-rule",1,KW,"nonzero|evenodd") X(CLIP_RULE,"clip-rule",1,KW,"nonzero|evenodd") \
+X(LINECAP,"stroke-linecap",1,KW,"butt|round|square") X(LINEJOIN,"stroke-linejoin",1,KW,"miter|round|bevel|miter-clip|arcs") X(MITER,"stroke-miterlimit",1,NUM,0) X(DASHARRAY,"stroke-dasharray",1,PAINT,0) X(DASHOFFSET,"stroke-dashoffset",1,LEN,0) \
+X(TEXT_ANCHOR,"text-anchor",1,KW,"start|middle|end") X(DOMINANT,"dominant-baseline",1,KW,"auto|middle|central|hanging|text-before-edge|text-after-edge|mathematical|alphabetic|ideographic|text-top|text-bottom") X(MARKER_START,"marker-start",1,PAINT,0) X(MARKER_MID,"marker-mid",1,PAINT,0) X(MARKER_END,"marker-end",1,PAINT,0) \
 X(COLOR_SCHEME,"color-scheme",1,ANY,0) X(QUOTES,"quotes",1,ANY,0) \
 X(DISPLAY,"display",0,DISPLAY,"inline|block|none|inline-block|flex|inline-flex|grid|inline-grid|table|inline-table|table-row|table-row-group|table-header-group|table-footer-group|table-cell|table-column|table-column-group|table-caption|list-item|flow-root|contents|-webkit-box|-webkit-inline-box") \
 X(POSITION,"position",0,KW,"static|relative|absolute|fixed|sticky|-webkit-sticky") X(FLOAT,"float",0,KW,"none|left|right|inline-start|inline-end") \
@@ -105,8 +112,8 @@ X(BOX_SIZING,"box-sizing",0,KW,"content-box|border-box") \
 X(OVERFLOW_X,"overflow-x",0,KW,"visible|hidden|auto|scroll|clip|overlay") X(OVERFLOW_Y,"overflow-y",0,KW,"visible|hidden|auto|scroll|clip|overlay") \
 X(BG_COLOR,"background-color",0,COLOR,0) X(BG_IMAGE,"background-image",0,IMAGES,0) X(BG_POSITION,"background-position",0,POSITIONS,0) X(BG_SIZE,"background-size",0,BG_SIZES,0) \
 X(BG_REPEAT,"background-repeat",0,REPEATS,0) X(BG_ATTACHMENT,"background-attachment",0,KWS,"scroll|fixed|local") X(BG_ORIGIN,"background-origin",0,KWS,"padding-box|border-box|content-box") X(BG_CLIP,"background-clip",0,KWS,"border-box|padding-box|content-box|text|border-area") \
-X(OPACITY,"opacity",0,ALPHA,0) X(TRANSFORM,"transform",0,TRANSFORM,0) X(TRANSLATE,"translate",0,TRANSLATE,0) X(ROTATE,"rotate",0,ROTATE,0) X(SCALE,"scale",0,SCALE,0) X(ORIGIN,"transform-origin",0,ORIGIN,0) \
-X(FILTER,"filter",0,FILTER,0) X(BACKDROP,"backdrop-filter",0,FILTER,0) X(CLIP_PATH,"clip-path",0,CLIP_PATH,0) X(CLIP,"clip",0,CLIP,0) X(MASK_IMAGE,"mask-image",0,IMAGES,0) X(MASK_SIZE,"mask-size",0,BG_SIZES,0) X(MASK_POSITION,"mask-position",0,POSITIONS,0) X(MASK_REPEAT,"mask-repeat",0,REPEATS,0) \
+X(BG_BLEND,"background-blend-mode",0,KWS,CSS_BLEND_WORDS) X(OPACITY,"opacity",0,ALPHA,0) X(TRANSFORM,"transform",0,TRANSFORM,0) X(TRANSLATE,"translate",0,TRANSLATE,0) X(ROTATE,"rotate",0,ROTATE,0) X(SCALE,"scale",0,SCALE,0) X(ORIGIN,"transform-origin",0,ORIGIN,0) \
+X(BORDER_IMAGE,"border-image",0,BORDER_IMAGE,0) X(FILTER,"filter",0,FILTER,0) X(BACKDROP,"backdrop-filter",0,FILTER,0) X(CLIP_PATH,"clip-path",0,CLIP_PATH,0) X(CLIP,"clip",0,CLIP,0) X(MASK_IMAGE,"mask-image",0,IMAGES,0) X(MASK_SIZE,"mask-size",0,BG_SIZES,0) X(MASK_POSITION,"mask-position",0,POSITIONS,0) X(MASK_REPEAT,"mask-repeat",0,REPEATS,0) \
 X(BOX_SHADOW,"box-shadow",0,SHADOW,0) X(OUTLINE_WIDTH,"outline-width",0,LINE_WIDTH,0) X(OUTLINE_STYLE,"outline-style",0,KW,CSS_LINE_WORDS "|auto") X(OUTLINE_COLOR,"outline-color",0,COLOR,0) X(OUTLINE_OFFSET,"outline-offset",0,LEN,0) \
 X(FLEX_DIRECTION,"flex-direction",0,KW,"row|row-reverse|column|column-reverse") X(FLEX_WRAP,"flex-wrap",0,KW,"nowrap|wrap|wrap-reverse") X(FLEX_GROW,"flex-grow",0,NUM,0) X(FLEX_SHRINK,"flex-shrink",0,NUM,0) X(FLEX_BASIS,"flex-basis",0,SIZE,0) \
 X(JUSTIFY_CONTENT,"justify-content",0,ALIGN,CSS_ALIGN_WORDS) X(ALIGN_ITEMS,"align-items",0,ALIGN,CSS_ALIGN_WORDS) X(ALIGN_CONTENT,"align-content",0,ALIGN,CSS_ALIGN_WORDS) X(ALIGN_SELF,"align-self",0,ALIGN,CSS_ALIGN_WORDS) X(JUSTIFY_ITEMS,"justify-items",0,ALIGN,CSS_ALIGN_WORDS) X(JUSTIFY_SELF,"justify-self",0,ALIGN,CSS_ALIGN_WORDS) \
@@ -120,7 +127,8 @@ X(CONTENT,"content",0,CONTENT,0) X(COUNTER_RESET,"counter-reset",0,COUNTER,0) X(
 X(COLUMN_COUNT,"column-count",0,INT_AUTO,0) X(COLUMN_WIDTH,"column-width",0,LEN_AUTO,0) X(COLUMN_RULE_WIDTH,"column-rule-width",0,LINE_WIDTH,0) X(COLUMN_RULE_STYLE,"column-rule-style",0,KW,CSS_LINE_WORDS) X(COLUMN_RULE_COLOR,"column-rule-color",0,COLOR,0) X(COLUMN_SPAN,"column-span",0,KW,"none|all") X(BREAK_INSIDE,"break-inside",0,KW,"auto|avoid|avoid-column|avoid-page") \
 X(TRANSITION,"transition",0,TRANSITION,0) X(ANIMATION,"animation",0,ANIMATION,0) \
 X(APPEARANCE,"appearance",0,KW,"auto|none|button|textfield|searchfield|checkbox|radio|menulist|menulist-button|textarea|listbox|meter|progress-bar") \
-X(ISOLATION,"isolation",0,KW,"auto|isolate") X(BLEND,"mix-blend-mode",0,KW,"normal|multiply|screen|overlay|darken|lighten|color-dodge|color-burn|hard-light|soft-light|difference|exclusion|hue|saturation|color|luminosity|plus-lighter") X(WILL_CHANGE,"will-change",0,WILL,0) X(CONTAINER_TYPE,"container-type",0,KW,"normal|size|inline-size") X(CONTAINER_NAME,"container-name",0,IDENT,0) X(CONTAIN,"contain",0,CONTAIN,0) \
+X(STOP_COLOR,"stop-color",0,COLOR,0) X(STOP_OPACITY,"stop-opacity",0,ALPHA,0) X(VECTOR_EFFECT,"vector-effect",0,KW,"none|non-scaling-stroke") \
+X(ISOLATION,"isolation",0,KW,"auto|isolate") X(BLEND,"mix-blend-mode",0,KW,CSS_BLEND_WORDS) X(WILL_CHANGE,"will-change",0,WILL,0) X(CONTAINER_TYPE,"container-type",0,KW,"normal|size|inline-size") X(CONTAINER_NAME,"container-name",0,IDENT,0) X(CONTAIN,"contain",0,CONTAIN,0) \
 X(SCROLLBAR_WIDTH,"scrollbar-width",0,KW,"auto|thin|none") X(SCROLL_BEHAVIOR,"scroll-behavior",0,KW,"auto|smooth") X(RESIZE,"resize",0,KW,"none|both|horizontal|vertical") X(UNICODE_BIDI,"unicode-bidi",0,KW,"normal|embed|isolate|bidi-override|isolate-override|plaintext") X(WRITING_MODE,"writing-mode",1,KW,"horizontal-tb|vertical-rl|vertical-lr")
 
 typedef enum {
@@ -159,7 +167,8 @@ typedef struct css_style {
     float letter_spacing,word_spacing,tab_size;
     css_len_t text_indent,border_spacing_x,border_spacing_y,stroke_width,underline_offset;
     const css_image_t *list_image; const char *list_string; const css_shadow_t *text_shadow;
-    const char *fill,*stroke; css_color_t text_fill,accent; uint8_t text_fill_set,accent_set;
+    const char *fill,*stroke,*dasharray,*marker_start,*marker_mid,*marker_end; float fill_opacity,stroke_opacity,miter; css_len_t dashoffset; uint8_t fill_rule,clip_rule,linecap,linejoin,text_anchor,dominant_baseline; /* of SVG */
+    css_color_t text_fill,accent,text_stroke; float text_stroke_width; uint8_t text_fill_set,accent_set,font_fixed,font_mono; /* font_fixed: the size was given in px */
     const css_vars_t *vars;
     /* not inherited */
     uint8_t display,position,float_,clear,box_sizing,overflow_x,overflow_y,z_set,order_set;
@@ -170,9 +179,10 @@ typedef struct css_style {
     css_len_t inset[4],width,height,min_width,min_height,max_width,max_height,margin[4],padding[4];
     float border_width[4],outline_width,outline_offset,column_rule_width; css_color_t border_color[4],outline_color,column_rule_color;
     css_len_t radius[4][2];
-    css_color_t bg_color; const css_image_list_t *bg_image; const css_pos_list_t *bg_position,*bg_size; const css_kw_list_t *bg_repeat,*bg_attachment,*bg_origin,*bg_clip;
+    css_color_t bg_color; const css_image_list_t *bg_image; const css_pos_list_t *bg_position,*bg_size; const css_kw_list_t *bg_repeat,*bg_attachment,*bg_origin,*bg_clip,*bg_blend;
+    css_color_t stop_color; float stop_opacity; uint8_t vector_effect;
     float opacity; const css_transform_t *transform,*translate,*rotate,*scale; css_len_t origin_x,origin_y; uint8_t origin_set;
-    const css_filter_t *filter,*backdrop; const css_clip_t *clip_path,*clip; const css_image_list_t *mask_image; const css_pos_list_t *mask_size,*mask_position; const css_kw_list_t *mask_repeat;
+    const css_border_image_t *border_image; const css_filter_t *filter,*backdrop; const css_clip_t *clip_path,*clip; const css_image_list_t *mask_image; const css_pos_list_t *mask_size,*mask_position; const css_kw_list_t *mask_repeat;
     const css_shadow_t *box_shadow;
     float flex_grow,flex_shrink; css_len_t flex_basis,row_gap,column_gap,column_width;
     const css_tracks_t *grid_columns,*grid_rows,*grid_auto_columns,*grid_auto_rows; const css_areas_t *grid_areas; css_grid_line_t grid_line[4]; /* row start, row end, column start, column end */

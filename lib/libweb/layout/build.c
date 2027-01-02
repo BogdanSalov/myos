@@ -1,6 +1,7 @@
 /* Boxes from the DOM: generated content, counters, white space, anonymous
  * boxes around stray text and table parts, blocks inside of inline boxes. */
 #include "box.h"
+#include "../paint/paint.h"
 #include <lexbor/dom/interfaces/text.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -270,7 +271,8 @@ static void element(build_t *b,web_box_t *parent,const lxb_dom_node_t *n,const c
     x->is_inline=(uint8_t)inline_outside(s);x->out=s->position==CSS_ABSOLUTE||s->position==CSS_FIXED;
     web_box_append(parent,x);remember(b->t,n,x);
     int kind=replaced(b,x,n);
-    if(kind==1){x->inner=BOX_REPLACED;x->bfc=1;goto out;}
+    for(const css_filter_t *f=s->filter;f;f=f->next)if(f->fn==CSS_F_URL)x->svg_filter=web_svg_filter_find(n,f->url,&b->t->arena);
+    if(kind==1){x->inner=BOX_REPLACED;x->bfc=1;if(n->local_name==LXB_TAG_SVG)x->svg=web_svg_build(b->s,n,s,&b->t->arena);goto out;}
     if(kind==2){size_t m;const char *alt=css_attr(n,n->local_name==LXB_TAG_IMG?"alt":"value",&m);if(x->is_inline&&s->display==CSS_D_INLINE)x->inner=BOX_INLINE;text_box(b,x,s,NULL,alt,m);x->bfc=(uint8_t)makes_bfc(x);goto out;}
     x->control=(uint8_t)control_of(n);
     if(x->control){
@@ -278,6 +280,7 @@ static void element(build_t *b,web_box_t *parent,const lxb_dom_node_t *n,const c
         if(x->control!=CONTROL_BUTTON&&x->control!=CONTROL_LIST){
             x->inner=BOX_REPLACED;x->bfc=1;
             if(x->control==CONTROL_SELECT||x->control==CONTROL_FILE){size_t m;x->text=control_label(b,n,x->control,&m);x->length=(uint32_t)m;}
+            if(x->control==CONTROL_TEXT||x->control==CONTROL_TEXTAREA)x->extra_style=css_styler_style(b->s,n,CSS_PE_PLACEHOLDER,s,NULL,0,&b->t->arena);
             goto out;
         }
         x->bfc=1;
@@ -303,7 +306,7 @@ static void element(build_t *b,web_box_t *parent,const lxb_dom_node_t *n,const c
             if(s->list_position==1){
                 web_box_t *mark=web_box_new(b->t,BOX_INLINE,m?m:s,NULL);
                 if(mark){size_t len=strlen(text);char *wide=web_arena_alloc(&b->t->arena,len+2);mark->is_inline=1;mark->pseudo=CSS_PE_MARKER;web_box_append(x,mark);if(wide){memcpy(wide,text,len);if(wide[len-1]!=' ')wide[len++]=' ';text_box(b,mark,m?m:s,NULL,wide,len);}}
-            }else x->marker=text;
+            }else{x->marker=text;x->extra_style=m;}
         }
     }
     pseudo(b,x,n,s,CSS_PE_BEFORE);children(b,x,n,s);pseudo(b,x,n,s,CSS_PE_AFTER);

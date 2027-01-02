@@ -117,11 +117,15 @@ static int stops(css_cur_t *c,const css_env_t *e,web_arena_t *a,css_image_t *img
     img->stops=WEB_NEW_N(a,css_stop_t,n);if(!img->stops)return 0;
     memcpy(img->stops,list,n*sizeof(*list));img->stop_count=n;return 1;
 }
+static void space(css_cur_t *c,css_image_t *img){ /* where colors are mixed, after "in" */
+    css_tok_t t=css_next_solid(c);img->oklab=css_is(&t,"oklab")||css_is(&t,"oklch");
+    if(css_take(c,"shorter")||css_take(c,"longer")||css_take(c,"increasing")||css_take(c,"decreasing"))css_take(c,"hue");
+}
 static int gradient(const css_tok_t *name,css_cur_t c,const css_env_t *e,web_arena_t *a,css_image_t *img){
     const char *s=name->s;size_t n=name->n;int old=0;
     if(n>8&&css_word(s,8,"-webkit-")){s+=8;n-=8;old=1;}
     if(n>10&&css_word(s,10,"repeating-")){s+=10;n-=10;img->repeating=1;}
-    css_take(&c,"in");{css_cur_t k=c;css_tok_t t=css_next_solid(&k);if(css_is(&t,"oklab")||css_is(&t,"oklch")||css_is(&t,"srgb"))c=k;}
+    if(css_take(&c,"in"))space(&c,img);
     if(css_word(s,n,"linear-gradient")){
         img->type=CSS_IMG_LINEAR;img->angle=180;double deg;int given=0;
         if(angle(&c,e,&deg)){img->angle=(float)(old?90-deg:deg);given=1;}
@@ -132,7 +136,7 @@ static int gradient(const css_tok_t *name,css_cur_t c,const css_env_t *e,web_are
             if(old){img->dx=(int8_t)-img->dx;img->dy=(int8_t)-img->dy;}
             if(given){img->to_corner=img->dx&&img->dy;img->angle=img->dx>0?90:img->dx<0?270:img->dy<0?0:180;}
         }
-        if(css_take(&c,"in"))css_next_solid(&c);
+        if(css_take(&c,"in"))space(&c,img);
         if(given&&!css_delim(&c,','))return 0;
         if(!given)css_delim(&c,',');
         return stops(&c,e,a,img,0);
@@ -148,7 +152,7 @@ static int gradient(const css_tok_t *name,css_cur_t c,const css_env_t *e,web_are
             else if(css_take(&c,"farthest-corner")||css_take(&c,"cover"))img->extent=3;
             else if(!img->sized&&css_read_len(&c,e,&img->rx)){img->sized=1;if(!css_read_len(&c,e,&img->ry)){img->ry=img->rx;img->circle=1;}}
             else if(css_take(&c,"at")){if(!css_read_position(&c,e,&img->x,&img->y))return 0;}
-            else if(css_take(&c,"in"))css_next_solid(&c);
+            else if(css_take(&c,"in"))space(&c,img);
             else break;
             given=1;
         }
@@ -160,7 +164,7 @@ static int gradient(const css_tok_t *name,css_cur_t c,const css_env_t *e,web_are
         for(;;){
             if(css_take(&c,"from")){if(!angle(&c,e,&deg))return 0;img->angle=(float)deg;}
             else if(css_take(&c,"at")){if(!css_read_position(&c,e,&img->x,&img->y))return 0;}
-            else if(css_take(&c,"in"))css_next_solid(&c);
+            else if(css_take(&c,"in"))space(&c,img);
             else break;
             given=1;
         }
@@ -216,16 +220,55 @@ static int shadows(css_cur_t *c,const css_env_t *e,web_arena_t *a,const void **o
     do{css_shadow_t *n=APPEND(css_shadow_t,tail,a);if(!shadow(c,e,n))return 0;}while(css_delim(c,','));
     *out=head;return 1;
 }
+static int border_image(css_cur_t *c,const css_env_t *e,web_arena_t *a,const char *base,const void **out){
+    *out=NULL;if(css_take(c,"none")&&css_end(*c))return 1;
+    css_border_image_t *b=WEB_NEW(a,css_border_image_t);if(!b)return 0;
+    for(int i=0;i<4;i++){b->slice[i]=100;b->width[i].px=1;}
+    b->slice_pct=b->width_n=b->outset_n=15;int image=0,sliced=0,rep=0;
+    static const char *const words[]={"stretch","repeat","round","space"};
+    while(!css_end(*c)){
+        int w=-1;for(int i=0;i<4&&w<0;i++)if(css_take(c,words[i]))w=i;
+        if(w>=0){if(rep==2)return 0;b->repeat[rep++]=(uint8_t)w;if(rep==1)b->repeat[1]=(uint8_t)w;continue;}
+        if(css_take(c,"fill")){b->fill=1;continue;}
+        css_cur_t back=*c;int kind,n=0;css_value_t v;
+        if(!sliced&&css_read_number(c,e,&kind,&v)){
+            *c=back;sliced=1;b->slice_pct=0;
+            while(n<4){back=*c;if(!css_read_number(c,e,&kind,&v)||(kind!=0&&(kind!=1||v.unit!=20))){*c=back;if(css_take(c,"fill")){b->fill=1;continue;}break;}b->slice[n]=(float)v.n*(kind==1&&v.n<1&&0?100:1);b->slice_pct|=(uint8_t)((kind==1)<<n);n++;}
+            if(!n)return 0;
+#define SPREAD(x) do{if(n<2)x[1]=x[0];if(n<3)x[2]=x[0];if(n<4)x[3]=x[1];}while(0)
+#define BITS(m) do{if(n<2)m|=(uint8_t)((m&1)<<1);if(n<3)m|=(uint8_t)((m&1)<<2);if(n<4)m|=(uint8_t)((m&2)<<2);}while(0)
+            SPREAD(b->slice);BITS(b->slice_pct);
+            for(int part=0;part<2&&css_delim(c,'/');part++){
+                css_len_t *q=part?b->outset:b->width;uint8_t m=0;n=0;
+                while(n<4){
+                    back=*c;if(!part&&css_take(c,"auto")){q[n]=(css_len_t){.px=1};m|=(uint8_t)(1<<n++);continue;}
+                    if(!css_read_number(c,e,&kind,&v)||kind>1){*c=back;break;}
+                    if(kind==0){q[n]=(css_len_t){.px=(float)v.n};m|=(uint8_t)(1<<n);}else q[n]=css_compute_len(&v,e);
+                    n++;
+                }
+                if(!n){if(part)return 0;continue;} /* slice / / outset */
+                SPREAD(q);BITS(m);if(part)b->outset_n=m;else b->width_n=m;
+            }
+#undef SPREAD
+#undef BITS
+            continue;
+        }
+        *c=back;if(image||!css_read_image(c,e,a,base,&b->image))return 0;
+        image=1;
+    }
+    if(b->image.type)*out=b;
+    return 1;
+}
 static int filters(css_cur_t *c,const css_env_t *e,web_arena_t *a,const void **out){
     *out=NULL;if(css_take(c,"none"))return 1;
     static const char *const words[]={"blur","brightness","contrast","grayscale","invert","opacity","saturate","sepia","hue-rotate","drop-shadow"};
     const css_filter_t *head=NULL,**tail=&head;
     while(!css_end(*c)){
         css_tok_t t=css_next_solid(c);
-        if(t.t==CSS_T_URL)continue;
+        if(t.t==CSS_T_URL){css_filter_t *n=APPEND(css_filter_t,tail,a);n->fn=CSS_F_URL;n->url=css_dup(a,t.s,t.n);continue;}
         if(t.t!=CSS_T_FUNC)return 0;
         css_cur_t in=css_block(c,')');
-        if(css_is(&t,"url"))continue;
+        if(css_is(&t,"url")){css_tok_t u=css_next_solid(&in);css_filter_t *n=APPEND(css_filter_t,tail,a);n->fn=CSS_F_URL;n->url=css_dup(a,u.s,u.n);continue;}
         unsigned k=0;while(k<10&&!css_is(&t,words[k]))k++;
         if(k==10)return 0;
         css_filter_t *n=APPEND(css_filter_t,tail,a);n->fn=(uint8_t)k;double v=k==CSS_F_BLUR||k==CSS_F_HUE?0:1;
@@ -559,6 +602,7 @@ int css_read_structure(int type,const char *words,css_cur_t *c,const css_env_t *
     case CSS_TYPE_REPEATS:return repeats(c,a,out);
     case CSS_TYPE_KWS:return keywords(c,a,words,out);
     case CSS_TYPE_SHADOW:return shadows(c,e,a,out);
+    case CSS_TYPE_BORDER_IMAGE:return border_image(c,e,a,base,out);
     case CSS_TYPE_FILTER:return filters(c,e,a,out);
     case CSS_TYPE_TRANSFORM:return transforms(c,e,a,out);
     case CSS_TYPE_TRANSLATE:case CSS_TYPE_ROTATE:case CSS_TYPE_SCALE:return transform_part(c,e,a,type,out);

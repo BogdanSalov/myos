@@ -37,6 +37,7 @@ struct web_box {
     /* text */
     const char *text; uint32_t length; uint8_t space_before;
     const char *marker; /* of a list item; drawn outside when list_position says so */
+    const css_style_t *extra_style; /* ::marker, or ::placeholder of a text field */
     float x,y,w,h; /* the border box, relative to that of the parent box */
     float margin[4],border[4],padding[4];
     float scroll_w,scroll_h; /* extent of the content from the padding box, at least its size */
@@ -53,6 +54,10 @@ struct web_box {
     /* tables */
     uint16_t colspan,rowspan,col,row;
     float *track_x,*track_y; uint16_t track_cols,track_rows; /* sizes for getComputedStyle() and subgrid */
+    struct web_svg *svg; /* the drawing of an inline <svg> */
+    struct web_svg_filter *svg_filter; /* filter: url(#id) */
+    /* filled by paint/: the place in the document, what is drawn in it (x0 y0 x1 y1), its place in the order of drawing */
+    float ax,ay,ink[4]; struct web_layer *layer; struct web_space_node *space,*inside; uint32_t order; uint8_t layered;
 };
 typedef struct {
     web_arena_t arena; web_box_t *root; web_map_t boxes; /* node -> first box */
@@ -80,6 +85,7 @@ int web_tree_container(void *tree,const lxb_dom_node_t *,const char *name,int ax
 typedef struct web_floats web_floats_t;
 static inline float max_f(float a,float b){return a>b?a:b;}
 static inline float min_f(float a,float b){return a<b?a:b;}
+static inline float web_grid(float v){return (float)(int)(v*64)/64;} /* browsers count in 1/64 px: text lands on the same pixels */
 static inline int is_float(const web_box_t *b){return b->style->float_&&b->inner!=BOX_TEXT;} /* text has the style of its parent */
 static inline float box_hpad(const web_box_t *b){return b->padding[1]+b->padding[3]+b->border[1]+b->border[3];}
 static inline float box_vpad(const web_box_t *b){return b->padding[0]+b->padding[2]+b->border[0]+b->border[2];}
