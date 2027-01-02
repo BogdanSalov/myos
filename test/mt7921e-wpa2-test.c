@@ -10,6 +10,7 @@
 #include <drivers/net/mt7921e_wpa2.h>
 #include <drivers/net/mt7921e_tx.h>
 #include <drivers/net/mt7921e_assoc.h>
+#include <drivers/net/mt7921e_ba.h>
 #include <drivers/net/mt7921e_mcu_sta.h>
 #include <drivers/net/mt7921e_mcu.h>
 #include <drivers/net/mt7921e_resources.h>
@@ -17,6 +18,13 @@
 #include <proc/spinlock.h>
 
 int printf(const char *format, ...);
+void *malloc(size_t size);
+void free(void *memory);
+void *kmalloc(size_t size) { return malloc(size); }
+void kfree(void *memory) { free(memory); }
+
+/* Message 2 with the 22 bytes of the WPA2 RSNE. */
+#define WPA2_M2_SIZE (99U + 22U)
 
 static int failed;
 
@@ -77,14 +85,14 @@ int main(void) {
     for(unsigned i=14U;i<34U;i++) ethernet[i]=(uint8_t)(i*3U);
     int ethernet_to_qos =
         mt7921e_net_ethernet_to_mpdu(ethernet,34U,net_bssid,net_station,
-            1U,0x123U,net_frame,sizeof(net_frame),&net_frame_len)==0 &&
+            1U,5U,0x123U,1,net_frame,sizeof(net_frame),&net_frame_len)==0 &&
         net_frame_len==26U+8U+20U &&
         net_frame[0]==0x88U && net_frame[1]==0x41U &&
         memcmp(net_frame+4U,net_bssid,6U)==0 &&
         memcmp(net_frame+10U,net_station,6U)==0 &&
         memcmp(net_frame+16U,net_peer,6U)==0 &&
         net_frame[22U]==0x30U && net_frame[23U]==0x12U &&
-        net_frame[24U]==0U && net_frame[25U]==0U &&
+        net_frame[24U]==5U && net_frame[25U]==0U &&
         memcmp(net_frame+26U,"\xaa\xaa\x03\x00\x00\x00\x08\x00",8U)==0 &&
         memcmp(net_frame+34U,ethernet+14U,20U)==0;
     check("MT7921 Ethernet-to-QoS 802.11 encapsulation",ethernet_to_qos);
@@ -113,7 +121,7 @@ int main(void) {
     invalid_eth[6U]^=1U;
     int spoof_rejected =
         mt7921e_net_ethernet_to_mpdu(invalid_eth,34U,net_bssid,net_station,
-            0U,1U,net_frame,sizeof(net_frame),&net_frame_len)<0;
+            0U,0U,1U,1,net_frame,sizeof(net_frame),&net_frame_len)<0;
     check("MT7921 Ethernet TX rejects a forged source MAC",spoof_rejected);
 
     rx_net_frame[1]|=0x04U; /* More Fragments */
@@ -162,11 +170,11 @@ int main(void) {
         "79c315817da2ce917e3264eeac39f908edafe78205ab10e5fa4d85505235f696"
         "ad89092024c34524f07b21e1f7baf3b476e2b3f064f810eb140708be968d02f3";
     int ptk_ok = decode_hex(ptk_hex, expected_ptk, sizeof(expected_ptk)) == 0 &&
-        mt7921e_wpa2_derive_ptk(test_pmk, aa, spa, anonce, snonce, ptk) == 0 &&
+        mt7921e_wpa2_derive_ptk(&mt7921e_rsn_wpa2, test_pmk, aa, spa, anonce, snonce, ptk) == 0 &&
         memcmp(ptk, expected_ptk, sizeof(ptk)) == 0;
     check("WPA2 PRF-512 PTK known vector", ptk_ok);
     int ordering_ok =
-        mt7921e_wpa2_derive_ptk(test_pmk, spa, aa, snonce, anonce, ptk) == 0 &&
+        mt7921e_wpa2_derive_ptk(&mt7921e_rsn_wpa2, test_pmk, spa, aa, snonce, anonce, ptk) == 0 &&
         memcmp(ptk, expected_ptk, sizeof(ptk)) == 0;
     check("WPA2 PTK is independent of input ordering", ordering_ok);
 
@@ -174,61 +182,61 @@ int main(void) {
     static const char mic_hex[] = "8f7dbf60410e0f22e3c8469be296671c";
     static const char eapol[] = "test EAPOL frame";
     int mic_ok = decode_hex(mic_hex, expected_mic, sizeof(expected_mic)) == 0 &&
-        mt7921e_wpa2_eapol_mic(ptk, eapol, sizeof(eapol) - 1U, mic) == 0 &&
+        mt7921e_wpa2_eapol_mic(&mt7921e_rsn_wpa2, ptk, eapol, sizeof(eapol) - 1U, mic) == 0 &&
         memcmp(mic, expected_mic, sizeof(mic)) == 0 &&
-        mt7921e_wpa2_eapol_mic_verify(ptk, eapol, sizeof(eapol) - 1U,
+        mt7921e_wpa2_eapol_mic_verify(&mt7921e_rsn_wpa2, ptk, eapol, sizeof(eapol) - 1U,
                                       expected_mic) == 0;
     check("WPA2 EAPOL-Key HMAC-SHA1-128 MIC", mic_ok);
 
-    uint8_t m2[MT7921E_WPA2_EAPOL_M2_SIZE];
+    uint8_t m2[MT7921E_WPA2_EAPOL_M2_MAX];
     uint8_t m2_ptk[MT7921E_WPA2_PTK_SIZE];
     const uint64_t m1_replay = 0x0102030405060708ULL;
     int m2_length = mt7921e_wpa2_build_message2(
-        test_pmk, aa, spa, anonce, snonce, m1_replay, m2, m2_ptk);
+        &mt7921e_rsn_wpa2, test_pmk, aa, spa, anonce, snonce, m1_replay, m2, m2_ptk);
     uint8_t m2_mic[16];
     memcpy(m2_mic, m2 + 4U + 77U, sizeof(m2_mic));
-    uint8_t m2_check[MT7921E_WPA2_EAPOL_M2_SIZE];
+    uint8_t m2_check[WPA2_M2_SIZE];
     memcpy(m2_check, m2, sizeof(m2_check));
     memset(m2_check + 4U + 77U, 0, sizeof(m2_mic));
     static const uint8_t replay_bytes[8] =
         {1U,2U,3U,4U,5U,6U,7U,8U};
-    int m2_ok = m2_length == (int) sizeof(m2) &&
+    int m2_ok = m2_length == (int) WPA2_M2_SIZE &&
         memcmp(m2_ptk, expected_ptk, sizeof(m2_ptk)) == 0 &&
         m2[0] == 2U && m2[1] == 3U && m2[2] == 0U && m2[3] == 117U &&
         m2[4] == 2U && m2[5] == 1U && m2[6] == 0x0aU &&
         m2[7] == 0U && m2[8] == 0U &&
-        m2[4U + 93U] == 0U && m2[4U + 94U] == MT7921E_ASSOC_RSN_IE_SIZE &&
-        memcmp(m2 + 4U + 95U, mt7921e_assoc_rsn_ie,
-               MT7921E_ASSOC_RSN_IE_SIZE) == 0 &&
+        m2[4U + 93U] == 0U && m2[4U + 94U] == 22U &&
+        memcmp(m2 + 4U + 95U, mt7921e_rsn_wpa2.ie,
+               22U) == 0 &&
         memcmp(m2 + 4U + 5U, replay_bytes, sizeof(replay_bytes)) == 0 &&
         memcmp(m2 + 4U + 13U, snonce, sizeof(snonce)) == 0 &&
-        mt7921e_wpa2_eapol_mic_verify(m2_ptk, m2_check, sizeof(m2_check),
+        mt7921e_wpa2_eapol_mic_verify(&mt7921e_rsn_wpa2, m2_ptk, m2_check, sizeof(m2_check),
                                       m2_mic) == 0;
     check("WPA2 message 2 builder, PTK and MIC", m2_ok);
 
     uint8_t m2_mpdu[MT7921E_WPA2_80211_HEADER_SIZE +
                     MT7921E_WPA2_LLC_HEADER_SIZE +
-                    MT7921E_WPA2_EAPOL_M2_SIZE];
+                    WPA2_M2_SIZE];
     uint8_t m2_txd[MT7921E_TXD_SIZE];
     int m2_mpdu_length = mt7921e_wpa2_build_eapol_mpdu(
-        m2_mpdu, sizeof(m2_mpdu), aa, spa, 0x123U, m2, sizeof(m2));
+        m2_mpdu, sizeof(m2_mpdu), aa, spa, 0x123U, m2, WPA2_M2_SIZE);
     int m2_tx_ready = m2_mpdu_length == (int) sizeof(m2_mpdu) &&
         m2_mpdu[0] == 0x08U && m2_mpdu[1] == 0x01U &&
         memcmp(m2_mpdu + 4U, aa, 6U) == 0 &&
         memcmp(m2_mpdu + 10U, spa, 6U) == 0 &&
         memcmp(m2_mpdu + 16U, aa, 6U) == 0 &&
         m2_mpdu[22] == 0x30U && m2_mpdu[23] == 0x12U &&
-        mt7921e_txwi_build_80211(m2_txd, m2_mpdu, sizeof(m2_mpdu),
-                                  0x13U, 3U, 0U, 0) == 0;
+        mt7921e_txwi_build(m2_txd, m2_mpdu, sizeof(m2_mpdu),
+                           &(mt7921e_tx_info_t){.wlan_index=0x13U,.own_mac_index=3U}) == 0;
     check("WPA2 message 2 802.11 ToDS encapsulation and TXD", m2_tx_ready);
     int m2_bad_sequence = mt7921e_wpa2_build_eapol_mpdu(
-        m2_mpdu, sizeof(m2_mpdu), aa, spa, 0x1000U, m2, sizeof(m2)) < 0;
+        m2_mpdu, sizeof(m2_mpdu), aa, spa, 0x1000U, m2, WPA2_M2_SIZE) < 0;
     check("WPA2 EAPOL MPDU rejects invalid sequence number",
           m2_bad_sequence);
 
     memset(m2, 0xa5, sizeof(m2));
     int m2_reject_zero_nonce = mt7921e_wpa2_build_message2(
-        test_pmk, aa, spa, anonce, (const uint8_t[32]){0},
+        &mt7921e_rsn_wpa2, test_pmk, aa, spa, anonce, (const uint8_t[32]){0},
         m1_replay, m2, m2_ptk) < 0;
     int m2_cleared = 1;
     for(size_t i = 0; i < sizeof(m2); i++)
@@ -238,11 +246,11 @@ int main(void) {
 
     /* Rebuild the valid packet after the negative test wiped its output. */
     m2_length = mt7921e_wpa2_build_message2(
-        test_pmk, aa, spa, anonce, snonce, m1_replay, m2, m2_ptk);
+        &mt7921e_rsn_wpa2, test_pmk, aa, spa, anonce, snonce, m1_replay, m2, m2_ptk);
 
     mic[0] ^= 1U;
     int reject_ok = mt7921e_wpa2_eapol_mic_verify(
-        ptk, eapol, sizeof(eapol) - 1U, mic) < 0;
+        &mt7921e_rsn_wpa2, ptk, eapol, sizeof(eapol) - 1U, mic) < 0;
     check("WPA2 EAPOL MIC rejects tampering", reject_ok);
 
     /*
@@ -303,7 +311,7 @@ int main(void) {
     uint64_t m1_replay_out = 0;
     uint8_t m1_anonce[32];
     int m1_valid = mt7921e_wpa2_validate_message1(
-        &parsed, 0, 0U, &m1_replay_out, m1_anonce) == 0 &&
+        &mt7921e_rsn_wpa2, &parsed, 0, 0U, &m1_replay_out, m1_anonce) == 0 &&
         m1_replay_out == 7U && m1_anonce[0] == 0x5aU &&
         m1_anonce[31] == 0x5aU;
     check("WPA2 message 1 validates flags, key length and ANonce", m1_valid);
@@ -313,30 +321,30 @@ int main(void) {
     uint8_t handshake_anonce[32], handshake_expected_ptk[64];
     memset(handshake_anonce, 0x5a, sizeof(handshake_anonce));
     int handshake_vector_ok = mt7921e_wpa2_derive_ptk(
-        test_pmk, aa, spa, handshake_anonce, snonce,
+        &mt7921e_rsn_wpa2, test_pmk, aa, spa, handshake_anonce, snonce,
         handshake_expected_ptk) == 0;
     int handshake_m2_length = mt7921e_wpa2_process_message1(
-        &parsed, test_pmk, aa, spa, snonce, 0, 0U, 0x124U,
+        &mt7921e_rsn_wpa2, &parsed, test_pmk, aa, spa, snonce, 0, 0U, 0x124U,
         handshake_mpdu, sizeof(handshake_mpdu),
         &handshake_replay, handshake_ptk);
-    uint8_t handshake_m2_check[MT7921E_WPA2_EAPOL_M2_SIZE], handshake_m2_mic[16];
+    uint8_t handshake_m2_check[WPA2_M2_SIZE], handshake_m2_mic[16];
     memcpy(handshake_m2_check, handshake_mpdu + 32U, sizeof(handshake_m2_check));
     memcpy(handshake_m2_mic, handshake_m2_check + 4U + 77U,
            sizeof(handshake_m2_mic));
     memset(handshake_m2_check + 4U + 77U, 0, sizeof(handshake_m2_mic));
     int handshake_m2_ok = handshake_vector_ok &&
-        handshake_m2_length == (int)sizeof(handshake_mpdu) &&
+        handshake_m2_length == (int)(32U + WPA2_M2_SIZE) &&
         handshake_replay == 7U &&
         memcmp(handshake_ptk, handshake_expected_ptk, sizeof(handshake_ptk)) == 0 &&
         handshake_mpdu[0] == 0x08U && handshake_mpdu[1] == 0x01U &&
         mt7921e_wpa2_eapol_mic_verify(
-            handshake_ptk, handshake_m2_check, sizeof(handshake_m2_check),
+            &mt7921e_rsn_wpa2, handshake_ptk, handshake_m2_check, sizeof(handshake_m2_check),
             handshake_m2_mic) == 0;
     check("WPA2 M1-to-M2 transition builds authenticated station MPDU",
           handshake_m2_ok);
     int handshake_replay_reject =
         mt7921e_wpa2_process_message1(
-            &parsed, test_pmk, aa, spa, snonce, 1, 7U, 0x124U,
+            &mt7921e_rsn_wpa2, &parsed, test_pmk, aa, spa, snonce, 1, 7U, 0x124U,
             handshake_mpdu, sizeof(handshake_mpdu),
             &handshake_replay, handshake_ptk) < 0 &&
         handshake_replay == 0U;
@@ -350,7 +358,7 @@ int main(void) {
     memset(m1_anonce, 0xa5, sizeof(m1_anonce));
     m1_replay_out = 0xa5a5a5a5a5a5a5a5ULL;
     int m1_replay_reject = mt7921e_wpa2_validate_message1(
-        &parsed, 1, 7U, &m1_replay_out, m1_anonce) < 0;
+        &mt7921e_rsn_wpa2, &parsed, 1, 7U, &m1_replay_out, m1_anonce) < 0;
     int m1_failure_clears = m1_replay_out == 0U;
     for(size_t i = 0; i < sizeof(m1_anonce); i++)
         m1_failure_clears = m1_failure_clears && m1_anonce[i] == 0U;
@@ -360,13 +368,13 @@ int main(void) {
     int m1_flag_reject = mt7921e_wpa2_parse_rx_key(
         mpdu, sizeof(mpdu), &parsed) == 1 &&
         mt7921e_wpa2_validate_message1(
-            &parsed, 0, 0U, &m1_replay_out, m1_anonce) < 0;
+            &mt7921e_rsn_wpa2, &parsed, 0, 0U, &m1_replay_out, m1_anonce) < 0;
     check("WPA2 message 1 rejects unexpected MIC flag", m1_flag_reject);
     mpdu[body + 1U] = 4U; /* Error flag is not legal in M1. */
     int m1_reserved_reject = mt7921e_wpa2_parse_rx_key(
         mpdu, sizeof(mpdu), &parsed) == 1 &&
         mt7921e_wpa2_validate_message1(
-            &parsed, 0, 0U, &m1_replay_out, m1_anonce) < 0;
+            &mt7921e_rsn_wpa2, &parsed, 0, 0U, &m1_replay_out, m1_anonce) < 0;
     check("WPA2 message 1 rejects error/reserved flags", m1_reserved_reject);
     mpdu[body + 1U] = 0U;
 
@@ -382,7 +390,7 @@ int main(void) {
         m1_pmkid, sizeof(m1_pmkid), &parsed) == 1 &&
         parsed.key_data_length == 22U &&
         mt7921e_wpa2_validate_message1(
-            &parsed, 0, 0U, &m1_replay_out, m1_anonce) == 0 &&
+            &mt7921e_rsn_wpa2, &parsed, 0, 0U, &m1_replay_out, m1_anonce) == 0 &&
         m1_replay_out == 7U;
     check("WPA2 message 1 accepts a PMKID KDE in key data", m1_pmkid_ok);
 
@@ -403,8 +411,8 @@ int main(void) {
     static const uint8_t assoc_ssid[] = {'M','y','N','e','t'};
     static const uint8_t assoc_rates[] = {0x82,0x84,0x8b,0x96};
     uint8_t mgmt[128];
-    int auth_length = mt7921e_auth_build_request(
-        mgmt, sizeof(mgmt), ap_mac, local_mac, ap_mac, 7U);
+    int auth_length = mt7921e_auth_build(mgmt, sizeof(mgmt), local_mac, ap_mac, 7U,
+        &(mt7921e_auth_t){.transaction=1U});
     int auth_build_ok = auth_length == 30 &&
         mgmt[0] == 0xb0U && mgmt[1] == 0U &&
         mgmt[22] == 0x70U && mgmt[23] == 0U &&
@@ -417,21 +425,18 @@ int main(void) {
     memcpy(mgmt + 10, ap_mac, 6);
     memcpy(mgmt + 16, ap_mac, 6);
     mgmt[24] = 0U; mgmt[26] = 2U; mgmt[28] = 0U;
-    uint16_t auth_status = 0xffffU;
-    int auth_parse_ok = mt7921e_auth_parse_response(
-        mgmt, 30U, local_mac, ap_mac, &auth_status) == 0 &&
-        auth_status == 0U;
+    mt7921e_auth_t auth;
+    int auth_parse_ok = mt7921e_auth_parse(mgmt, 32U, local_mac, ap_mac, &auth) == 0 &&
+        auth.algorithm == MT7921E_AUTH_OPEN && auth.transaction == 2U &&
+        auth.status == 0U && auth.body == mgmt + 30 && auth.body_length == 2U;
     check("MT7921 authentication response parser", auth_parse_ok);
-    mgmt[26] = 3U;
-    int auth_reject_bad_transaction = mt7921e_auth_parse_response(
-        mgmt, 30U, local_mac, ap_mac, &auth_status) < 0;
-    check("MT7921 authentication parser rejects wrong transaction",
-          auth_reject_bad_transaction);
-
-    int assoc_length = mt7921e_assoc_build_request(
-        mgmt, sizeof(mgmt), ap_mac, local_mac, ap_mac, 8U,
-        assoc_ssid, sizeof(assoc_ssid), assoc_rates, sizeof(assoc_rates),
-        0x0431U, 10U);
+    mt7921e_assoc_request_t assoc_request = {
+        .local = local_mac, .bssid = ap_mac, .sequence = 8U,
+        .ssid = assoc_ssid, .ssid_length = sizeof(assoc_ssid),
+        .rates = assoc_rates, .rates_length = sizeof(assoc_rates),
+        .capability = 0x0431U, .listen_interval = 10U, .rsn = &mt7921e_rsn_wpa2
+    };
+    int assoc_length = mt7921e_assoc_build_request(mgmt, sizeof(mgmt), &assoc_request);
     int assoc_build_ok = assoc_length == 24 + 4 + 2 + 5 + 2 + 4 + 22 &&
         mgmt[0] == 0U && mgmt[1] == 0U &&
         mgmt[28] == 0U && mgmt[29] == sizeof(assoc_ssid) &&
@@ -589,13 +594,20 @@ int main(void) {
         sta_rec[72] == 6U && sta_rec[76] == 1U && sta_rec[78] == 1U;
     check("MT7921 STA_REC_WTBL peer entry on CONNECT only", sta_rec_ok);
     /* Exercise wire layouts of the newly negotiated HT PHY. */
-    uint8_t ht_cap[MT7921E_HT_CAP_SIZE];
-    mt7921e_ht_info_t ht_peer={0},ht_final={0};
-    check("HT capability and MCS 0-15",mt7921e_ht_local_cap(ht_cap,2,1,1)==0 &&
-        mt7921e_ht_parse_ie(&ht_peer,45U,ht_cap,sizeof(ht_cap))==1 && ht_peer.mcs[0]==255U && ht_peer.mcs[1]==255U &&
-        mt7921e_ht_negotiate(&ht_final,&ht_peer,1,0,0)==0 && ht_final.mcs[1]==0 &&
-        !(ht_final.capability&(MT7921E_HT_CAP_40MHZ|MT7921E_HT_CAP_LDPC)));
-    mt7921e_mcu_station_config_t ht_sta=sta_cfg;ht_sta.ht=ht_peer;ht_sta.band=2U;
+    static const uint8_t ht_ap[28]={45U,26U,0xefU,0x09U,0x17U,255U,255U};
+    const mt7921e_phy_limits_t limits={.generation=6U,.ht=1U,.vht=1U,.he=1U,
+        .max_width=MT7921E_WIDTH_80,.streams=2U,.tx_ldpc=1U,.rx_ldpc=1U,.tx_stbc=1U,.rx_stbc=1U};
+    mt7921e_phy_limits_t one_stream=limits;
+    one_stream.streams=1U; one_stream.tx_ldpc=0U;
+    mt7921e_phy_info_t ht_peer={0},ht_phy,ht_final;
+    check("HT capability and MCS 0-15",mt7921e_phy_parse_all(&ht_peer,ht_ap,sizeof(ht_ap))==0 &&
+        ht_peer.ht.present && ht_peer.ht.mcs[1]==255U && mt7921e_phy_generation(&ht_peer)==4U);
+    mt7921e_phy_negotiate(&ht_phy,&ht_peer,&limits,2U,MT7921E_WIDTH_40);
+    mt7921e_phy_negotiate(&ht_final,&ht_peer,&one_stream,2U,MT7921E_WIDTH_20);
+    check("HT negotiation",ht_phy.ht.mcs[1]==255U && (ht_phy.ht.capability&MT7921E_HT_CAP_40MHZ) &&
+        ht_final.ht.mcs[0]==255U && ht_final.ht.mcs[1]==0U &&
+        !(ht_final.ht.capability&(MT7921E_HT_CAP_40MHZ|MT7921E_HT_CAP_LDPC)));
+    mt7921e_mcu_station_config_t ht_sta=sta_cfg;ht_sta.phy=ht_phy;ht_sta.band=2U;ht_sta.width=MT7921E_WIDTH_40;
     ht_sta.rcpi=120U;ht_sta.basic_rates=0x15U;ht_sta.legacy_rates=0x3fc0U;
     check("HT station record includes PHY, RA and nested WTBL HT",mt7921e_mcu_build_sta_rec(sta_rec,sizeof(sta_rec),&ht_sta)==148 &&
         sta_rec[2]==6U && sta_rec[28]==9U && sta_rec[36]==21U && sta_rec[42]==0x18U &&
@@ -604,9 +616,9 @@ int main(void) {
     ht_sta.connection_state=MT7921E_MCU_CONN_STATE_PORT_SECURE;
     check("HT port authorization preserves WTBL and keys",mt7921e_mcu_build_sta_rec(sta_rec,sizeof(sta_rec),&ht_sta)==28);
     uint8_t ht_ch[MT7921E_MCU_CHANNEL_SWITCH_PAYLOAD_SIZE];
-    check("HT40 channel switch",mt7921e_mcu_build_channel_width(ht_ch,sizeof(ht_ch),2U,36U,38U,2U)==(int)sizeof(ht_ch) && ht_ch[0]==36U && ht_ch[1]==38U && ht_ch[2]==1U &&
-        mt7921e_mcu_build_channel_width(ht_ch,sizeof(ht_ch),1U,6U,8U,2U)<0);
-    mt7921e_mcu_bss_config_t ht_bss={.bss_index=2U,.channel_band=2U,.primary_channel=36U,.center_channel=38U,.spatial_streams=2U};
+    check("HT40 channel switch",mt7921e_mcu_build_channel_switch(ht_ch,sizeof(ht_ch),&(mt7921e_mcu_channel_t){2U,36U,38U,MT7921E_WIDTH_40,2U,0U})==(int)sizeof(ht_ch) && ht_ch[0]==36U && ht_ch[1]==38U && ht_ch[2]==1U &&
+        mt7921e_mcu_build_channel_switch(ht_ch,sizeof(ht_ch),&(mt7921e_mcu_channel_t){2U,36U,40U,MT7921E_WIDTH_40,2U,0U})<0);
+    mt7921e_mcu_bss_config_t ht_bss={.bss_index=2U,.channel_band=2U,.primary_channel=36U,.center_channel=38U,.channel_width=MT7921E_WIDTH_40,.spatial_streams=2U};
     uint8_t rlm[MT7921E_MCU_RLM_SIZE];
     check("HT40 RLM width, streams and secondary channel",mt7921e_mcu_build_rlm(rlm,sizeof(rlm),&ht_bss)==20 && rlm[8]==36U && rlm[9]==38U && rlm[11]==1U && rlm[12]==2U && rlm[13]==3U && rlm[16]==1U);
     uint8_t wmm[]={0,0x50,0xf2,2,1,1,0,0,3,0xa4,0,0,0x27,0xa4,0,0,0x42,0x43,94,0,0x62,0x32,47,0};
@@ -633,6 +645,7 @@ int main(void) {
      * management frame. These validate the descriptor only, not radio TX.
      */
     uint8_t tx_mpdu[32];
+    const mt7921e_tx_info_t tx_info = {.wlan_index=0x12U,.own_mac_index=1U};
     uint8_t txd[MT7921E_TXD_SIZE];
     memset(tx_mpdu, 0, sizeof(tx_mpdu));
     tx_mpdu[0] = 0x08; tx_mpdu[1] = 0x01; /* Data, ToDS */
@@ -642,9 +655,8 @@ int main(void) {
     tx_mpdu[28] = 0x00; tx_mpdu[29] = 0x00;
     tx_mpdu[30] = 0x88; tx_mpdu[31] = 0x8e;
     int tx_data_ok =
-        mt7921e_txwi_build_80211(txd, tx_mpdu, sizeof(tx_mpdu),
-                                 0x12U, 1U, 0U, 0) == 0 &&
-        read_le32(&txd[0]) == 0x00000040U &&
+        mt7921e_txwi_build(txd, tx_mpdu, sizeof(tx_mpdu), &tx_info) == 0 &&
+        read_le32(&txd[0]) == 0x02000040U &&
         read_le32(&txd[4]) == 0x81026012U &&
         read_le32(&txd[8]) == 0x00000020U &&
         read_le32(&txd[12]) == 0x00007800U &&
@@ -658,8 +670,8 @@ int main(void) {
     tx_mpdu[0] = 0x00; tx_mpdu[1] = 0x00; /* management/authentication */
     tx_mpdu[4] = 0x02; /* unicast receiver */
     int tx_mgmt_ok =
-        mt7921e_txwi_build_80211(txd, tx_mpdu, 24U,
-                                 0x12U, 1U, 0x40U, 0) == 0 &&
+        mt7921e_txwi_build(txd, tx_mpdu, 24U,
+            &(mt7921e_tx_info_t){.wlan_index=0x12U,.own_mac_index=1U,.fixed_rate=0x40U}) == 0 &&
         read_le32(&txd[0]) == 0x20000038U &&
         read_le32(&txd[4]) == 0x81026012U &&
         read_le32(&txd[8]) == 0x80002000U &&
@@ -669,8 +681,7 @@ int main(void) {
 
     tx_mpdu[0] = 0x08; tx_mpdu[1] = 0x00; /* data without ToDS */
     int reject_non_eapol =
-        mt7921e_txwi_build_80211(txd, tx_mpdu, sizeof(tx_mpdu),
-                                 0x12U, 1U, 0U, 0) < 0;
+        mt7921e_txwi_build(txd, tx_mpdu, sizeof(tx_mpdu), &tx_info) < 0;
     check("MT7921 TXD builder rejects non-EAPOL data", reject_non_eapol);
 
     /* Protected data uses firmware WTBL CCMP offload, not software ciphertext. */
@@ -681,9 +692,8 @@ int main(void) {
     memcpy(tx_mpdu+16U,"\x02\x66\x77\x88\x99\xaa",6U);
     tx_mpdu[24]=0x45U; tx_mpdu[25]=0x00U; /* plaintext IP payload */
     int protected_tx_ok =
-        mt7921e_txwi_build_protected_80211(txd,tx_mpdu,sizeof(tx_mpdu),
-                                            0x12U,1U)==0 &&
-        read_le32(&txd[0])==0x00000040U &&
+        mt7921e_txwi_build(txd,tx_mpdu,sizeof(tx_mpdu),&tx_info)==0 &&
+        read_le32(&txd[0])==0x02000040U &&
         read_le32(&txd[4])==0x81026012U &&
         read_le32(&txd[8])==0x00000020U &&
         read_le32(&txd[12])==0x00007802U;
@@ -691,16 +701,14 @@ int main(void) {
           protected_tx_ok);
     tx_mpdu[16]=0x01U; /* group destination in Address 3 */
     int protected_group_tx_ok =
-        mt7921e_txwi_build_protected_80211(txd,tx_mpdu,sizeof(tx_mpdu),
-                                            0x12U,1U)==0 &&
+        mt7921e_txwi_build(txd,tx_mpdu,sizeof(tx_mpdu),&tx_info)==0 &&
         read_le32(&txd[12])==0x00007802U;
     check("MT7921 TXD uses pairwise unicast to AP for a multicast destination",
           protected_group_tx_ok);
     tx_mpdu[1]=0x01U; /* clear Protected */
     int protected_tx_reject =
-        mt7921e_txwi_build_protected_80211(txd,tx_mpdu,sizeof(tx_mpdu),
-                                            0x12U,1U)<0;
-    check("MT7921 protected TX builder requires Protected frame control",
+        mt7921e_txwi_build(txd,tx_mpdu,sizeof(tx_mpdu),&tx_info)<0;
+    check("MT7921 protected TX builder refuses plain data",
           protected_tx_reject);
 
     /* Firmware resource allocation is atomic and stale handles cannot free reuse. */
@@ -900,29 +908,29 @@ int main(void) {
     m3_key.nonce = m3_packet + 17U;
     m3_key.mic = m3_packet + 81U;
     int m3_mic_build_ok = mt7921e_wpa2_eapol_mic(
-        m3_kck, m3_packet, sizeof(m3_packet), m3_packet + 81U) == 0;
+        &mt7921e_rsn_wpa2, m3_kck, m3_packet, sizeof(m3_packet), m3_packet + 81U) == 0;
     int m3_valid_ok = m3_mic_build_ok &&
-        mt7921e_wpa2_validate_message3(&m3_key, m3_kck, m3_packet + 17U, 10U) == 0;
+        mt7921e_wpa2_validate_message3(&mt7921e_rsn_wpa2, &m3_key, m3_kck, m3_packet + 17U, 10U) == 0;
     check("WPA2 M3 validates descriptor flags, replay counter and MIC", m3_valid_ok);
 
     m3_packet[81] ^= 0x80U;
     int m3_reject_bad_mic =
-        mt7921e_wpa2_validate_message3(&m3_key, m3_kck, m3_packet + 17U, 10U) < 0;
+        mt7921e_wpa2_validate_message3(&mt7921e_rsn_wpa2, &m3_key, m3_kck, m3_packet + 17U, 10U) < 0;
     m3_packet[81] ^= 0x80U;
     m3_key.replay_counter = 10U;
     int m3_reject_replay =
-        mt7921e_wpa2_validate_message3(&m3_key, m3_kck, m3_packet + 17U, 10U) < 0;
+        mt7921e_wpa2_validate_message3(&mt7921e_rsn_wpa2, &m3_key, m3_kck, m3_packet + 17U, 10U) < 0;
     m3_key.replay_counter = 11U;
     m3_key.key_info &= (uint16_t)~MT7921E_EAPOL_KEY_INFO_ENCRYPTED;
     int m3_reject_unencrypted =
-        mt7921e_wpa2_validate_message3(&m3_key, m3_kck, m3_packet + 17U, 10U) < 0;
+        mt7921e_wpa2_validate_message3(&mt7921e_rsn_wpa2, &m3_key, m3_kck, m3_packet + 17U, 10U) < 0;
     check("WPA2 M3 rejects bad MIC, stale replay and missing encrypted-data flag",
           m3_reject_bad_mic && m3_reject_replay && m3_reject_unencrypted);
     uint8_t wrong_anonce[32];
     memcpy(wrong_anonce, m3_packet + 17U, sizeof(wrong_anonce));
     wrong_anonce[0] ^= 1U;
     int m3_reject_wrong_anonce =
-        mt7921e_wpa2_validate_message3(&m3_key, m3_kck, wrong_anonce, 10U) < 0;
+        mt7921e_wpa2_validate_message3(&mt7921e_rsn_wpa2, &m3_key, m3_kck, wrong_anonce, 10U) < 0;
     mt7921e_crypto_wipe(wrong_anonce, sizeof(wrong_anonce));
     check("WPA2 M3 rejects ANonce that differs from accepted M1", m3_reject_wrong_anonce);
     mt7921e_crypto_wipe(m3_packet, sizeof(m3_packet));
@@ -931,7 +939,7 @@ int main(void) {
     /* WPA2 message 4 echoes M3 replay and authenticates an empty key-data body. */
     uint8_t m4_mpdu[MT7921E_WPA2_M4_MPDU_MAX];
     int m4_length = mt7921e_wpa2_build_message4(
-        m2_ptk, aa, spa, 12U, 7U, m4_mpdu, sizeof(m4_mpdu));
+        &mt7921e_rsn_wpa2, m2_ptk, aa, spa, 12U, 7U, m4_mpdu, sizeof(m4_mpdu));
     const uint8_t *m4_eapol = m4_mpdu +
         MT7921E_WPA2_80211_HEADER_SIZE + MT7921E_WPA2_LLC_HEADER_SIZE;
     uint8_t m4_mic[16], m4_copy[MT7921E_WPA2_M4_EAPOL_SIZE];
@@ -945,7 +953,7 @@ int main(void) {
         m4_eapol[6] == 0x0aU && m4_eapol[7] == 0U &&
         m4_eapol[8] == 0U && m4_eapol[97] == 0U &&
         m4_eapol[98] == 0U && m4_eapol[16] == 12U &&
-        mt7921e_wpa2_eapol_mic_verify(m2_ptk, m4_copy,
+        mt7921e_wpa2_eapol_mic_verify(&mt7921e_rsn_wpa2, m2_ptk, m4_copy,
                                       sizeof(m4_copy), m4_mic) == 0;
     check("WPA2 message 4 builder flags, replay, empty data and MIC", m4_ok);
     mt7921e_crypto_wipe(m4_mpdu, sizeof(m4_mpdu));
@@ -953,7 +961,8 @@ int main(void) {
 
     uint8_t channel_payload[MT7921E_MCU_CHANNEL_SWITCH_PAYLOAD_SIZE];
     int channel_length = mt7921e_mcu_build_channel_switch(
-        channel_payload, sizeof(channel_payload), 1U, 6U, 2U);
+        channel_payload, sizeof(channel_payload),
+        &(mt7921e_mcu_channel_t){1U, 6U, 6U, MT7921E_WIDTH_20, 2U, 0U});
     int channel_ok = channel_length == (int)sizeof(channel_payload) &&
         channel_payload[0] == 6U && channel_payload[1] == 6U &&
         channel_payload[2] == 0U && channel_payload[3] == 2U &&
@@ -963,10 +972,12 @@ int main(void) {
 
     memset(channel_payload, 0xa5, sizeof(channel_payload));
     int invalid_channel = mt7921e_mcu_build_channel_switch(
-        channel_payload, sizeof(channel_payload), 1U, 15U, 2U) < 0;
+        channel_payload, sizeof(channel_payload),
+        &(mt7921e_mcu_channel_t){1U, 15U, 15U, MT7921E_WIDTH_20, 2U, 0U}) < 0;
     check("MT7921E rejects invalid channel-switch band/channel", invalid_channel);
     int invalid_streams = mt7921e_mcu_build_channel_switch(
-        channel_payload, sizeof(channel_payload), 2U, 36U, 0U) < 0;
+        channel_payload, sizeof(channel_payload),
+        &(mt7921e_mcu_channel_t){2U, 36U, 36U, MT7921E_WIDTH_20, 0U, 0U}) < 0;
     check("MT7921E rejects zero channel-switch streams", invalid_streams);
 
     /* RFC 3610, packet vector 1: CCM-128 with an 8-byte authentication tag. */

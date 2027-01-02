@@ -20,15 +20,15 @@ static void put_le16(uint8_t *p, uint16_t v) {
     p[1]=(uint8_t)(v>>8);
 }
 
-int mt7921e_net_ethernet_to_mpdu_mode(
+int mt7921e_net_ethernet_to_mpdu(
     const void *ethernet, size_t ethernet_length,
     const uint8_t bssid[6], const uint8_t station[6],
-    uint8_t qos, uint16_t sequence, int protected_frame,
+    uint8_t qos, uint8_t tid, uint16_t sequence, int protected_frame,
     void *mpdu, size_t mpdu_capacity, size_t *mpdu_length) {
     static const uint8_t snap_prefix[6]={0xaa,0xaa,0x03,0x00,0x00,0x00};
     if(mpdu_length) *mpdu_length=0;
     if(!ethernet || !bssid || !station || !mpdu || !mpdu_length ||
-       (qos>1U) || (protected_frame!=0 && protected_frame!=1) || sequence>0x0fffU ||
+       (qos>1U) || tid>7U || (protected_frame!=0 && protected_frame!=1) || sequence>0x0fffU ||
        ethernet_length<MT7921E_NET_ETH_HEADER_SIZE ||
        ethernet_length>MT7921E_NET_ETH_HEADER_SIZE+1500U)
         return -1;
@@ -52,7 +52,7 @@ int mt7921e_net_ethernet_to_mpdu_mode(
     memcpy(out+16U,eth,6U);
     put_le16(out+22U,(uint16_t)(sequence<<4));
     if(qos)
-        put_le16(out+24U,0U);
+        put_le16(out+24U,tid);
 
     memcpy(out+hdr_len,snap_prefix,sizeof(snap_prefix));
     memcpy(out+hdr_len+6U,eth+12U,2U);
@@ -61,14 +61,6 @@ int mt7921e_net_ethernet_to_mpdu_mode(
                eth+MT7921E_NET_ETH_HEADER_SIZE,payload_len);
     *mpdu_length=total;
     return 0;
-}
-
-int mt7921e_net_ethernet_to_mpdu(
-    const void *ethernet, size_t ethernet_length,
-    const uint8_t bssid[6], const uint8_t station[6],
-    uint8_t qos, uint16_t sequence, void *mpdu, size_t mpdu_capacity, size_t *mpdu_length) {
-    return mt7921e_net_ethernet_to_mpdu_mode(ethernet,ethernet_length,bssid,station,
-        qos,sequence,1,mpdu,mpdu_capacity,mpdu_length);
 }
 
 int mt7921e_net_mpdu_to_ethernet(

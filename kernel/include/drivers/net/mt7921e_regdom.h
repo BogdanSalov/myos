@@ -17,6 +17,7 @@ size_t mt7921e_reg_channels(const char country[2], int band_5ghz,
                             mt7921e_reg_channel_t *out);
 int mt7921e_reg_channel(const char country[2], int band_5ghz,
                          mt7921e_scan_channel_t channel);
+/* For a channel on which a scan has heard the access point. */
 int mt7921e_reg_can_connect(const char country[2], int band_5ghz,
                              mt7921e_scan_channel_t channel);
 

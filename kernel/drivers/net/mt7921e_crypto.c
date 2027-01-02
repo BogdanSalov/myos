@@ -6,6 +6,8 @@
  */
 #include <types.h>
 #include <shared/string.h>
+#include <crypto/aes.h>
+#include <crypto/sha256.h>
 #include <drivers/net/mt7921e_crypto.h>
 #include <drivers/net/mt7921e_assoc.h>
 
@@ -224,14 +226,15 @@ int mt7921e_wpa2_derive_pmk(const void *passphrase, size_t passphrase_length,
  * min(AA, SPA) || max(AA, SPA) || min(ANonce, SNonce) || max(...).
  * The one-byte counter starts at zero as required by the WPA key expansion.
  */
-int mt7921e_wpa2_derive_ptk(const uint8_t pmk[MT7921E_WPA2_PMK_SIZE],
+int mt7921e_wpa2_derive_ptk(const mt7921e_rsn_t *rsn,
+                            const uint8_t pmk[MT7921E_WPA2_PMK_SIZE],
                             const uint8_t authenticator[6],
                             const uint8_t supplicant[6],
                             const uint8_t anonce[32],
                             const uint8_t snonce[32],
                             uint8_t ptk[MT7921E_WPA2_PTK_SIZE]) {
     static const uint8_t label[] = "Pairwise key expansion";
-    if(pmk == NULL || authenticator == NULL || supplicant == NULL ||
+    if(rsn == NULL || pmk == NULL || authenticator == NULL || supplicant == NULL ||
        anonce == NULL || snonce == NULL || ptk == NULL) {
         if(ptk)
             mt7921e_crypto_wipe(ptk, MT7921E_WPA2_PTK_SIZE);
@@ -254,6 +257,14 @@ int mt7921e_wpa2_derive_ptk(const uint8_t pmk[MT7921E_WPA2_PMK_SIZE],
     memcpy(context + 6, mac_second, 6);
     memcpy(context + 12, nonce_first, 32);
     memcpy(context + 44, nonce_second, 32);
+    if(rsn->akm != MT7921E_AKM_PSK) {
+        /* 384 bits: the length is a part of the input. */
+        memset(ptk, 0, MT7921E_WPA2_PTK_SIZE);
+        kdf_sha256(pmk, MT7921E_WPA2_PMK_SIZE, (const char *) label,
+                   context, sizeof(context), ptk, 48U);
+        mt7921e_crypto_wipe(context, sizeof(context));
+        return 0;
+    }
     memcpy(input, label, sizeof(label)); /* includes the required 0x00 */
     memcpy(input + sizeof(label), context, sizeof(context));
 
@@ -285,21 +296,27 @@ static void store_be16(uint8_t *p, uint16_t value) {
     p[1] = (uint8_t) value;
 }
 
+/* Key descriptor version: 2 HMAC-SHA1, 3 AES-CMAC, 0 whatever the AKM says. */
+uint16_t mt7921e_wpa2_key_version(const mt7921e_rsn_t *rsn) {
+    return rsn->akm == MT7921E_AKM_PSK ? 2U : rsn->akm == MT7921E_AKM_PSK_SHA256 ? 3U : 0U;
+}
+
 /*
- * Construct WPA2-PSK message 2 with descriptor version 2 (HMAC-SHA1-128).
+ * Construct message 2 with the descriptor version of the AKM.
  * Message 1 flag/replay validation is intentionally the station layer's job.
  */
 int mt7921e_wpa2_build_message2(
+    const mt7921e_rsn_t *rsn,
     const uint8_t pmk[MT7921E_WPA2_PMK_SIZE],
     const uint8_t authenticator[6], const uint8_t supplicant[6],
     const uint8_t anonce[32], const uint8_t snonce[32],
     uint64_t replay_counter,
-    uint8_t eapol[MT7921E_WPA2_EAPOL_M2_SIZE],
+    uint8_t eapol[MT7921E_WPA2_EAPOL_M2_MAX],
     uint8_t ptk[MT7921E_WPA2_PTK_SIZE]) {
-    if(pmk == NULL || authenticator == NULL || supplicant == NULL ||
+    if(rsn == NULL || rsn->ie_length > sizeof(rsn->ie) || pmk == NULL || authenticator == NULL || supplicant == NULL ||
        anonce == NULL || snonce == NULL || eapol == NULL || ptk == NULL) {
         if(eapol)
-            mt7921e_crypto_wipe(eapol, MT7921E_WPA2_EAPOL_M2_SIZE);
+            mt7921e_crypto_wipe(eapol, MT7921E_WPA2_EAPOL_M2_MAX);
         if(ptk)
             mt7921e_crypto_wipe(ptk, MT7921E_WPA2_PTK_SIZE);
         return -1;
@@ -321,54 +338,60 @@ int mt7921e_wpa2_build_message2(
        authenticator_bits == 0U || supplicant_bits == 0U ||
        (authenticator[0] & 1U) != 0U || (supplicant[0] & 1U) != 0U ||
        memcmp(authenticator, supplicant, 6U) == 0) {
-        mt7921e_crypto_wipe(eapol, MT7921E_WPA2_EAPOL_M2_SIZE);
+        mt7921e_crypto_wipe(eapol, MT7921E_WPA2_EAPOL_M2_MAX);
         mt7921e_crypto_wipe(ptk, MT7921E_WPA2_PTK_SIZE);
         return -1;
     }
 
-    if(mt7921e_wpa2_derive_ptk(pmk, authenticator, supplicant,
+    if(mt7921e_wpa2_derive_ptk(rsn, pmk, authenticator, supplicant,
                                anonce, snonce, ptk) < 0) {
-        mt7921e_crypto_wipe(eapol, MT7921E_WPA2_EAPOL_M2_SIZE);
+        mt7921e_crypto_wipe(eapol, MT7921E_WPA2_EAPOL_M2_MAX);
         mt7921e_crypto_wipe(ptk, MT7921E_WPA2_PTK_SIZE);
         return -1;
     }
 
-    memset(eapol, 0, MT7921E_WPA2_EAPOL_M2_SIZE);
+    size_t length = 99U + rsn->ie_length;
+    memset(eapol, 0, MT7921E_WPA2_EAPOL_M2_MAX);
     eapol[0] = 2U;
     eapol[1] = 3U;
-    store_be16(eapol + 2U, (uint16_t)(MT7921E_WPA2_EAPOL_M2_SIZE - 4U));
+    store_be16(eapol + 2U, (uint16_t)(length - 4U));
     uint8_t *body = eapol + 4U;
     body[0] = 2U;
-    store_be16(body + 1U, 0x010aU); /* descriptor v2 | pairwise | MIC */
+    store_be16(body + 1U, (uint16_t)(0x0108U | mt7921e_wpa2_key_version(rsn))); /* pairwise | MIC */
     store_be16(body + 3U, 0U);      /* RSN: Key Length is 0 in message 2 */
     store_be64(body + 5U, replay_counter);
     memcpy(body + 13U, snonce, 32U);
     /*
-     * Key Data = the RSNE of our association request. The authenticator
+     * Key Data = the RSNE (and RSNXE) of our association request. The authenticator
      * drops a message 2 without it (or with a different one), so the
      * handshake would stall in message 1 retries until it times out.
      */
-    store_be16(body + 93U, MT7921E_ASSOC_RSN_IE_SIZE);
-    memcpy(body + 95U, mt7921e_assoc_rsn_ie, MT7921E_ASSOC_RSN_IE_SIZE);
+    store_be16(body + 93U, rsn->ie_length);
+    memcpy(body + 95U, rsn->ie, rsn->ie_length);
 
-    if(mt7921e_wpa2_eapol_mic(ptk, eapol,
-                              MT7921E_WPA2_EAPOL_M2_SIZE,
+    if(mt7921e_wpa2_eapol_mic(rsn, ptk, eapol, length,
                               body + 77U) < 0) {
-        mt7921e_crypto_wipe(eapol, MT7921E_WPA2_EAPOL_M2_SIZE);
+        mt7921e_crypto_wipe(eapol, MT7921E_WPA2_EAPOL_M2_MAX);
         mt7921e_crypto_wipe(ptk, MT7921E_WPA2_PTK_SIZE);
         return -1;
     }
-    return (int) MT7921E_WPA2_EAPOL_M2_SIZE;
+    return (int) length;
 }
 
 
-int mt7921e_wpa2_eapol_mic(const uint8_t kck[MT7921E_WPA2_KCK_SIZE],
+int mt7921e_wpa2_eapol_mic(const mt7921e_rsn_t *rsn,
+                           const uint8_t kck[MT7921E_WPA2_KCK_SIZE],
                            const void *eapol, size_t eapol_length,
                            uint8_t mic[16]) {
-    if(kck == NULL || eapol == NULL || eapol_length == 0 || mic == NULL) {
+    if(rsn == NULL || kck == NULL || eapol == NULL || eapol_length == 0 || mic == NULL) {
         if(mic)
             mt7921e_crypto_wipe(mic, 16);
         return -1;
+    }
+    if(rsn->akm != MT7921E_AKM_PSK) {
+        const aes_cmac_part_t whole = { eapol, eapol_length };
+        aes128_cmac(kck, &whole, 1U, mic);
+        return 0;
     }
     uint8_t digest[SHA1_DIGEST_SIZE];
     hmac_sha1(kck, MT7921E_WPA2_KCK_SIZE, eapol, eapol_length, digest);
@@ -378,6 +401,7 @@ int mt7921e_wpa2_eapol_mic(const uint8_t kck[MT7921E_WPA2_KCK_SIZE],
 }
 
 int mt7921e_wpa2_eapol_mic_verify(
+    const mt7921e_rsn_t *rsn,
     const uint8_t kck[MT7921E_WPA2_KCK_SIZE], const void *eapol,
     size_t eapol_length, const uint8_t expected_mic[16]) {
     if(kck == NULL || eapol == NULL || eapol_length == 0 ||
@@ -385,7 +409,7 @@ int mt7921e_wpa2_eapol_mic_verify(
         return -1;
 
     uint8_t actual[16];
-    if(mt7921e_wpa2_eapol_mic(kck, eapol, eapol_length, actual) < 0)
+    if(mt7921e_wpa2_eapol_mic(rsn, kck, eapol, eapol_length, actual) < 0)
         return -1;
     uint8_t difference = 0;
     for(unsigned i = 0; i < sizeof(actual); i++)
@@ -394,120 +418,6 @@ int mt7921e_wpa2_eapol_mic_verify(
     return difference == 0 ? 0 : -1;
 }
 
-
-/* AES-128 inverse cipher used by RFC 3394 key unwrap. State is column-major. */
-static const uint8_t aes_sbox[256] = {
-    0x63U, 0x7cU, 0x77U, 0x7bU, 0xf2U, 0x6bU, 0x6fU, 0xc5U, 0x30U, 0x01U, 0x67U, 0x2bU, 0xfeU, 0xd7U, 0xabU, 0x76U,
-    0xcaU, 0x82U, 0xc9U, 0x7dU, 0xfaU, 0x59U, 0x47U, 0xf0U, 0xadU, 0xd4U, 0xa2U, 0xafU, 0x9cU, 0xa4U, 0x72U, 0xc0U,
-    0xb7U, 0xfdU, 0x93U, 0x26U, 0x36U, 0x3fU, 0xf7U, 0xccU, 0x34U, 0xa5U, 0xe5U, 0xf1U, 0x71U, 0xd8U, 0x31U, 0x15U,
-    0x04U, 0xc7U, 0x23U, 0xc3U, 0x18U, 0x96U, 0x05U, 0x9aU, 0x07U, 0x12U, 0x80U, 0xe2U, 0xebU, 0x27U, 0xb2U, 0x75U,
-    0x09U, 0x83U, 0x2cU, 0x1aU, 0x1bU, 0x6eU, 0x5aU, 0xa0U, 0x52U, 0x3bU, 0xd6U, 0xb3U, 0x29U, 0xe3U, 0x2fU, 0x84U,
-    0x53U, 0xd1U, 0x00U, 0xedU, 0x20U, 0xfcU, 0xb1U, 0x5bU, 0x6aU, 0xcbU, 0xbeU, 0x39U, 0x4aU, 0x4cU, 0x58U, 0xcfU,
-    0xd0U, 0xefU, 0xaaU, 0xfbU, 0x43U, 0x4dU, 0x33U, 0x85U, 0x45U, 0xf9U, 0x02U, 0x7fU, 0x50U, 0x3cU, 0x9fU, 0xa8U,
-    0x51U, 0xa3U, 0x40U, 0x8fU, 0x92U, 0x9dU, 0x38U, 0xf5U, 0xbcU, 0xb6U, 0xdaU, 0x21U, 0x10U, 0xffU, 0xf3U, 0xd2U,
-    0xcdU, 0x0cU, 0x13U, 0xecU, 0x5fU, 0x97U, 0x44U, 0x17U, 0xc4U, 0xa7U, 0x7eU, 0x3dU, 0x64U, 0x5dU, 0x19U, 0x73U,
-    0x60U, 0x81U, 0x4fU, 0xdcU, 0x22U, 0x2aU, 0x90U, 0x88U, 0x46U, 0xeeU, 0xb8U, 0x14U, 0xdeU, 0x5eU, 0x0bU, 0xdbU,
-    0xe0U, 0x32U, 0x3aU, 0x0aU, 0x49U, 0x06U, 0x24U, 0x5cU, 0xc2U, 0xd3U, 0xacU, 0x62U, 0x91U, 0x95U, 0xe4U, 0x79U,
-    0xe7U, 0xc8U, 0x37U, 0x6dU, 0x8dU, 0xd5U, 0x4eU, 0xa9U, 0x6cU, 0x56U, 0xf4U, 0xeaU, 0x65U, 0x7aU, 0xaeU, 0x08U,
-    0xbaU, 0x78U, 0x25U, 0x2eU, 0x1cU, 0xa6U, 0xb4U, 0xc6U, 0xe8U, 0xddU, 0x74U, 0x1fU, 0x4bU, 0xbdU, 0x8bU, 0x8aU,
-    0x70U, 0x3eU, 0xb5U, 0x66U, 0x48U, 0x03U, 0xf6U, 0x0eU, 0x61U, 0x35U, 0x57U, 0xb9U, 0x86U, 0xc1U, 0x1dU, 0x9eU,
-    0xe1U, 0xf8U, 0x98U, 0x11U, 0x69U, 0xd9U, 0x8eU, 0x94U, 0x9bU, 0x1eU, 0x87U, 0xe9U, 0xceU, 0x55U, 0x28U, 0xdfU,
-    0x8cU, 0xa1U, 0x89U, 0x0dU, 0xbfU, 0xe6U, 0x42U, 0x68U, 0x41U, 0x99U, 0x2dU, 0x0fU, 0xb0U, 0x54U, 0xbbU, 0x16U
-};
-static const uint8_t aes_inv_sbox[256] = {
-    0x52U, 0x09U, 0x6aU, 0xd5U, 0x30U, 0x36U, 0xa5U, 0x38U, 0xbfU, 0x40U, 0xa3U, 0x9eU, 0x81U, 0xf3U, 0xd7U, 0xfbU,
-    0x7cU, 0xe3U, 0x39U, 0x82U, 0x9bU, 0x2fU, 0xffU, 0x87U, 0x34U, 0x8eU, 0x43U, 0x44U, 0xc4U, 0xdeU, 0xe9U, 0xcbU,
-    0x54U, 0x7bU, 0x94U, 0x32U, 0xa6U, 0xc2U, 0x23U, 0x3dU, 0xeeU, 0x4cU, 0x95U, 0x0bU, 0x42U, 0xfaU, 0xc3U, 0x4eU,
-    0x08U, 0x2eU, 0xa1U, 0x66U, 0x28U, 0xd9U, 0x24U, 0xb2U, 0x76U, 0x5bU, 0xa2U, 0x49U, 0x6dU, 0x8bU, 0xd1U, 0x25U,
-    0x72U, 0xf8U, 0xf6U, 0x64U, 0x86U, 0x68U, 0x98U, 0x16U, 0xd4U, 0xa4U, 0x5cU, 0xccU, 0x5dU, 0x65U, 0xb6U, 0x92U,
-    0x6cU, 0x70U, 0x48U, 0x50U, 0xfdU, 0xedU, 0xb9U, 0xdaU, 0x5eU, 0x15U, 0x46U, 0x57U, 0xa7U, 0x8dU, 0x9dU, 0x84U,
-    0x90U, 0xd8U, 0xabU, 0x00U, 0x8cU, 0xbcU, 0xd3U, 0x0aU, 0xf7U, 0xe4U, 0x58U, 0x05U, 0xb8U, 0xb3U, 0x45U, 0x06U,
-    0xd0U, 0x2cU, 0x1eU, 0x8fU, 0xcaU, 0x3fU, 0x0fU, 0x02U, 0xc1U, 0xafU, 0xbdU, 0x03U, 0x01U, 0x13U, 0x8aU, 0x6bU,
-    0x3aU, 0x91U, 0x11U, 0x41U, 0x4fU, 0x67U, 0xdcU, 0xeaU, 0x97U, 0xf2U, 0xcfU, 0xceU, 0xf0U, 0xb4U, 0xe6U, 0x73U,
-    0x96U, 0xacU, 0x74U, 0x22U, 0xe7U, 0xadU, 0x35U, 0x85U, 0xe2U, 0xf9U, 0x37U, 0xe8U, 0x1cU, 0x75U, 0xdfU, 0x6eU,
-    0x47U, 0xf1U, 0x1aU, 0x71U, 0x1dU, 0x29U, 0xc5U, 0x89U, 0x6fU, 0xb7U, 0x62U, 0x0eU, 0xaaU, 0x18U, 0xbeU, 0x1bU,
-    0xfcU, 0x56U, 0x3eU, 0x4bU, 0xc6U, 0xd2U, 0x79U, 0x20U, 0x9aU, 0xdbU, 0xc0U, 0xfeU, 0x78U, 0xcdU, 0x5aU, 0xf4U,
-    0x1fU, 0xddU, 0xa8U, 0x33U, 0x88U, 0x07U, 0xc7U, 0x31U, 0xb1U, 0x12U, 0x10U, 0x59U, 0x27U, 0x80U, 0xecU, 0x5fU,
-    0x60U, 0x51U, 0x7fU, 0xa9U, 0x19U, 0xb5U, 0x4aU, 0x0dU, 0x2dU, 0xe5U, 0x7aU, 0x9fU, 0x93U, 0xc9U, 0x9cU, 0xefU,
-    0xa0U, 0xe0U, 0x3bU, 0x4dU, 0xaeU, 0x2aU, 0xf5U, 0xb0U, 0xc8U, 0xebU, 0xbbU, 0x3cU, 0x83U, 0x53U, 0x99U, 0x61U,
-    0x17U, 0x2bU, 0x04U, 0x7eU, 0xbaU, 0x77U, 0xd6U, 0x26U, 0xe1U, 0x69U, 0x14U, 0x63U, 0x55U, 0x21U, 0x0cU, 0x7dU
-};
-
-static uint8_t aes_gf_mul(uint8_t a, uint8_t b) {
-    uint8_t result = 0;
-    for(unsigned i = 0; i < 8U; i++) {
-        if(b & 1U) result ^= a;
-        uint8_t high = a & 0x80U;
-        a <<= 1;
-        if(high) a ^= 0x1bU;
-        b >>= 1;
-    }
-    return result;
-}
-
-static void aes128_expand_key(const uint8_t key[16], uint8_t round_keys[176]) {
-    static const uint8_t rcon[10] =
-        {1U,2U,4U,8U,16U,32U,64U,128U,27U,54U};
-    memcpy(round_keys, key, 16U);
-    unsigned generated = 16U, round = 0U;
-    uint8_t temp[4];
-    while(generated < 176U) {
-        memcpy(temp, round_keys + generated - 4U, 4U);
-        if((generated & 15U) == 0U) {
-            uint8_t first = temp[0];
-            temp[0] = aes_sbox[temp[1]] ^ rcon[round++];
-            temp[1] = aes_sbox[temp[2]];
-            temp[2] = aes_sbox[temp[3]];
-            temp[3] = aes_sbox[first];
-        }
-        for(unsigned i = 0; i < 4U; i++) {
-            round_keys[generated] = round_keys[generated - 16U] ^ temp[i];
-            generated++;
-        }
-    }
-    mt7921e_crypto_wipe(temp, sizeof(temp));
-}
-
-static void aes128_add_round_key(uint8_t state[16], const uint8_t *key) {
-    for(unsigned i = 0; i < 16U; i++) state[i] ^= key[i];
-}
-
-static void aes128_inv_shift_rows(uint8_t state[16]) {
-    uint8_t t;
-    t=state[1]; state[1]=state[13]; state[13]=state[9]; state[9]=state[5]; state[5]=t;
-    t=state[2]; state[2]=state[10]; state[10]=t;
-    t=state[6]; state[6]=state[14]; state[14]=t;
-    t=state[3]; state[3]=state[7]; state[7]=state[11]; state[11]=state[15]; state[15]=t;
-}
-
-static void aes128_inv_mix_columns(uint8_t state[16]) {
-    for(unsigned c = 0; c < 4U; c++) {
-        uint8_t *p = state + c * 4U;
-        uint8_t a=p[0], b=p[1], d=p[2], e=p[3];
-        p[0]=aes_gf_mul(a,14U)^aes_gf_mul(b,11U)^aes_gf_mul(d,13U)^aes_gf_mul(e,9U);
-        p[1]=aes_gf_mul(a,9U)^aes_gf_mul(b,14U)^aes_gf_mul(d,11U)^aes_gf_mul(e,13U);
-        p[2]=aes_gf_mul(a,13U)^aes_gf_mul(b,9U)^aes_gf_mul(d,14U)^aes_gf_mul(e,11U);
-        p[3]=aes_gf_mul(a,11U)^aes_gf_mul(b,13U)^aes_gf_mul(d,9U)^aes_gf_mul(e,14U);
-    }
-}
-
-static void aes128_decrypt_block(const uint8_t round_keys[176],
-                                 const uint8_t input[16], uint8_t output[16]) {
-    uint8_t state[16];
-    memcpy(state, input, sizeof(state));
-    aes128_add_round_key(state, round_keys + 160U);
-    for(int round = 9; round > 0; round--) {
-        aes128_inv_shift_rows(state);
-        for(unsigned i = 0; i < 16U; i++) state[i] = aes_inv_sbox[state[i]];
-        aes128_add_round_key(state, round_keys + (unsigned)round * 16U);
-        aes128_inv_mix_columns(state);
-    }
-    aes128_inv_shift_rows(state);
-    for(unsigned i = 0; i < 16U; i++) state[i] = aes_inv_sbox[state[i]];
-    aes128_add_round_key(state, round_keys);
-    memcpy(output, state, sizeof(state));
-    mt7921e_crypto_wipe(state, sizeof(state));
-}
 
 int mt7921e_aes128_key_unwrap(const uint8_t kek[16],
                               const void *wrapped, size_t wrapped_length,

@@ -23,6 +23,7 @@
 #define WLAN_EID_RSN           48U
 #define WLAN_EID_EXT_RATES      50U
 #define WLAN_EID_VENDOR       221U
+#define WLAN_EID_RSNXE        244U
 
 static spinlock_t bss_lock = SPINLOCK_INIT("mt7921e bss");
 static mt7921e_scan_result_t bss_table[MT7921E_BSS_TABLE_SIZE];
@@ -62,6 +63,7 @@ static void parse_security_suites(const uint8_t *data, size_t length,
         const uint8_t *suite = data + pos + (size_t) i * 4U;
         if(wpa2) {
             if(suite_is(suite, 0x00, 0x0f, 0xac, 2) ||
+               suite_is(suite, 0x00, 0x0f, 0xac, 6) ||
                suite_is(suite, 0x00, 0x0f, 0xac, 1))
                 *security |= MT7921E_SECURITY_WPA2;
             if(suite_is(suite, 0x00, 0x0f, 0xac, 8) ||
@@ -163,13 +165,11 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
                 result.channel = channel;
                 result.band = 1U;
             }
-        } else if(id == 45U || id == 61U) {
-            (void)mt7921e_ht_parse_ie(&result.ht,id,ie,ie_length);
         } else if(id == WLAN_EID_RSN) {
             if(rsn_seen)
                 return -1;
             rsn_seen = 1;
-            result.wpa2_psk_ccmp = mt7921e_rsn_supports_psk_ccmp(ie, ie_length);
+            mt7921e_rsn_parse(&result.rsn, id, ie, ie_length);
             result.security &= (uint8_t) ~MT7921E_SECURITY_WEP;
             parse_security_suites(ie, ie_length, 1, &result.security);
             if((result.security & (MT7921E_SECURITY_WPA2 |
@@ -190,8 +190,16 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
             if((result.security & MT7921E_SECURITY_WPA) == 0)
                 result.security |= MT7921E_SECURITY_UNKNOWN;
         }
+        else if(id == WLAN_EID_RSNXE)
+            mt7921e_rsn_parse(&result.rsn, id, ie, ie_length);
+        else
+            mt7921e_phy_parse(&result.phy, id, ie, ie_length);
         pos += ie_length;
     }
+    /* Beacons of 5 GHz have no DS element, the one of HT names the channel:
+     * with a wide channel a frame can be heard beside the primary one. */
+    if(result.band == 2U && result.phy.ht.primary_channel >= 36U)
+        result.channel = result.phy.ht.primary_channel;
     /* Legacy rates are needed for association, not for listing a BSS. */
     if(!ssid_seen)
         return -1;
@@ -246,12 +254,12 @@ int mt7921e_scan_rx_frame(const void *frame, size_t frame_length,
             bss_table[slot].channel = result.channel;
             bss_table[slot].band = result.band;
             bss_table[slot].security = result.security;
-            bss_table[slot].wpa2_psk_ccmp = result.wpa2_psk_ccmp;
+            bss_table[slot].rsn = result.rsn;
             bss_table[slot].beacon_interval = result.beacon_interval;
             bss_table[slot].dtim_period = result.dtim_period;
             bss_table[slot].capability = result.capability;
             bss_table[slot].qos = result.qos;
-            bss_table[slot].ht = result.ht;
+            bss_table[slot].phy = result.phy;
             bss_table[slot].supported_rates_length =
                 result.supported_rates_length;
             memcpy(bss_table[slot].supported_rates,

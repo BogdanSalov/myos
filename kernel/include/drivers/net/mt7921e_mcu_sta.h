@@ -35,7 +35,7 @@
 #define MT7921E_MCU_STA_REC_WTBL 13U
 #define MT7921E_MCU_WTBL_RESET_AND_SET 1U
 #define MT7921E_MCU_MUAR_BMC 0x0eU
-#define MT7921E_MCU_STA_REC_PAYLOAD_MAX 148U
+#define MT7921E_MCU_STA_REC_PAYLOAD_MAX 240U
 #define MT7921E_MCU_BMC_WTBL_PAYLOAD_SIZE 60U
 
 /* The resource manager supplies firmware-visible identifiers. */
@@ -52,7 +52,10 @@ typedef struct {
     uint8_t phy_mode;
     uint8_t phy_mode_ext;
     uint8_t link_index;
-    uint8_t channel_band,primary_channel,center_channel,spatial_streams;
+    uint8_t channel_band, primary_channel, center_channel, channel_width, spatial_streams;
+    uint8_t he;
+    uint8_t he_color;       /* BSS color; bit 7 as in the element: disabled */
+    uint16_t he_tx_mcs;
     uint16_t wlan_index; /* Interface WTBL entry; used for BMC TX and STA idx. */
     uint16_t beacon_interval;
     uint16_t non_ht_basic_phy;
@@ -68,8 +71,8 @@ typedef struct {
     uint8_t peer_address[6];
     uint8_t connection_state;
     uint8_t newly_created;
-    mt7921e_ht_info_t ht;
-    uint8_t band;
+    mt7921e_phy_info_t phy;    /* what both sides can (mt7921e_phy_negotiate) */
+    uint8_t band, width;
     uint8_t rcpi;
     uint16_t basic_rates;
     uint16_t legacy_rates;
@@ -103,6 +106,32 @@ int mt7921e_mcu_install_ccmp_key(uint8_t bss_index, uint16_t wlan_index,
 /* Send BSS_INFO_UPDATE / STA_REC_UPDATE and wait for firmware acknowledgement. */
 #define MT7921E_MCU_RLM_SIZE 20U
 int mt7921e_mcu_build_rlm(void *,size_t,const mt7921e_mcu_bss_config_t *);
+/* Only the channel of a connected BSS: after a switch or a change of width. */
+int mt7921e_mcu_set_bss_channel(const mt7921e_mcu_bss_config_t *config, uint32_t timeout_ms);
+#define MT7921E_MCU_BSS_HE_SIZE 28U
+int mt7921e_mcu_build_bss_he(void *output, size_t capacity, const mt7921e_mcu_bss_config_t *config);
+#define MT7921E_MCU_MU_EDCA_SIZE 72U
+int mt7921e_mcu_build_mu_edca(void *output, size_t capacity, uint8_t bss, uint8_t wmm,
+                              const mt7921e_mu_edca_t mu[4]);
+int mt7921e_mcu_set_mu_edca(uint8_t bss, uint8_t wmm, const mt7921e_mu_edca_t mu[4],
+                            uint32_t timeout_ms);
+
+/* One direction of a Block Ack agreement with the peer. */
+typedef struct {
+    uint8_t bss_index, omac_index;
+    uint16_t wlan_index;
+    uint8_t peer[6];
+    uint8_t tid;
+    uint8_t transmit;       /* we send the A-MPDUs */
+    uint8_t enable;
+    uint8_t amsdu;
+    uint16_t start, window;
+} mt7921e_mcu_ba_config_t;
+#define MT7921E_MCU_BA_MAX 48U
+/* record = 0: the hardware table (WTBL), 1: the station record. */
+int mt7921e_mcu_build_block_ack(void *output, size_t capacity,
+                                const mt7921e_mcu_ba_config_t *config, int record);
+int mt7921e_mcu_set_block_ack(const mt7921e_mcu_ba_config_t *config, uint32_t timeout_ms);
 #define MT7921E_MCU_EDCA_SIZE 44U
 int mt7921e_mcu_build_edca(void *,size_t,uint8_t,uint8_t,const mt7921e_edca_ac_t[4]);
 int mt7921e_mcu_set_edca(uint8_t bss,uint8_t wmm,const mt7921e_edca_ac_t ac[4],uint32_t timeout_ms);

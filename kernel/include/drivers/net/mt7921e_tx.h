@@ -12,30 +12,24 @@ void mt7921e_txp_build(uint8_t txp[MT7921E_TXP_SIZE], uint16_t token,
 
 #define MT7921E_TX_QUEUE_ALTX0 0x10U
 
-/*
- * Build an MT7921 Connac2 802.11 TXD for management frames or station-to-AP
- * EAPOL data frames. Other data payloads and control frames are rejected.
- *
- * wlan_index and own_mac_index come from validated firmware station/BSS
- * records; fixed_rate is the Connac2 MT_TX_RATE encoding (NSS/mode/index).
- * Management and multicast frames require a caller-selected fixed_rate.
- */
-int mt7921e_txwi_build_80211(uint8_t txd[MT7921E_TXD_SIZE],
-                             const void *mpdu, size_t mpdu_length,
-                             uint16_t wlan_index, uint8_t own_mac_index,
-                             uint16_t fixed_rate, int no_ack);
+/* What the frame itself doesn't say. */
+typedef struct {
+    uint16_t wlan_index;        /* station and BSS records of the firmware */
+    uint8_t own_mac_index;
+    uint8_t wmm;                /* WMM set of the BSS */
+    uint8_t open_network;       /* data may leave without encryption */
+    /* Connac2 MT_TX_RATE (NSS, mode, index) of management frames; data uses
+     * the rate control of the firmware. */
+    uint16_t fixed_rate;
+} mt7921e_tx_info_t;
 
 /*
- * Build a TXD for a station-to-AP plaintext data MPDU whose Protected bit is
- * set. The firmware-installed WTBL key performs CCMP insertion/encryption;
- * the caller must choose the pairwise or BMC WLAN index from the destination.
+ * The 32-byte descriptor of a management frame or of station-to-AP data. The
+ * Protected bit of the frame asks for CCMP by the hardware: the body stays
+ * plain here, without IV and MIC. -1: the frame is not allowed; above all
+ * plain data other than EAPOL outside of an open network.
  */
-int mt7921e_txwi_build_protected_80211(
-    uint8_t txd[MT7921E_TXD_SIZE], const void *mpdu, size_t mpdu_length,
-    uint16_t wlan_index, uint8_t own_mac_index);
-
-/* Unencrypted data for an explicitly open station association. */
-int mt7921e_txwi_build_open_80211(uint8_t txd[MT7921E_TXD_SIZE],
-    const void *mpdu, size_t mpdu_length, uint16_t wlan_index, uint8_t own_mac_index);
+int mt7921e_txwi_build(uint8_t txd[MT7921E_TXD_SIZE], const void *mpdu, size_t mpdu_length,
+                       const mt7921e_tx_info_t *info);
 
 #endif

@@ -1,256 +1,236 @@
+/*
+ * Building and parsing of the management frames of an association
+ * (mt7921e_assoc.h). No state is kept here; the join itself is in mt7921e.c.
+ */
 #include <types.h>
 #include <shared/string.h>
 #include <drivers/net/mt7921e_assoc.h>
-#define FC_AUTH 0x00b0U
-#define FC_ASSOC_REQ 0x0000U
-#define FC_ASSOC_RESP 0x0010U
-#define FC_PROBE_REQ 0x0040U
-#define FC_TYPE_SUBTYPE_MASK 0x00fcU
-#define FC_DS_PROTECTED 0x4300U
-#define HDR_LEN 24U
-static uint16_t rd16(const uint8_t *p){return (uint16_t)p[0]|((uint16_t)p[1]<<8);}
-static void wr16(uint8_t *p,uint16_t v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);}
-static int addresses_ok(const uint8_t *d,const uint8_t *s,const uint8_t *b){
- return d&&s&&b&&!(s[0]&1U)&&!(b[0]&1U);
-}
-static void header(uint8_t *p,uint16_t fc,const uint8_t *d,const uint8_t *s,
-                   const uint8_t *b,uint16_t seq){
- memset(p,0,HDR_LEN);wr16(p,fc);memcpy(p+4,d,6);memcpy(p+10,s,6);
- memcpy(p+16,b,6);wr16(p+22,(uint16_t)((seq&0x0fffU)<<4));
-}
-int mt7921e_auth_build_request(void *frame,size_t cap,
- const uint8_t dst[6],const uint8_t src[6],const uint8_t bssid[6],
- uint16_t seq){
- if(!frame||cap<30U||!addresses_ok(dst,src,bssid))return -1;
- uint8_t *p=frame;header(p,FC_AUTH,dst,src,bssid,seq);
- wr16(p+24,0U);wr16(p+26,1U);wr16(p+28,0U);return 30;
-}
-/*
- * Station RSNE: CCMP group + pairwise, PSK AKM. Message 2 must carry exactly
- * this element; the AP compares it with the association request.
- */
-const uint8_t mt7921e_assoc_rsn_ie[MT7921E_ASSOC_RSN_IE_SIZE]={
-    48,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0};
-#define rsn mt7921e_assoc_rsn_ie
 
-int mt7921e_ht_parse_ie(mt7921e_ht_info_t *ht,uint8_t id,const uint8_t *p,size_t n) {
- if(!ht||!p)return -1;
- if(id==45U){
-  if(n!=26U)return -1;
-  ht->capability=rd16(p);ht->ampdu=p[2]&31U;
-  memcpy(ht->mcs,p+3,10U);ht->present=1U;
- }else if(id==61U){
-  if(n!=22U)return -1;
-  ht->primary_channel=p[0];ht->operation=p[1];
- }else return 0;
- return 1;
+#define FC_ASSOC_REQUEST  0x0000U
+#define FC_ASSOC_RESPONSE 0x0010U
+#define FC_PROBE_REQUEST  0x0040U
+#define FC_AUTH           0x00b0U
+#define FC_DEAUTH         0x00c0U
+#define FC_ACTION         0x00d0U
+#define FC_TYPE_SUBTYPE   0x00fcU
+#define FC_PROTECTED      0x4000U
+#define FC_TO_FROM_DS     0x0300U
+#define HEADER_SIZE       24U
+
+#define CAPABILITY_PRIVACY  0x0010U
+#define CAPABILITY_SPECTRUM 0x0100U
+
+static uint16_t assoc_le16(const uint8_t *p) {
+    return (uint16_t) (p[0] | (uint16_t) p[1] << 8);
 }
-int mt7921e_ht_local_cap(uint8_t out[26],uint8_t streams,int rx_ldpc,int wide){
- if(!out||!streams||streams>2U)return -1;
- memset(out,0,26U);
- /* SMPS disabled, short GI, 3839-byte A-MSDU, no optional TX STBC. */
- uint16_t cap=0x000cU|MT7921E_HT_CAP_SGI20;
- if(rx_ldpc)cap|=MT7921E_HT_CAP_LDPC;
- if(wide)cap|=MT7921E_HT_CAP_40MHZ|MT7921E_HT_CAP_SGI40;
- wr16(out,cap);
- /* 8 KiB A-MPDU limit and 8 us minimum spacing; no BA session by default. */
- out[2]=6U<<2;
- for(uint8_t i=0;i<streams;i++)out[3U+i]=0xffU;
- out[15]=1U; /* TX MCS set defined, identical to RX. */
- return 0;
+
+static void assoc_put16(uint8_t *p, uint16_t value) {
+    p[0] = (uint8_t) value;
+    p[1] = (uint8_t) (value >> 8);
 }
-int mt7921e_ht_negotiate(mt7921e_ht_info_t *out,const mt7921e_ht_info_t *peer,
-                         uint8_t streams,int tx_ldpc,int wide){
- if(!out||!peer||!peer->present||!streams||streams>2U)return -1;
- mt7921e_ht_info_t result=*peer;
- if((peer->capability&0x000cU)==0U)streams=1U; /* static SMPS */
- for(unsigned i=streams;i<10U;i++)result.mcs[i]=0U;
- if(!result.mcs[0])return -1;
- result.capability&=0x000cU|MT7921E_HT_CAP_SGI20|MT7921E_HT_CAP_SGI40|
-                    MT7921E_HT_CAP_40MHZ|MT7921E_HT_CAP_LDPC;
- if(!tx_ldpc)result.capability&=(uint16_t)~MT7921E_HT_CAP_LDPC;
- if(!wide)result.capability&=(uint16_t)~(MT7921E_HT_CAP_40MHZ|MT7921E_HT_CAP_SGI40);
- *out=result;return 0;
-}
-int mt7921e_assoc_build_request_ht(void *frame,size_t cap,
- const uint8_t dst[6],const uint8_t src[6],const uint8_t bssid[6],
- uint16_t seq,const void *ssid,
- size_t ssid_len,const uint8_t *rates,size_t rates_len,uint16_t capability,
- uint16_t listen,uint8_t qos,const uint8_t *ht_cap){
- if(qos>1U||(ht_cap&&!qos)||!frame||!ssid||!ssid_len||ssid_len>32U||!rates||!rates_len||
-    rates_len>MT7921E_ASSOC_MAX_RATES||!addresses_ok(dst,src,bssid))return -1;
- size_t supported=rates_len>8U?8U:rates_len;
- size_t extended=rates_len-supported;
- size_t total=HDR_LEN+4U+2U+ssid_len+2U+supported+
-              (extended?2U+extended:0U)+((capability&0x0010U)?sizeof(rsn):0U)+(qos?9U:0U)+(ht_cap?28U:0U);
- if(total>cap)return -1;
- uint8_t *p=frame;header(p,FC_ASSOC_REQ,dst,src,bssid,seq);
- wr16(p+24,capability);wr16(p+26,listen);size_t o=28;
- p[o++]=0;p[o++]=(uint8_t)ssid_len;memcpy(p+o,ssid,ssid_len);o+=ssid_len;
- p[o++]=1;p[o++]=(uint8_t)supported;memcpy(p+o,rates,supported);o+=supported;
- if(extended){p[o++]=50;p[o++]=(uint8_t)extended;
-  memcpy(p+o,rates+supported,extended);o+=extended;}
- if(capability&0x0010U){memcpy(p+o,rsn,sizeof(rsn));o+=sizeof(rsn);}
- /* WMM Information IE: station supports QoS; no U-APSD requested. */
- if(qos){static const uint8_t wmm[]={221,7,0x00,0x50,0xf2,2,0,1,0};
-  memcpy(p+o,wmm,sizeof(wmm));o+=sizeof(wmm);}
- if(ht_cap){p[o++]=45U;p[o++]=26U;memcpy(p+o,ht_cap,26U);o+=26U;}
- return (int)o;
-}
-int mt7921e_assoc_build_request_qos(void *frame,size_t cap,
- const uint8_t dst[6],const uint8_t src[6],const uint8_t bssid[6],
- uint16_t seq,const void *ssid,size_t ssid_len,const uint8_t *rates,
- size_t rates_len,uint16_t capability,uint16_t listen,uint8_t qos){
- return mt7921e_assoc_build_request_ht(frame,cap,dst,src,bssid,seq,ssid,
-    ssid_len,rates,rates_len,capability,listen,qos,NULL);
-}
-int mt7921e_assoc_build_request(void *frame,size_t cap,
- const uint8_t dst[6],const uint8_t src[6],const uint8_t bssid[6],
- uint16_t seq,const void *ssid,size_t ssid_len,const uint8_t *rates,
- size_t rates_len,uint16_t capability,uint16_t listen){
- return mt7921e_assoc_build_request_qos(frame,cap,dst,src,bssid,seq,ssid,
-    ssid_len,rates,rates_len,capability,listen,0U);
-}
-/* Directed at the one access point: it answers with a unicast probe response. */
-int mt7921e_probe_build_request(void *frame, size_t cap,
-                                const uint8_t src[6], const uint8_t bssid[6],
-                                uint16_t seq, const void *ssid, size_t ssid_len,
-                                const uint8_t *rates, size_t rates_len) {
-    if(!frame || !ssid || !ssid_len || ssid_len > 32U || !rates || !rates_len ||
-       rates_len > MT7921E_ASSOC_MAX_RATES || !addresses_ok(bssid, src, bssid))
+
+static int header(uint8_t *p, size_t capacity, uint16_t control, const uint8_t *local,
+                  const uint8_t *bssid, uint16_t sequence) {
+    if(!p || !local || !bssid || (local[0] & 1U) || (bssid[0] & 1U) || capacity < HEADER_SIZE)
         return -1;
-    size_t supported = rates_len > 8U ? 8U : rates_len;
-    size_t extended = rates_len - supported;
-    if(HDR_LEN + 2U + ssid_len + 2U + supported + (extended ? 2U + extended : 0U) > cap)
+    memset(p, 0, HEADER_SIZE);
+    assoc_put16(p, control);
+    memcpy(p + 4, bssid, 6);
+    memcpy(p + 10, local, 6);
+    memcpy(p + 16, bssid, 6);
+    assoc_put16(p + 22, (uint16_t) ((sequence & 0x0fffU) << 4));
+    return 0;
+}
+
+static int response_header(const uint8_t *p, size_t length, uint16_t subtype,
+                           const uint8_t *local, const uint8_t *bssid) {
+    if(!p || !local || !bssid || length < HEADER_SIZE)
         return -1;
+    uint16_t control = assoc_le16(p);
+    if((control & FC_TYPE_SUBTYPE) != subtype || (control & (FC_PROTECTED | FC_TO_FROM_DS)) ||
+       memcmp(p + 4, local, 6) || memcmp(p + 10, bssid, 6) || memcmp(p + 16, bssid, 6))
+        return -1;
+    return 0;
+}
+
+static size_t put_element(uint8_t *p, size_t pos, uint8_t id, const void *body, size_t length) {
+    p[pos] = id;
+    p[pos + 1U] = (uint8_t) length;
+    memcpy(p + pos + 2U, body, length);
+    return pos + 2U + length;
+}
+
+/* SSID and rates, the start of association and probe requests. */
+static size_t put_ssid_rates(uint8_t *p, size_t pos, const void *ssid, size_t ssid_length,
+                             const uint8_t *rates, size_t rates_length) {
+    size_t supported = rates_length > 8U ? 8U : rates_length;
+    pos = put_element(p, pos, 0U, ssid, ssid_length);
+    pos = put_element(p, pos, 1U, rates, supported);
+    if(rates_length > supported)
+        pos = put_element(p, pos, 50U, rates + supported, rates_length - supported);
+    return pos;
+}
+
+int mt7921e_auth_build(void *frame, size_t capacity, const uint8_t local[6], const uint8_t bssid[6],
+                       uint16_t sequence, const mt7921e_auth_t *auth) {
     uint8_t *p = frame;
-    header(p, FC_PROBE_REQ, bssid, src, bssid, seq);
-    size_t o = HDR_LEN;
-    p[o++] = 0;
-    p[o++] = (uint8_t)ssid_len;
-    memcpy(p + o, ssid, ssid_len);
-    o += ssid_len;
-    p[o++] = 1;
-    p[o++] = (uint8_t)supported;
-    memcpy(p + o, rates, supported);
-    o += supported;
-    if(extended) {
-        p[o++] = 50;
-        p[o++] = (uint8_t)extended;
-        memcpy(p + o, rates + supported, extended);
-        o += extended;
-    }
-    return (int)o;
-}
-static int response_header(const uint8_t *p,size_t len,uint16_t subtype,
- const uint8_t *local,const uint8_t *bssid){
- if(!p||!local||!bssid||len<HDR_LEN||(local[0]&1U)||(bssid[0]&1U))return -1;
- uint16_t fc=rd16(p);
- if((fc&FC_TYPE_SUBTYPE_MASK)!=subtype||(fc&FC_DS_PROTECTED)||
-    memcmp(p+4,local,6)||memcmp(p+10,bssid,6)||
-    memcmp(p+16,bssid,6))return -1;
- return 0;
-}
-int mt7921e_auth_parse_response(const void *frame,size_t len,
- const uint8_t local[6],const uint8_t bssid[6],uint16_t *status){
- if(!frame||!status||len<30U)return -1;
- const uint8_t *p=frame;
- if(response_header(p,len,FC_AUTH,local,bssid)<0||rd16(p+24)!=0U||
-    rd16(p+26)!=2U)return -1;
- *status=rd16(p+28);return 0;
-}
-static int suite_is(const uint8_t *p, uint8_t type) {
-    static const uint8_t oui[3] = {0x00,0x0f,0xac};
-    return p[0]==oui[0] && p[1]==oui[1] && p[2]==oui[2] &&
-           p[3]==type;
+    if(capacity < HEADER_SIZE + 6U + auth->body_length ||
+       header(p, capacity, FC_AUTH, local, bssid, sequence) < 0)
+        return -1;
+    assoc_put16(p + 24, auth->algorithm);
+    assoc_put16(p + 26, auth->transaction);
+    assoc_put16(p + 28, auth->status);
+    if(auth->body_length)
+        memcpy(p + 30, auth->body, auth->body_length);
+    return (int) (30U + auth->body_length);
 }
 
-/* Validate RSN version, CCMP group/pairwise cipher and PSK AKM suites. */
-int mt7921e_rsn_supports_psk_ccmp(const uint8_t *p, size_t n) {
-    if(!p || n < 18U || rd16(p) != 1U || !suite_is(p+2,4U))
-        return 0;
-    size_t off=6U;
-    uint16_t pairwise=rd16(p+off); off+=2U;
-    if(pairwise==0U || (size_t)pairwise>(n-off)/4U)
-        return 0;
-    int ccmp=0;
-    for(uint16_t i=0;i<pairwise;i++,off+=4U)
-        if(suite_is(p+off,4U)) ccmp=1;
-    if(!ccmp || n-off<2U) return 0;
-    uint16_t akms=rd16(p+off); off+=2U;
-    if(akms==0U || (size_t)akms>(n-off)/4U) return 0;
-    int psk=0;
-    for(uint16_t i=0;i<akms;i++,off+=4U)
-        if(suite_is(p+off,2U)) psk=1;
-    if(!psk) return 0;
-    /* The station RSNE does not negotiate protected management frames.
-     * Do not select APs that require PMF (MFPR, RSN capabilities bit 6). */
-    if(off==n) return 1;
-    if(n-off<2U || (rd16(p+off) & (1U << 6))) return 0;
-    off+=2U;
-    if(off==n) return 1;
-    if(n-off<2U) return 0;
-    uint16_t pmkids=rd16(p+off); off+=2U;
-    if((size_t)pmkids>(n-off)/16U) return 0;
-    off+=(size_t)pmkids*16U;
-    if(off==n) return 1;
-    if(n-off!=4U) return 0;
-    return 1;
-}
-
-int mt7921e_wmm_parse(const uint8_t *ie,size_t length,mt7921e_edca_ac_t out[4]) {
-    static const uint8_t prefix[]={0,0x50,0xf2,2,1,1};
-    if(!ie||!out||length!=24U||memcmp(ie,prefix,6U))return -1;
-    mt7921e_edca_ac_t ac[4]={0};unsigned seen=0;
-    for(unsigned i=0;i<4;i++) {
-        const uint8_t *p=ie+8U+i*4U;
-        unsigned idx=(p[0]>>5)&3U,min=p[1]&15U,max=p[1]>>4;
-        if((seen&(1U<<idx))||min>max||(p[0]&15U)<2U)return -1;
-        seen|=1U<<idx;
-        ac[idx].aifsn=p[0]&15U;ac[idx].acm=!!(p[0]&16U);
-        ac[idx].cw_min=(uint16_t)((1U<<min)-1U);
-        ac[idx].cw_max=(uint16_t)((1U<<max)-1U);
-        ac[idx].txop=rd16(p+2U);
-    }
-    memcpy(out,ac,sizeof(ac));return 0;
-}
-
-int mt7921e_assoc_parse_response(const void *frame, size_t len,
-                                 const uint8_t local[6], const uint8_t bssid[6],
-                                 mt7921e_assoc_response_t *out) {
+int mt7921e_auth_parse(const void *frame, size_t length, const uint8_t local[6],
+                       const uint8_t bssid[6], mt7921e_auth_t *auth) {
     const uint8_t *p = frame;
-    if(!out || len < 30U ||
-       response_header(p, len, FC_ASSOC_RESP, local, bssid) < 0)
-        return MT7921E_ASSOC_BAD_HEADER;
+    if(length < 30U || response_header(p, length, FC_AUTH, local, bssid) < 0)
+        return -1;
+    *auth = (mt7921e_auth_t) { assoc_le16(p + 24), assoc_le16(p + 26), assoc_le16(p + 28),
+                               p + 30, length - 30U };
+    return 0;
+}
 
-    mt7921e_assoc_response_t r = {0};
-    r.capability = rd16(p + 24);
-    r.status_code = rd16(p + 26);
-    r.association_id = rd16(p + 28) & 0x3fffU;
-    if(!r.status_code && (!r.association_id || r.association_id > 2007U))
+int mt7921e_assoc_build_request(void *frame, size_t capacity, const mt7921e_assoc_request_t *r) {
+    /* Information element of WMM: no U-APSD. Extended channel switch is the
+     * only extended capability that the driver has. */
+    static const uint8_t wmm[] = { 0x00, 0x50, 0xf2, 2, 0, 1, 0 };
+    static const uint8_t extended[8] = { 0x04 };
+    static const uint8_t power[2] = { 0, 20 };      /* dBm */
+    uint8_t *p = frame;
+    if(!r->ssid || !r->ssid_length || r->ssid_length > 32U || !r->rates || !r->rates_length ||
+       r->rates_length > MT7921E_ASSOC_MAX_RATES || (r->phy_length && !r->qos) ||
+       r->channel_count > 64U)
+        return -1;
+    int spectrum = r->channel_count != 0U && (r->capability & CAPABILITY_SPECTRUM);
+    size_t most = HEADER_SIZE + 4U + 2U + 32U + 4U + MT7921E_ASSOC_MAX_RATES +
+                  (spectrum ? 6U + 2U * r->channel_count : 0U) +
+                  (r->rsn ? r->rsn->ie_length : 0U) + r->phy_length + 10U + 2U + sizeof(wmm);
+    if(most > capacity || header(p, capacity, FC_ASSOC_REQUEST, r->local, r->bssid, r->sequence) < 0)
+        return -1;
+    uint16_t capability = r->capability;
+    if(!spectrum)
+        capability &= (uint16_t) ~CAPABILITY_SPECTRUM;
+    if(r->rsn)
+        capability |= CAPABILITY_PRIVACY;
+    assoc_put16(p + 24, capability);
+    assoc_put16(p + 26, r->listen_interval);
+    size_t pos = put_ssid_rates(p, 28U, r->ssid, r->ssid_length, r->rates, r->rates_length);
+    if(spectrum) {
+        pos = put_element(p, pos, 33U, power, sizeof(power));
+        p[pos++] = 36U;
+        p[pos++] = (uint8_t) (2U * r->channel_count);
+        for(size_t i = 0; i < r->channel_count; i++) {
+            p[pos++] = r->channels[i];
+            p[pos++] = 1U;
+        }
+    }
+    if(r->rsn) {
+        memcpy(p + pos, r->rsn->ie, r->rsn->rsne_length);
+        pos += r->rsn->rsne_length;
+    }
+    if(r->phy_length) {
+        memcpy(p + pos, r->phy, r->phy_length);
+        pos += r->phy_length;
+        pos = put_element(p, pos, 127U, extended, sizeof(extended));
+    }
+    if(r->rsn && r->rsn->ie_length > r->rsn->rsne_length) {
+        memcpy(p + pos, r->rsn->ie + r->rsn->rsne_length, r->rsn->ie_length - r->rsn->rsne_length);
+        pos += r->rsn->ie_length - r->rsn->rsne_length;
+    }
+    if(r->qos)
+        pos = put_element(p, pos, 221U, wmm, sizeof(wmm));
+    return (int) pos;
+}
+
+/* Directed at the one access point: it answers with a unicast probe response. */
+int mt7921e_probe_build_request(void *frame, size_t capacity, const uint8_t source[6],
+                                const uint8_t bssid[6], uint16_t sequence,
+                                const void *ssid, size_t ssid_length,
+                                const uint8_t *rates, size_t rates_length) {
+    if(!ssid || !ssid_length || ssid_length > 32U || !rates || !rates_length ||
+       rates_length > MT7921E_ASSOC_MAX_RATES ||
+       capacity < HEADER_SIZE + 2U + ssid_length + 4U + rates_length ||
+       header(frame, capacity, FC_PROBE_REQUEST, source, bssid, sequence) < 0)
+        return -1;
+    return (int) put_ssid_rates(frame, HEADER_SIZE, ssid, ssid_length, rates, rates_length);
+}
+
+int mt7921e_deauth_build(void *frame, size_t capacity, const uint8_t local[6], const uint8_t bssid[6],
+                         uint16_t sequence, uint16_t reason) {
+    if(capacity < MT7921E_DEAUTH_SIZE || header(frame, capacity, FC_DEAUTH, local, bssid, sequence) < 0)
+        return -1;
+    assoc_put16((uint8_t *) frame + 24, reason);
+    return (int) MT7921E_DEAUTH_SIZE;
+}
+
+int mt7921e_action_build(void *frame, size_t capacity, const uint8_t local[6], const uint8_t bssid[6],
+                         uint16_t sequence, int protect, const uint8_t *body, size_t length) {
+    if(capacity < HEADER_SIZE + length ||
+       header(frame, capacity, FC_ACTION | (protect ? FC_PROTECTED : 0U), local, bssid, sequence) < 0)
+        return -1;
+    memcpy((uint8_t *) frame + HEADER_SIZE, body, length);
+    return (int) (HEADER_SIZE + length);
+}
+
+int mt7921e_wmm_parse(const uint8_t *ie, size_t length, mt7921e_edca_ac_t out[4]) {
+    static const uint8_t prefix[] = { 0x00, 0x50, 0xf2, 2, 1, 1 };
+    if(!ie || !out || length != 24U || memcmp(ie, prefix, sizeof(prefix)))
+        return -1;
+    mt7921e_edca_ac_t ac[4] = { 0 };
+    unsigned seen = 0;
+    for(unsigned i = 0; i < 4U; i++) {
+        const uint8_t *p = ie + 8U + i * 4U;
+        unsigned index = (p[0] >> 5) & 3U, min = p[1] & 15U, max = p[1] >> 4;
+        if((seen & (1U << index)) || min > max || (p[0] & 15U) < 2U)
+            return -1;
+        seen |= 1U << index;
+        ac[index].aifsn = p[0] & 15U;
+        ac[index].acm = (p[0] & 16U) != 0;
+        ac[index].cw_min = (uint16_t) ((1U << min) - 1U);
+        ac[index].cw_max = (uint16_t) ((1U << max) - 1U);
+        ac[index].txop = assoc_le16(p + 2);
+    }
+    memcpy(out, ac, sizeof(ac));
+    return 0;
+}
+
+int mt7921e_assoc_parse_response(const void *frame, size_t length, const uint8_t local[6],
+                                 const uint8_t bssid[6], mt7921e_assoc_response_t *out) {
+    const uint8_t *p = frame;
+    if(!out || length < 30U || response_header(p, length, FC_ASSOC_RESPONSE, local, bssid) < 0)
+        return MT7921E_ASSOC_BAD_HEADER;
+    memset(out, 0, sizeof(*out));
+    out->capability = assoc_le16(p + 24);
+    out->status_code = assoc_le16(p + 26);
+    out->association_id = assoc_le16(p + 28) & 0x3fffU;
+    if(!out->status_code && (!out->association_id || out->association_id > 2007U))
         return MT7921E_ASSOC_BAD_AID;
 
-    /* A WPA2 AP need not repeat its advertised RSN IE in the response.
-     * Validate it when present. The join path checks the scanned BSS first. */
-    size_t offset = 30U;
-    while(offset < len) {
-        if(len - offset < 2U)
+    /* The response need not repeat the RSN element of the beacon. */
+    for(size_t pos = 30U; pos < length; ) {
+        if(length - pos < 2U || p[pos + 1U] > length - pos - 2U)
             return MT7921E_ASSOC_TRUNCATED_IE;
-        uint8_t id = p[offset++];
-        uint8_t size = p[offset++];
-        if(size > len - offset)
-            return MT7921E_ASSOC_TRUNCATED_IE;
+        uint8_t id = p[pos], size = p[pos + 1U];
+        const uint8_t *body = p + pos + 2U;
+        pos += 2U + size;
         if(id == 48U) {
-            if(r.has_rsn || !mt7921e_rsn_supports_psk_ccmp(p + offset, size))
+            mt7921e_rsn_info_t rsn = { 0 };
+            mt7921e_rsn_parse(&rsn, id, body, size);
+            if(out->has_rsn || !rsn.usable)
                 return MT7921E_ASSOC_BAD_RSN;
-            r.has_rsn = 1;
+            out->has_rsn = 1;
+        } else if(id == 56U && size == 5U && body[0] == 3U) {
+            out->comeback = assoc_le16(body + 1) | (uint32_t) assoc_le16(body + 3) << 16;
+        } else if(id == 221U && mt7921e_wmm_parse(body, size, out->edca) == 0) {
+            out->qos = 1;           /* accepted WMM, with all four categories */
+        } else {
+            mt7921e_phy_parse(&out->phy, id, body, size);
         }
-        if(id==221U && mt7921e_wmm_parse(p+offset,size,r.edca)==0)
-            r.qos = 1U; /* AP accepted WMM and returned all four ACs. */
-        if(id==45U||id==61U)
-            (void)mt7921e_ht_parse_ie(&r.ht,id,p+offset,size);
-        offset += size;
     }
-    *out = r;
     return 0;
 }

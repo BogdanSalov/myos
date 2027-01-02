@@ -7,7 +7,7 @@ uint64_t spin_lock_irqsave(spinlock_t *lock) { (void)lock; return 0; }
 void spin_unlock_irqrestore(spinlock_t *lock, uint64_t flags) { (void)lock; (void)flags; }
 
 int main(void) {
-    uint8_t packet[47] = {[3] = 2U << 3};
+    uint8_t packet[39] = {[3] = 2U << 3};
     const uint8_t *mpdu = packet;
     size_t length = 99U;
     int8_t rssi;

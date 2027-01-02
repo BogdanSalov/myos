@@ -1,37 +1,64 @@
 #ifndef DRIVERS_NET_MT7921E_ASSOC_H
 #define DRIVERS_NET_MT7921E_ASSOC_H
+
 #include <types.h>
+#include <drivers/net/mt7921e_phy.h>
+#include <drivers/net/mt7921e_rsn.h>
+
+/* Management frames of an association: authentication, association, the probe
+ * of a silent access point, leaving it, and SA Query of protected networks. */
 #define MT7921E_ASSOC_MAX_RATES 16U
-#define MT7921E_ASSOC_RSN_IE_SIZE 22U
-#define MT7921E_HT_CAP_SIZE 26U
-#define MT7921E_HT_MCS_MASK_SIZE 10U
-#define MT7921E_HT_CAP_LDPC 0x0001U
-#define MT7921E_HT_CAP_40MHZ 0x0002U
-#define MT7921E_HT_CAP_SGI20 0x0020U
-#define MT7921E_HT_CAP_SGI40 0x0040U
+/* Everything of an association request, with a long SSID and HE. */
+#define MT7921E_ASSOC_REQUEST_MAX 320U
+
+enum { MT7921E_AUTH_OPEN = 0, MT7921E_AUTH_SAE = 3 };
+
+enum {      /* status codes that the join handles */
+    MT7921E_STATUS_OK = 0,
+    MT7921E_STATUS_TRY_LATER = 30,
+    MT7921E_STATUS_TOKEN_NEEDED = 76,
+    MT7921E_STATUS_SAE_H2E = 126,
+};
+
+#define MT7921E_REASON_LEAVING 3U
 
 typedef struct {
-    uint8_t present;
-    uint16_t capability;
-    uint8_t ampdu;
-    uint8_t mcs[MT7921E_HT_MCS_MASK_SIZE];
-    uint8_t primary_channel;
-    uint8_t operation;
-} mt7921e_ht_info_t;
-/* Parse HT IEs (45 and 61); invalid lengths are ignored by callers. */
-int mt7921e_ht_parse_ie(mt7921e_ht_info_t *,uint8_t,const uint8_t *,size_t);
-/* Build local, conservative HT capability body. Zero means unsupported. */
-int mt7921e_ht_local_cap(uint8_t out[MT7921E_HT_CAP_SIZE],uint8_t streams,int rx_ldpc,int wide);
-/* Intersect AP MCS and station streams; restrict unsupported capabilities. */
-int mt7921e_ht_negotiate(mt7921e_ht_info_t *out,const mt7921e_ht_info_t *peer,
-                         uint8_t streams,int tx_ldpc,int wide);
-/* The RSNE sent in the association request and in EAPOL message 2. */
-extern const uint8_t mt7921e_assoc_rsn_ie[MT7921E_ASSOC_RSN_IE_SIZE];
-typedef struct {
-    uint16_t cw_min,cw_max,txop;
-    uint8_t aifsn,acm;
+    uint16_t cw_min, cw_max, txop;
+    uint8_t aifsn, acm;
 } mt7921e_edca_ac_t;
-int mt7921e_wmm_parse(const uint8_t *ie,size_t length,mt7921e_edca_ac_t out[4]);
+
+int mt7921e_wmm_parse(const uint8_t *ie, size_t length, mt7921e_edca_ac_t out[4]);
+
+/* An authentication frame; body = what follows the status code (SAE). */
+typedef struct {
+    uint16_t algorithm, transaction, status;
+    const uint8_t *body;
+    size_t body_length;
+} mt7921e_auth_t;
+
+int mt7921e_auth_build(void *frame, size_t capacity, const uint8_t local[6], const uint8_t bssid[6],
+                       uint16_t sequence, const mt7921e_auth_t *auth);
+int mt7921e_auth_parse(const void *frame, size_t length, const uint8_t local[6],
+                       const uint8_t bssid[6], mt7921e_auth_t *auth);
+
+typedef struct {
+    const uint8_t *local, *bssid;
+    uint16_t sequence;
+    const void *ssid;
+    size_t ssid_length;
+    const uint8_t *rates;
+    size_t rates_length;
+    uint16_t capability, listen_interval;
+    const mt7921e_rsn_t *rsn;       /* NULL for an open network */
+    uint8_t qos;
+    const uint8_t *phy;             /* HT, VHT and HE elements */
+    size_t phy_length;
+    /* Channels for the spectrum management of 5 GHz; may be NULL. */
+    const uint8_t *channels;
+    size_t channel_count;
+} mt7921e_assoc_request_t;
+
+int mt7921e_assoc_build_request(void *frame, size_t capacity, const mt7921e_assoc_request_t *request);
 
 typedef struct {
     uint16_t capability;
@@ -39,47 +66,11 @@ typedef struct {
     uint16_t status_code;
     uint8_t has_rsn;
     uint8_t qos;
-    mt7921e_ht_info_t ht;
+    uint32_t comeback;              /* with status 30: try again after so many TU */
+    mt7921e_phy_info_t phy;
     mt7921e_edca_ac_t edca[4];
 } mt7921e_assoc_response_t;
-int mt7921e_auth_build_request(void *frame, size_t capacity,
-                               const uint8_t destination[6],
-                               const uint8_t source[6],
-                               const uint8_t bssid[6],
-                               uint16_t sequence_number);
-int mt7921e_assoc_build_request(void *frame, size_t capacity,
-                                const uint8_t destination[6],
-                                const uint8_t source[6],
-                                const uint8_t bssid[6],
-                                uint16_t sequence_number,
-                                const void *ssid, size_t ssid_length,
-                                const uint8_t *rates, size_t rates_length,
-                                uint16_t capability, uint16_t listen_interval);
-int mt7921e_assoc_build_request_ht(void *frame,size_t capacity,
-    const uint8_t destination[6],const uint8_t source[6],const uint8_t bssid[6],
-    uint16_t sequence_number,const void *ssid,size_t ssid_length,
-    const uint8_t *rates,size_t rates_length,uint16_t capability,
-    uint16_t listen_interval,uint8_t qos,const uint8_t *ht_cap);
-int mt7921e_assoc_build_request_qos(void *frame, size_t capacity,
-                                const uint8_t destination[6],
-                                const uint8_t source[6],
-                                const uint8_t bssid[6], uint16_t sequence_number,
-                                const void *ssid, size_t ssid_length,
-                                const uint8_t *rates, size_t rates_length,
-                                uint16_t capability, uint16_t listen_interval,
-                                uint8_t qos);
-int mt7921e_probe_build_request(void *frame, size_t capacity,
-                                const uint8_t source[6],
-                                const uint8_t bssid[6],
-                                uint16_t sequence_number,
-                                const void *ssid, size_t ssid_length,
-                                const uint8_t *rates, size_t rates_length);
-int mt7921e_auth_parse_response(const void *frame, size_t frame_length,
-                                const uint8_t local[6],
-                                const uint8_t bssid[6],
-                                uint16_t *status_code);
-/* RSN element body, excluding the element ID and length. */
-int mt7921e_rsn_supports_psk_ccmp(const uint8_t *body, size_t length);
+
 enum mt7921e_assoc_error {
     MT7921E_ASSOC_BAD_HEADER = -1,
     MT7921E_ASSOC_TRUNCATED_IE = -2,
@@ -87,8 +78,19 @@ enum mt7921e_assoc_error {
     MT7921E_ASSOC_BAD_AID = -4,
 };
 
-int mt7921e_assoc_parse_response(const void *frame, size_t frame_length,
-                                 const uint8_t local[6],
-                                 const uint8_t bssid[6],
-                                 mt7921e_assoc_response_t *response);
+int mt7921e_assoc_parse_response(const void *frame, size_t length, const uint8_t local[6],
+                                 const uint8_t bssid[6], mt7921e_assoc_response_t *response);
+
+int mt7921e_probe_build_request(void *frame, size_t capacity, const uint8_t source[6],
+                                const uint8_t bssid[6], uint16_t sequence,
+                                const void *ssid, size_t ssid_length,
+                                const uint8_t *rates, size_t rates_length);
+
+#define MT7921E_DEAUTH_SIZE 26U
+int mt7921e_deauth_build(void *frame, size_t capacity, const uint8_t local[6], const uint8_t bssid[6],
+                         uint16_t sequence, uint16_t reason);
+/* An action frame to the access point; the Protected bit is set if asked. */
+int mt7921e_action_build(void *frame, size_t capacity, const uint8_t local[6], const uint8_t bssid[6],
+                         uint16_t sequence, int protect, const uint8_t *body, size_t length);
+
 #endif

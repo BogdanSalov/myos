@@ -8,21 +8,14 @@
 #define MT7921E_NET_80211_HEADER_SIZE 26U
 
 /*
- * Convert an Ethernet-II frame into a station-to-AP 802.11 MPDU.
- * The result has the Protected bit set; the caller must submit it through
- * the MT7921E hardware-key CCMP path. seq is the 12-bit 802.11 sequence.
+ * Convert an Ethernet-II frame into a station-to-AP 802.11 MPDU. The Protected
+ * bit asks the hardware for CCMP; without it is only an open association. tid
+ * goes into the QoS control field; sequence is the 12-bit 802.11 number.
  */
 int mt7921e_net_ethernet_to_mpdu(
     const void *ethernet, size_t ethernet_length,
     const uint8_t bssid[6], const uint8_t station[6],
-    uint8_t qos, uint16_t sequence,
-    void *mpdu, size_t mpdu_capacity, size_t *mpdu_length);
-
-/* Select Protected explicitly; zero is only for an open association. */
-int mt7921e_net_ethernet_to_mpdu_mode(
-    const void *ethernet, size_t ethernet_length,
-    const uint8_t bssid[6], const uint8_t station[6],
-    uint8_t qos, uint16_t sequence, int protected_frame,
+    uint8_t qos, uint8_t tid, uint16_t sequence, int protected_frame,
     void *mpdu, size_t mpdu_capacity, size_t *mpdu_length);
 
 /*
