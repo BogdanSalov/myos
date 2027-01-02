@@ -103,17 +103,32 @@ static int bus_set_dma(void *node, int on) {
     return pci_stop_dma_checked(node) ? -EIO : 0;
 }
 
-/* Restricted initial scope: PCIe endpoint, no multifunction siblings,
- * no requester alias, no ATS/PRI/PASID/SR-IOV/ARI capabilities.
- * This is intended for trusted userspace drivers, not device assignment. */
+/* An address translation service, page requests or PASIDs the firmware left on:
+ * the domain of a kernel driver has neither, and the device is stopped here. */
+static int ats_off(pci_dev_t *d,unsigned reg,unsigned bit,unsigned id) {
+    uint16_t ctl=pci_config_read16(d->segment,d->bus,d->dev,d->func,reg);
+    if(ctl==0xffff) return -EIO;
+    if(!(ctl&bit)) return 0;
+    pci_config_write16(d->segment,d->bus,d->dev,d->func,reg,ctl&~bit);
+    ctl=pci_config_read16(d->segment,d->bus,d->dev,d->func,reg);
+    printk(KERN_INFO "iommu: %04x:%02x:%02x.%x capability 0x%x was on, now %s\n",
+        d->segment,d->bus,d->dev,d->func,id,(ctl&bit)?"still on":"off");
+    return (ctl&bit)?-ENOSYS:0;
+}
+
+/* A driver in user space: one function without multifunction siblings, no
+ * requester alias, no ATS/PRI/PASID/SR-IOV/ARI capabilities. It is trusted,
+ * this is not device assignment.
+ * A driver of the kernel (kernel_client): any function that sends its own
+ * requester ID. What is refused here gets direct DMA, which is worse. */
 static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int kernel_client) {
     *out = NULL;
     if(!iommu_translation_requested()) return 0;
     if(!iommu_translation_available() || !d->ecam || d->header_type ||
-       !pci_find_cap(d, 0x10) || (!kernel_client && (d->multifunction || d->func))) {
-        printk(KERN_INFO "iommu: %04x:%02x:%02x.%x attach prerequisites: unit=%d ECAM=%d header=%u PCIe=%u\n",
+       (!kernel_client && (d->multifunction || d->func))) {
+        printk(KERN_INFO "iommu: %04x:%02x:%02x.%x attach prerequisites: unit=%d ECAM=%d header=%u multifunction=%u\n",
             d->segment,d->bus,d->dev,d->func,iommu_translation_available(),!!d->ecam,
-            (unsigned)d->header_type,(unsigned)pci_find_cap(d,0x10));
+            (unsigned)d->header_type,(unsigned)d->multifunction);
         return -ENOSYS;
     }
     unsigned off = 0x100;
@@ -128,18 +143,16 @@ static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int kernel_c
         }
         unsigned id = h & 0xffff;
         if(id == 0x0f || id == 0x13 || id == 0x1b || id == 0x10 || id == 0x0e) {
-            if(!kernel_client || id==0x0e || id==0x10)return -ENOSYS;
-            /* ATS, PRI and PASID capability presence is harmless for this
-             * kernel client only if the corresponding enable bits are clear.
-             * Do not disable a firmware-owned enabled capability. */
-            unsigned delta=id==0x13?4:6;
-            if (off > 0xffeU - delta)
-                return -EINVAL;
-            uint16_t ctl=pci_config_read16(d->segment,d->bus,d->dev,d->func,off+delta);
-            if(ctl==0xffff || (ctl & (id==0x0f?0x8000U:1U))) {
-                printk(KERN_INFO "iommu: %04x:%02x:%02x.%x capability 0x%x active or unreadable control=0x%x\n",
-                    d->segment,d->bus,d->dev,d->func,id,(unsigned)ctl);
-                return -ENOSYS;
+            if(!kernel_client)return -ENOSYS;
+            /* The capabilities alone change nothing. ARI only numbers the
+             * functions; virtual functions would be requesters of their own. */
+            unsigned delta=id==0x13?4:id==0x10?8:6;
+            if(off > 0xffeU - delta) return -EINVAL;
+            if(id==0x10) {
+                if(pci_config_read16(d->segment,d->bus,d->dev,d->func,off+delta)&1) return -ENOSYS;
+            } else if(id!=0x0e) {
+                int on=ats_off(d,off+delta,id==0x0f?0x8000U:1U,id);
+                if(on) return on;
             }
         }
         unsigned next = h >> 20;
@@ -149,11 +162,10 @@ static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int kernel_c
     if(off) return -EINVAL;
     iommu_group_info_t group;
     int err = iommu_pci_group(d->segment,d->bus,d->dev,d->func,&group);
-    unsigned allowed=(iommu_reserved_requested()?IOMMU_GROUP_RESERVED:0u);
-    /* Kernel-owned GPU DMA is per requester, not a claim of isolation from
-     * PCI peers. Userspace/device assignment still requires singleton ACS
-     * groups. Alias, firmware policy and memory conflict flags remain fatal. */
-    if(kernel_client)allowed|=IOMMU_GROUP_NO_ACS;
+    /* DMA of the kernel is per requester, not a claim of isolation from PCI
+     * peers. Userspace/device assignment still requires singleton ACS groups. */
+    unsigned allowed=kernel_client?IOMMU_GROUP_TRUSTED:
+        IOMMU_GROUP_LEGACY_PCI|(iommu_reserved_requested()?IOMMU_GROUP_RESERVED:0u);
     if(err){
         printk(KERN_INFO "iommu: %04x:%02x:%02x.%x group lookup failed err=%d\n",d->segment,d->bus,d->dev,d->func,err);
         return err;
@@ -165,7 +177,8 @@ static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int kernel_c
         return -ENOSYS;
     }
     iommu_route_t r = group.route;
-    if(!iommu_translation_unit_available(r.unit) || r.requester != r.alias || r.firmware_flags || r.acpi_named){
+    if(!iommu_translation_unit_available(r.unit) || r.requester != r.alias ||
+       (!kernel_client && r.firmware_flags) || r.acpi_named){
         if(kernel_client)printk(KERN_INFO "iommu: kernel DMA route blocked unit=%u rid=%04x alias=%04x policy=0x%x named=%d\n",
             r.unit,r.requester,r.alias,(unsigned)r.firmware_flags,r.acpi_named);
         return -ENOSYS;
@@ -210,7 +223,7 @@ static int pci_iommu_attach_mode(pci_dev_t *d, iommu_domain_t **out,int kernel_c
     }
     iommu_domain_t *domain = iommu_domain_create(u->kind);
     if(!domain) return -ENOMEM;
-    err = iommu_domain_bind(domain, &r);
+    err = kernel_client ? iommu_domain_bind_trusted(domain, &r) : iommu_domain_bind(domain, &r);
     if(err && kernel_client)printk(KERN_WARNING "iommu: kernel DMA domain bind failed err=%d\n",err);
     if(err && iommu_domain_healthy(domain)) iommu_domain_destroy(domain);
     else *out = domain; /* on uncertain attach the caller must not release PCI ownership */
@@ -236,18 +249,38 @@ int pci_dma_prepare(pci_dev_t *d) {
         d->driver="dma-quarantine";
         return -EIO;
     }
-    int err=pci_iommu_attach_mode(d,&d->dma_domain,1);
+    int err=d->dma_refused?0:pci_iommu_attach_mode(d,&d->dma_domain,1);
     if(iommu_dma_strict() && !d->dma_domain && !err)err=-ENOSYS;
-    if(err && (iommu_dma_strict() || d->dma_domain || err!=-ENOSYS)) {
+    /* Without a published domain direct DMA still works, whatever the reason */
+    if(err && (iommu_dma_strict() || d->dma_domain)) {
         d->driver="dma-quarantine";
         return err;
     }
     d->dma_prepared=1;
     if(!d->dma_domain)printk(KERN_WARNING "iommu: %04x:%02x:%02x.%x direct DMA reason=%s err=%d\n",
-        d->segment,d->bus,d->dev,d->func,!iommu_translation_requested()?"disabled by policy":
+        d->segment,d->bus,d->dev,d->func,d->dma_refused?"didn't start with translation":!iommu_translation_requested()?"disabled by policy":
         !iommu_translation_available()?"no usable remapper":"requester rejected",err);
     printk(KERN_INFO "pci: %04x:%02x:%02x.%x DMA backend=%s\n",
            d->segment,d->bus,d->dev,d->func,d->dma_domain?"IOMMU":"direct");
+    return 0;
+}
+/* After a probe that failed with translated DMA: the device is stopped and
+ * returned to direct DMA, so that the driver can try once more. A disk that
+ * the firmware tables describe wrongly must not stop the system from starting.
+ * The old domain and its pages are never used again. */
+int pci_dma_fall_back(pci_dev_t *d) {
+    if(!d || !d->dma_domain || d->dma_refused || iommu_dma_strict()) return -EPERM;
+    if(pci_stop_dma_checked(d)) return -EIO;
+    pci_irq_detach_all(d);
+    iommu_poll_events(); /* what the unit refused goes to the log first */
+    int err=iommu_domain_abandon(d->dma_domain);
+    if(err) return err;
+    printk(KERN_WARNING "iommu: %04x:%02x:%02x.%x doesn't work with translated DMA, trying direct DMA\n",
+        d->segment,d->bus,d->dev,d->func);
+    d->dma_domain=NULL;
+    d->dma_prepared=0;
+    d->dma_refused=1;
+    d->driver=NULL;
     return 0;
 }
 void *pci_dma_alloc(pci_dev_t *d,size_t size,uint64_t mask,uint64_t *bus) {

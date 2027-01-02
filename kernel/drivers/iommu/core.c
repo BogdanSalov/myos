@@ -32,8 +32,8 @@ static uint64_t le64(const uint8_t *p) {
 }
 
 /* Coalesce alternative IVHD descriptions of the same IOMMU. */
-static int add(enum iommu_kind kind, uint64_t base, uint16_t seg,
-               uint16_t rid, uint8_t type, uint8_t flags, uint8_t host_disabled) {
+static int add(enum iommu_kind kind, uint64_t base, uint16_t seg, uint16_t rid,
+               uint8_t type, uint8_t flags, uint16_t capability, uint8_t host_disabled) {
     if(!base || (base & 4095) || base >= (1ULL << 52))
         return -1;
     for(unsigned i = 0; i < count; i++) {
@@ -47,6 +47,7 @@ static int add(enum iommu_kind kind, uint64_t base, uint16_t seg,
         if(type > u->type) {
             u->type = type;
             u->flags = flags;
+            u->capability = capability;
             u->host_disabled = host_disabled;
         }
         return 0;
@@ -55,9 +56,17 @@ static int add(enum iommu_kind kind, uint64_t base, uint16_t seg,
         return -1;
     units[count++] = (iommu_unit_t){
         .kind = kind, .base = base, .segment = seg, .requester = rid,
-        .type = type, .flags = flags, .host_disabled = host_disabled
+        .type = type, .flags = flags, .capability = capability, .host_disabled = host_disabled
     };
     return 0;
+}
+
+/* evidence: what the boot memory map says about the range (enum boot_dma_memory) */
+static void log_reserved(unsigned type, unsigned flags, unsigned rid, unsigned end, uint64_t base, uint64_t last) {
+    reserved_blocks++;
+    printk(KERN_INFO "iommu: reserved range type=0x%x flags=0x%x rid=%04x end=%04x 0x%lx-0x%lx evidence=%u\n",
+           type, flags, rid, end, base, last,
+           last < base ? BOOT_DMA_INVALID : (unsigned)boot_memory_dma_evidence(base, last - base + 1));
 }
 
 /* Both tables have a 48-byte fixed header. Unknown blocks are skipped only
@@ -75,21 +84,21 @@ static int parse(const acpi_table_t *t, enum iommu_kind kind) {
             return -1;
         if(kind == IOMMU_INTEL) {
             if(type == 0) { /* DRHD */
-                if(len < 16 || add(kind, le64(p + 8), le16(p + 6), 0, 0, p[4], 0))
+                if(len < 16 || add(kind, le64(p + 8), le16(p + 6), 0, 0, p[4], 0, 0))
                     return -1;
             } else if(type == 1) { /* RMRR */
                 if(len < 24 || le64(p + 8) > le64(p + 16))
                     return -1;
-                reserved_blocks++;
+                log_reserved(type, 0, 0, 0, le64(p + 8), le64(p + 16));
             }
         } else if(type == 0x10 || type == 0x11 || type == 0x40) {
             if(len < (type == 0x10 ? 24u : 40u) ||
-               add(kind, le64(p + 8), le16(p + 16), le16(p + 4), type, p[1], type != 0x10 && (p[20] & 1)))
+               add(kind, le64(p + 8), le16(p + 16), le16(p + 4), type, p[1], le16(p + 6), type != 0x10 && (p[20] & 1)))
                 return -1;
         } else if(type >= 0x20 && type <= 0x22) { /* IVMD */
             if(len < 32)
                 return -1;
-            reserved_blocks++;
+            log_reserved(type, p[1], le16(p + 4), le16(p + 6), le64(p + 16), le64(p + 16) + le64(p + 24) - 1);
         }
         off += len;
     }
@@ -136,12 +145,18 @@ void iommu_init(void) {
         printk(KERN_DEBUG "iommu: no remapping hardware described\n");
         return;
     }
-    /* Do not replace platform-requested DMA protection with pass-through. */
-    if(enable && ((dmar && ivrs) || (dmar && (dmar->data[37] & 4)) ||
-                  (ivrs && (!amd_segments_distinct() || reserved_blocks || (ivrs->data[36] & 2))))) {
-        printk(KERN_WARNING "iommu: pass-through not supported: mixed=%d DMAR-policy=%d AMD-shared-segment=%d IVMD=%u IVinfo=0x%x; probing only\n",
-               !!(dmar&&ivrs),!!(dmar&&(dmar->data[37]&4)),!!(ivrs&&!amd_segments_distinct()),
-               reserved_blocks,ivrs?(unsigned)ivrs->data[36]:0U);
+    /* The firmware's request for DMA protection (IVinfo DMA remap, DMAR opt-in)
+     * and its memory ranges (IVMD, RMRR) are no reason to leave the unit off:
+     * the first asks for translation, the second only have to be in the domain
+     * of the device they name. Until a driver attaches its device, the device
+     * passes through, ranges included. */
+    if(dmar || ivrs)
+        printk(KERN_INFO "iommu: firmware: DMA protection %s, %u reserved ranges\n",
+               (dmar && (dmar->data[37] & 4)) || (ivrs && (ivrs->data[36] & 2)) ? "requested" : "not requested",
+               reserved_blocks);
+    if(enable && ((dmar && ivrs) || (ivrs && !amd_segments_distinct()))) {
+        printk(KERN_WARNING "iommu: %s: not supported, probing only\n",
+               dmar && ivrs ? "both DMAR and IVRS" : "several AMD units in one PCI segment");
         enable = 0;
     }
     for(unsigned i = 0; i < count; i++) {
@@ -213,8 +228,7 @@ void iommu_start(void) {
         }
 }
 
-/* AMD supports independently described PCI segments, not shared segment
- * tables. IVMD and nontrivial IVHD policy remain conservative restrictions. */
+/* AMD supports independently described PCI segments, not shared segment tables. */
 int iommu_dma_strict(void) { return strict_requested; }
 int iommu_translation_requested(void) { return translate_requested; }
 int iommu_reserved_requested(void) { return translate_requested; }
@@ -224,7 +238,7 @@ int iommu_translation_unit_available(unsigned index) {
         return 0;
     if(u->kind == IOMMU_INTEL)
         return 1;
-    return amd_segments_distinct() && !reserved_blocks && !u->host_disabled &&
+    return amd_segments_distinct() && !u->host_disabled &&
            ((u->ecap >> 10) & 3) != 3;
 }
 int iommu_translation_available(void) {
