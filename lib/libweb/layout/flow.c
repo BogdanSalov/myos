@@ -607,7 +607,7 @@ static void extent(web_box_t *b,float *right,float *bottom){ /* of what is visib
         k=k->next;
     }
     b->scroll_w=r;b->scroll_h=d;
-    if(b->style->overflow_x!=CSS_OVERFLOW_VISIBLE&&!b->is_root){b->scroll_w=max_f(r,cr+b->padding[1]);b->scroll_h=max_f(d,cd+b->padding[2]);*right=b->w;*bottom=b->h;}
+    if(b->style->overflow_x!=CSS_OVERFLOW_VISIBLE&&!b->is_root&&!web_box_of_window(b)){b->scroll_w=max_f(r,cr+b->padding[1]);b->scroll_h=max_f(d,cd+b->padding[2]);*right=b->w;*bottom=b->h;}
     else{*right=max_f(b->w,r+bx);*bottom=max_f(b->h,d+by);}
     if(b->style->clip_path||b->style->clip){*right=b->w;*bottom=b->h;}
 }

@@ -44,6 +44,11 @@ int web_tree_rect(const web_tree_t *t,const lxb_dom_node_t *n,web_rect_t *out){
     return count>0;
 }
 /* For css_media_t.container: the nearest container around the node in an earlier tree. */
+int web_box_of_window(const web_box_t *b){
+    const web_box_t *u=b->parent;if(!u)return 0;
+    if(u->is_root)return b->node!=NULL;
+    return b->node&&b->node->local_name==LXB_TAG_BODY&&u->parent&&u->parent->is_root&&u->style->overflow_x==CSS_OVERFLOW_VISIBLE&&u->style->overflow_y==CSS_OVERFLOW_VISIBLE;
+}
 int web_tree_container(void *tree,const lxb_dom_node_t *n,const char *name,int axis,float *w,float *h){
     const web_tree_t *t=tree;if(!t)return 0;
     while((n=t->above?t->above(n):n->parent)&&n->type==LXB_DOM_NODE_TYPE_ELEMENT){
