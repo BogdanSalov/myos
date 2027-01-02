@@ -158,6 +158,11 @@ static int makes_bfc(const web_box_t *b){
         (s->overflow_x!=CSS_OVERFLOW_VISIBLE&&s->overflow_x!=CSS_OVERFLOW_CLIP)||(s->overflow_y!=CSS_OVERFLOW_VISIBLE&&s->overflow_y!=CSS_OVERFLOW_CLIP);
 }
 static int type_is(const lxb_dom_node_t *n,const char *word){size_t k;const char *v=css_attr(n,"type",&k);return v&&css_word(v,k,word);}
+int web_date_kind(const lxb_dom_node_t *n){
+    static const char *const names[]={"date","month","week","time","datetime-local"};
+    if(n->local_name==LXB_TAG_INPUT&&n->ns==LXB_NS_HTML)for(int i=0;i<5;i++)if(type_is(n,names[i]))return WEB_DATE_DATE+i;
+    return WEB_DATE_NONE;
+}
 static int control_of(const lxb_dom_node_t *n){
     switch(n->local_name){
     case LXB_TAG_INPUT:
@@ -167,7 +172,7 @@ static int control_of(const lxb_dom_node_t *n){
         if(type_is(n,"color"))return CONTROL_COLOR;
         if(type_is(n,"file"))return CONTROL_FILE;
         if(type_is(n,"submit")||type_is(n,"button")||type_is(n,"reset"))return CONTROL_BUTTON;
-        return type_is(n,"image")?CONTROL_NONE:CONTROL_TEXT;
+        return type_is(n,"image")?CONTROL_NONE:web_date_kind(n)?CONTROL_DATE:CONTROL_TEXT;
     case LXB_TAG_TEXTAREA:return CONTROL_TEXTAREA;
     case LXB_TAG_BUTTON:return CONTROL_BUTTON;
     case LXB_TAG_SELECT:{size_t k;const char *v=css_attr(n,"size",&k);return css_attr(n,"multiple",NULL)||(v&&atoi(v)>1)?CONTROL_LIST:CONTROL_SELECT;}
@@ -287,7 +292,7 @@ static void element(build_t *b,web_box_t *parent,const lxb_dom_node_t *n,const c
         if(x->inner==BOX_INLINE)x->inner=BOX_FLOW;
         if(x->control!=CONTROL_BUTTON&&x->control!=CONTROL_LIST){
             x->inner=BOX_REPLACED;x->bfc=1;
-            if(x->control==CONTROL_SELECT||x->control==CONTROL_FILE){size_t m;x->text=control_label(b,n,x->control,&m);x->length=(uint32_t)m;}
+            if(x->control==CONTROL_SELECT||x->control==CONTROL_FILE||x->control==CONTROL_DATE){size_t m;x->text=control_label(b,n,x->control,&m);x->length=(uint32_t)m;}
             if(x->control==CONTROL_TEXT||x->control==CONTROL_TEXTAREA)x->extra_style=css_styler_style(b->s,n,CSS_PE_PLACEHOLDER,s,NULL,0,&b->t->arena);
             goto out;
         }

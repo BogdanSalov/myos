@@ -79,6 +79,7 @@ enum {
     WEB_ASK_PROMPT,    /* text, value: what to start with; answer: ok and a text */
     WEB_ASK_FILES,     /* value: the accept attribute, flag: many; answer: paths with '\n' between them */
     WEB_ASK_SELECT,    /* text: lines of a list ("-": a heading, "!": not for choosing, "*": chosen, " " the others, then the label), x y w h: where; answer: the number of the line */
+    WEB_ASK_DATE,      /* text: "date", "week" or "month", then lines with the first and the last day (may be empty); value: the day now (2024-02-09), x y w h: where; answer: a day, "": none */
     WEB_ASK_MENU,      /* a menu at x, y; url: of a link, value: of a picture, text: selected text, flag: in a field */
     WEB_ASK_CLOSE      /* window.close() */
 };

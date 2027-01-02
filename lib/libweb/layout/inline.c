@@ -198,7 +198,7 @@ static void span_level(span_t *s,const level_t *l){
 }
 static float atom_baseline(const web_box_t *k){ /* from the top of the border box */
     if(k->inner==BOX_REPLACED){
-        if(k->control==CONTROL_TEXT||k->control==CONTROL_SELECT||k->control==CONTROL_FILE)return k->baseline>=0?k->baseline:k->h;
+        if(k->control==CONTROL_TEXT||k->control==CONTROL_SELECT||k->control==CONTROL_FILE||k->control==CONTROL_DATE)return k->baseline>=0?k->baseline:k->h;
         return k->control==CONTROL_CHECKBOX||k->control==CONTROL_RADIO?k->h:k->h+k->margin[2];
     }
     if(k->inner==BOX_FLOW){
@@ -208,7 +208,7 @@ static float atom_baseline(const web_box_t *k){ /* from the top of the border bo
     return k->baseline>=0?k->baseline:k->h+k->margin[2];
 }
 static void control_baseline(web_tree_t *t,web_box_t *k){
-    if(k->control!=CONTROL_TEXT&&k->control!=CONTROL_SELECT&&k->control!=CONTROL_FILE)return;
+    if(k->control!=CONTROL_TEXT&&k->control!=CONTROL_SELECT&&k->control!=CONTROL_FILE&&k->control!=CONTROL_DATE)return;
     metrics_t m=metrics(t,k->style);float in=k->h-box_vpad(k);k->baseline=content_y(k)+(in-m.a-m.d)/2+m.a;
 }
 static size_t fits(ifc_t *f,const seg_t *g,uint32_t start,float room,float *w){ /* letters of a word that fit; one at least */

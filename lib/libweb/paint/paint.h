@@ -37,6 +37,7 @@ typedef struct { const css_style_t *style; char *shown; web_field_line_t *lines;
 void web_field_layout(web_fonts_t *,const web_box_t *,const web_control_t *,web_field_text_t *);
 void web_field_text_free(web_field_text_t *);
 void web_field_place(web_fonts_t *,const web_field_text_t *,uint32_t at,float *x,float *y,unsigned *line); /* of the caret before a byte of the value */
+float web_date_width(web_fonts_t *,const css_style_t *,const char *text,uint32_t n); /* \1: one pixel */
 uint32_t web_field_at(web_fonts_t *,const web_field_text_t *,float x,float y); /* the nearest place for it */
 uint32_t web_field_in_line(web_fonts_t *,const web_field_text_t *,unsigned line,float x);
 

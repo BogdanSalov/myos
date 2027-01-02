@@ -564,6 +564,9 @@ FN(at_point){ /* elementsFromPoint: (root, x, y) */
 FN(focus_node){WEB_SCRIPT(c);NODE_ARG(0,k);web_page_t *q=page_of(k);web_page_update(q);if(web_focusable(q,k,0))web_page_focus(q,k,0);DONE(JS_UNDEFINED);}
 FN(blur_node){WEB_SCRIPT(c);NODE_ARG(0,k);web_page_t *q=page_of(k);if(q->focus==k)web_page_focus(q,NULL,0);DONE(JS_UNDEFINED);}
 FN(click_node){ME;if(!is_element(me)||web_field_disabled(me))return JS_UNDEFINED;web_click(p,me,0);DONE(JS_UNDEFINED);}
+FN(date_read){const char *v=JS_ToCString(c,ARG(1));if(!v)return JS_EXCEPTION;JSValue r=JS_NewFloat64(c,web_date_read((int)web_num(c,ARG(0),0),v));JS_FreeCString(c,v);return r;}
+FN(date_write){char *o=web_date_write((int)web_num(c,ARG(0),0),web_num(c,ARG(1),NAN));JSValue r=JS_NewString(c,o?o:"");free(o);return r;}
+FN(pick){WEB_SCRIPT(c);NODE_ARG(0,k);if(web_date_kind(k))web_date_pick(page_of(k),k);else web_control_activate(page_of(k),k);DONE(JS_UNDEFINED);}
 FN(find_text){WEB_SCRIPT(c);size_t z;const char *t=web_str(c,ARG(0),&z);if(!t)return JS_EXCEPTION;int k=web_page_find(s->page,t,(int)web_num(c,ARG(1),0));JS_FreeCString(c,t);DONE(JS_NewBool(c,k));}
 FN(field_command){WEB_SCRIPT(c);NODE_ARG(0,k);if(!web_field(k)||!web_field_editable(k))return JS_FALSE;size_t z;const char *t=web_str(c,ARG(2),&z);if(!t)return JS_EXCEPTION;web_field_command(page_of(k),k,(int)web_num(c,ARG(1),0),t);JS_FreeCString(c,t);DONE(JS_TRUE);}
 FN(active_node){WEB_SCRIPT(c);NODE_ARG(0,k);web_page_t *q=page_of(k);return web_wrap(c,q->focus?q->focus:web_page_body(q));}
@@ -608,7 +611,7 @@ static const JSCFunctionListEntry own[]={
     JS_CFUNC_DEF("token",4,token),JS_CFUNC_DEF("list",3,list_new),JS_CFUNC_DEF("listOf",0,list_of),JS_CFUNC_DEF("fragment",3,fragment_of),JS_CFUNC_DEF("doctype",3,create_doctype),JS_CFUNC_DEF("doctypeInfo",1,doctype_info),JS_CFUNC_DEF("newDocument",1,new_document),
     JS_CFUNC_DEF("attachShadow",1,attach_shadow),JS_CFUNC_DEF("top",2,top_layer),JS_CFUNC_DEF("slotOf",1,slot_of),JS_CFUNC_DEF("shadow",1,shadow_of),JS_CFUNC_DEF("host",1,host_of),JS_CFUNC_DEF("path",3,event_path),JS_CFUNC_DEF("proto",2,set_proto),JS_CFUNC_DEF("named",1,named_object),JS_CFUNC_DEF("svgNames",1,svg_names),JS_CFUNC_DEF("size",1,size_of_box),JS_CFUNC_DEF("seen",10,seen),JS_CFUNC_DEF("listen",2,listen),JS_CFUNC_DEF("watch",2,watch),JS_CFUNC_DEF("custom",2,custom),
     JS_CFUNC_DEF("rect",1,rect),JS_CFUNC_DEF("rects",1,rects),JS_CFUNC_DEF("textRects",3,text_rects),JS_CFUNC_DEF("offsetParent",1,offset_parent_of),JS_CFUNC_DEF("scrollTo",3,scroll_to),JS_CFUNC_DEF("reveal",2,reveal),JS_CFUNC_DEF("atPoint",3,at_point),
-    JS_CFUNC_DEF("focus",1,focus_node),JS_CFUNC_DEF("blur",1,blur_node),JS_CFUNC_DEF("active",1,active_node),JS_CFUNC_DEF("fieldCommand",3,field_command),JS_CFUNC_DEF("find",2,find_text),JS_CFUNC_DEF("visibleText",1,visible_text),JS_CFUNC_DEF("selection",0,get_selection),JS_CFUNC_DEF("select",4,set_selection),JS_CFUNC_DEF("selectedText",0,selected_text)};
+    JS_CFUNC_DEF("focus",1,focus_node),JS_CFUNC_DEF("blur",1,blur_node),JS_CFUNC_DEF("active",1,active_node),JS_CFUNC_DEF("fieldCommand",3,field_command),JS_CFUNC_DEF("find",2,find_text),JS_CFUNC_DEF("dateRead",2,date_read),JS_CFUNC_DEF("dateWrite",2,date_write),JS_CFUNC_DEF("pick",1,pick),JS_CFUNC_DEF("visibleText",1,visible_text),JS_CFUNC_DEF("selection",0,get_selection),JS_CFUNC_DEF("select",4,set_selection),JS_CFUNC_DEF("selectedText",0,selected_text)};
 static const JSCFunctionListEntry content_list[]={JS_CGETSET_DEF("content",get_content,NULL)};
 void web_add_dom(JSContext *c,JSValue to){
     WEB_LIST(c,to,own);

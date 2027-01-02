@@ -1,4 +1,4 @@
-LIBWEB_C := $(addprefix lib/libweb/,base/arena.c \
+LIBWEB_C := $(addprefix lib/libweb/,base/arena.c page/dates.c \
     $(addprefix style/,animate.c color.c mix.c props.c selector.c sheet.c styler.c syntax.c ua.c values.c) \
     $(addprefix layout/,build.c flex.c flow.c geometry.c grid.c inline.c table.c) \
     $(addprefix paint/,box.c filter.c paint.c path.c raster.c svg.c svgfilter.c text.c) \

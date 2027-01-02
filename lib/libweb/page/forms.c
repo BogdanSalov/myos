@@ -15,6 +15,7 @@ int web_field_kind(const web_node_t *n){
     case LXB_TAG_INPUT:{
         size_t k;const char *t=css_attr(n,"type",&k);if(!t)return CONTROL_TEXT;
         static const struct {const char *name;int kind;} types[]={{"checkbox",CONTROL_CHECKBOX},{"radio",CONTROL_RADIO},{"range",CONTROL_RANGE},{"color",CONTROL_COLOR},{"file",CONTROL_FILE},{"submit",CONTROL_BUTTON},{"button",CONTROL_BUTTON},{"reset",CONTROL_BUTTON},{"image",CONTROL_NONE},{"hidden",CONTROL_NONE}};
+        if(web_date_kind(n))return CONTROL_DATE;
         for(size_t i=0;i<sizeof(types)/sizeof(*types);i++)if(css_word(t,k,types[i].name))return types[i].kind;
         return CONTROL_TEXT;
     }
@@ -55,6 +56,7 @@ static char *clean(const web_node_t *n,char *v){ /* what the type allows */
     *o=0;int kind=web_field_kind(n);
     if(kind==CONTROL_RANGE){double lo=number_attr(n,"min",0),hi=number_attr(n,"max",100),step=number_attr(n,"step",1),x=number_of(v,NAN);if(hi<lo)hi=lo;if(isnan(x))x=lo+(hi-lo)/2;if(x<lo)x=lo;if(x>hi)x=hi;if(step>0&&!web_attr_is(n,"step","any")){x=lo+round((x-lo)/step)*step;if(x>hi+1e-9)x-=step;}free(v);return print(x);}
     if(kind==CONTROL_COLOR){css_color_t c;int ok=css_parse_color(v,strlen(v),NULL,&c);free(v);if(asprintf(&v,"#%06x",ok?c&0xffffff:0)<0)v=NULL;return v;}
+    if(kind==CONTROL_DATE){int d=web_date_kind(n);double t=web_date_read(d,v);if(isnan(t))*v=0;if(d!=WEB_DATE_LOCAL)return v;char *k=web_date_write(d,t);free(v);return k;}
     if(web_attr_is(n,"type","number")&&isnan(number_of(v,NAN)))*v=0;
     else if(web_attr_is(n,"type","email")||web_attr_is(n,"type","url")){size_t i=strspn(v," ");memmove(v,v+i,strlen(v+i)+1);i=strlen(v);while(i&&v[i-1]==' ')v[--i]=0;}
     return v;
@@ -86,6 +88,8 @@ void web_field_set(web_page_t *p,web_node_t *n,const char *value){
     if(web_is(n,LXB_TAG_INPUT)&&(kind==CONTROL_CHECKBOX||kind==CONTROL_RADIO||kind==CONTROL_BUTTON||kind==CONTROL_NONE)){web_attr_set(p,n,"value",value,strlen(value));return;}
     char *v=clean(n,strdup(value));if(!v)return;
     if(f->value&&!strcmp(f->value,v)){free(v);return;}
+    if(f->parts){free(f->parts);f->parts=NULL;}
+    if(kind==CONTROL_DATE)web_page_dirty(p,WEB_DIRTY_TREE);
     free(f->value);f->value=v;f->anchor=f->caret=(uint32_t)strlen(v);f->scroll_x=f->scroll_y=0;edits_free(&f->undo);edits_free(&f->redo);f->typing=0;touched(p);
 }
 int web_field_checked(const web_node_t *n){const web_field_t *f=known(n);return f&&f->checked_set?f->checked:web_has(n,"checked");}
@@ -98,7 +102,8 @@ void web_field_check(web_page_t *p,web_node_t *n,int on){
 }
 /* ---- for layout, style and painting ---- */
 char *web_field_shown(void *page,const web_node_t *n){
-    (void)page;if(!web_is(n,LXB_TAG_SELECT))return NULL;
+    if(web_date_kind(n))return web_date_shown(page,(web_node_t *)(uintptr_t)n);
+    if(!web_is(n,LXB_TAG_SELECT))return NULL;
     web_node_t *o=web_select_option(n);if(!o)return calloc(1,1);
     char *l=web_attr(o,"label");if(l&&*l)return l;
     free(l);return squeeze(web_text(o,NULL));
@@ -119,6 +124,7 @@ void web_field_control(void *page,const web_node_t *n,int kind,web_control_t *c)
     web_page_t *p=page;web_node_t *m=(web_node_t *)(uintptr_t)n;web_field_t *f=known(n);c->disabled=(uint8_t)web_field_disabled(n);
     if(kind==CONTROL_LIST){c->checked=(uint8_t)web_field_state(page,n,CSS_CONTROL_CHECKED);return;}
     if(kind==CONTROL_CHECKBOX||kind==CONTROL_RADIO){c->checked=(uint8_t)web_field_checked(n);c->mixed=f?f->mixed:0;return;}
+    if(kind==CONTROL_DATE){if(p->focus==n&&f){c->focused=1;c->selected=p->window_focus;c->from=f->part;}return;}
     if(kind==CONTROL_TEXT||kind==CONTROL_TEXTAREA){
         free(c->text);c->text=web_field_value(m);if(p->focus!=n||!f)return;
         uint32_t k=(uint32_t)(c->text?strlen(c->text):0);if(f->anchor>k)f->anchor=k;if(f->caret>k)f->caret=k;
@@ -239,6 +245,7 @@ int web_field_key(web_page_t *p,web_node_t *n,const web_input_event_t *e){
         if(e->text[0]&&!ctrl){web_node_t *now=web_select_option(n),*hit=NULL;int seen=0;for(web_node_t *o=NULL;(o=web_option_next(n,o));){char *t=squeeze(web_text(o,NULL));if(o==now)seen=1;else if(t&&!strncasecmp(t,e->text,strlen(e->text))&&(!hit||seen)){hit=o;if(seen)seen=2;}free(t);if(seen==2)break;}if(hit)web_select_choose(p,n,hit,0);return 1;}
         return 0;
     }
+    if(kind==CONTROL_DATE)return web_date_key(p,n,e);
     if(kind==CONTROL_RADIO&&(up||down||l||r)){radio_by(p,n,up||l?-1:1);return 1;}
     if(kind==CONTROL_RANGE&&(up||down||l||r)){step_number(p,n,up||r?1:-1);return 1;}
     if(kind==CONTROL_CHECKBOX||kind==CONTROL_RADIO||kind==CONTROL_BUTTON){if(enter&&kind!=CONTROL_BUTTON){web_node_t *f=web_form_of(p,n);if(f)web_form_submit(p,f,NULL,1);return 1;}return !strcmp(k," ");}
@@ -289,7 +296,7 @@ static void selected(void *ctx,int ok,const char *text){
     about_t *a=ctx;if(still(a)&&ok&&text){int line=atoi(text);web_node_t *s=a->n;for(web_node_t *k=web_next(s,s);k;k=web_next(k,s))if((web_is(k,LXB_TAG_OPTION)||web_is(k,LXB_TAG_OPTGROUP))&&line--==0){if(web_is(k,LXB_TAG_OPTION)&&!web_field_disabled(k))web_select_choose(a->p,s,k,0);break;}}
     free(a);
 }
-static void window_rect(web_page_t *p,const web_node_t *n,web_request_t *r){
+void web_field_window(web_page_t *p,const web_node_t *n,web_request_t *r){
     web_rect_t q={0};web_page_update(p);web_page_rect(p,n,&q);for(web_page_t *k=p;k->up&&k->frame_node;k=k->up){web_rect_t f;if(web_page_rect(k->up,k->frame_node,&f)){q.x+=f.x;q.y+=f.y;}}
     r->x=(int)(q.x*p->scale);r->y=(int)(q.y*p->scale);r->w=(int)(q.w*p->scale);r->h=(int)(q.h*p->scale);
 }
@@ -309,7 +316,7 @@ void web_control_activate(web_page_t *p,web_node_t *n){
             int group=web_is(o,LXB_TAG_OPTGROUP);if(!group&&!web_is(o,LXB_TAG_OPTION))continue;
             char *t=web_attr(o,"label");if(!t||!*t){free(t);t=group?strdup(""):squeeze(web_text(o,NULL));}fprintf(f,"%c%s%s\n",group?'-':web_field_disabled(o)?'!':o==now?'*':' ',!group&&web_is(o->parent,LXB_TAG_OPTGROUP)?"  ":"",t?t:"");free(t);
         }
-        fclose(f);r.kind=WEB_ASK_SELECT;r.text=s;window_rect(p,n,&r);web_view_ask(p->view,&r,selected,about(p,n));free(s);return;
+        fclose(f);r.kind=WEB_ASK_SELECT;r.text=s;web_field_window(p,n,&r);web_view_ask(p->view,&r,selected,about(p,n));free(s);return;
     }
     case CONTROL_FILE:r.kind=WEB_ASK_FILES;r.value=web_attr(n,"accept");r.flag=web_has(n,"multiple");web_view_ask(p->view,&r,files_chosen,about(p,n));free(r.value);return;
     case CONTROL_COLOR:r.kind=WEB_ASK_PROMPT;r.text=(char *)(uintptr_t)"Color, such as #3366cc";r.value=web_field_value(n);web_view_ask(p->view,&r,color_chosen,about(p,n));free(r.value);return;
@@ -327,7 +334,8 @@ const char *web_field_problem(web_page_t *p,web_node_t *n,char *out,size_t size)
     if(f&&f->custom_error&&*f->custom_error){snprintf(out,size,"%s",f->custom_error);return "customError";}
     if(kind==CONTROL_BUTTON||web_has(n,"readonly"))return NULL;
     char *v=web_field_value(n);const char *bad=NULL;if(!v)return NULL;
-    if(web_has(n,"required")){
+    if(f&&f->parts&&!*v)for(const char *c=web_date_shown(p,n),*q=c;q&&!bad;q++){if(!*q){free((char *)(uintptr_t)c);break;}if(isdigit((unsigned char)*q)){snprintf(out,size,"Enter the whole date or time.");bad="badInput";free((char *)(uintptr_t)c);}}
+    if(!bad&&web_has(n,"required")){
         int missing=kind==CONTROL_CHECKBOX?!web_field_checked(n):!*v;
         if(kind==CONTROL_RADIO){char *name=web_attr(n,"name");web_node_t *root=web_page_root(p),*form=web_form_of(p,n);missing=!web_field_checked(n);for(web_node_t *r=root;name&&missing&&r;r=web_next(r,root))if(web_field_kind(r)==CONTROL_RADIO&&web_field_checked(r)&&web_form_of(p,r)==form){char *m=web_attr(r,"name");if(m&&!strcmp(m,name))missing=0;free(m);}free(name);}
         if(missing){snprintf(out,size,kind==CONTROL_CHECKBOX?"Check this box to go on.":kind==CONTROL_RADIO||kind==CONTROL_SELECT?"Choose one of these.":"Fill in this field.");bad="valueMissing";}
@@ -337,10 +345,13 @@ const char *web_field_problem(web_page_t *p,web_node_t *n,char *out,size_t size)
         double least=number_attr(n,"minlength",-1);if(least>=0&&(double)chars<least&&f&&f->value){snprintf(out,size,"Use at least %.0f characters.",least);bad="tooShort";}
         else if(web_attr_is(n,"type","email")){const char *at=strchr(v,'@');if(!at||at==v||!at[1]||strchr(at+1,'@')||strchr(v,' ')||at[1]=='.'){snprintf(out,size,"Enter an email address.");bad="typeMismatch";}}
         else if(web_attr_is(n,"type","url")){char *u=web_url_resolve(NULL,v);if(!u){snprintf(out,size,"Enter a web address.");bad="typeMismatch";}free(u);}
-        else if(web_attr_is(n,"type","number")){
-            double x=number_of(v,NAN),lo=number_attr(n,"min",-INFINITY),hi=number_attr(n,"max",INFINITY),s=number_attr(n,"step",1);
-            if(x<lo){snprintf(out,size,"The value must be %g or more.",lo);bad="rangeUnderflow";}else if(x>hi){snprintf(out,size,"The value must be %g or less.",hi);bad="rangeOverflow";}
-            else if(s>0&&!web_attr_is(n,"step","any")){double b=isfinite(lo)?lo:0,q=(x-b)/s;if(fabs(q-round(q))>1e-6){snprintf(out,size,"Enter a valid value.");bad="stepMismatch";}}
+        else if(web_attr_is(n,"type","number")||web_date_kind(n)){
+            int d=web_date_kind(n);char *a=web_attr(n,"min"),*z=web_attr(n,"max");double x=d?web_date_read(d,v):number_of(v,NAN),lo=d?web_date_read(d,a):number_of(a,NAN),hi=d?web_date_read(d,z):number_of(z,NAN);
+            double unit=d?web_date_unit(d):1,s=number_attr(n,"step",d>=WEB_DATE_TIME?60:1)*unit;if(s<=0)s=d>=WEB_DATE_TIME?60*unit:unit;
+            if(d==WEB_DATE_TIME&&lo>hi){if(x>hi&&x<lo){snprintf(out,size,"The time must be %s or later, or %s or earlier.",a,z);bad="rangeUnderflow";}} /* over midnight */
+            else if(x<lo){snprintf(out,size,"The value must be %s or %s.",a,d?"later":"more");bad="rangeUnderflow";}else if(x>hi){snprintf(out,size,"The value must be %s or %s.",z,d?"earlier":"less");bad="rangeOverflow";}
+            if(!bad&&!web_attr_is(n,"step","any")){double b=lo,q;if(isnan(b)){char *first=web_attr(n,"value");b=d?web_date_read(d,first):number_of(first,NAN);free(first);}if(isnan(b))b=d==WEB_DATE_WEEK?-259200000:0;q=(x-b)/s;if(fabs(q-round(q))>1e-6){snprintf(out,size,"Enter a valid value.");bad="stepMismatch";}}
+            free(a);free(z);
         }
         char *pattern=!bad&&kind==CONTROL_TEXT?web_attr(n,"pattern"):NULL;
         if(pattern&&p->script&&!web_script_matches(p->script,pattern,v)){char *t=web_attr(n,"title");snprintf(out,size,"Match the requested format.%s%.100s",t?" ":"",t?t:"");free(t);bad="patternMismatch";}

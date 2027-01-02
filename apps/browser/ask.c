@@ -425,7 +425,8 @@ void browser_ask(browser_tab_t *t, browser_view_t *v) {
             question.tab = t;
             question.r = r;
             failed = r.kind == WEB_ASK_DOWNLOAD ? ask_save(&question.r) : r.kind == WEB_ASK_FILES ? ask_file(&question.r) :
-                     r.kind == WEB_ASK_SELECT ? ask_select(&question.r, v) : ask_text(&question.r, t);
+                     r.kind == WEB_ASK_SELECT ? ask_select(&question.r, v) :
+                     r.kind == WEB_ASK_DATE ? browser_calendar(&question.r, v, finish) : ask_text(&question.r, t);
             if(failed)
                 finish(0, NULL);
             continue;
@@ -436,12 +437,16 @@ void browser_ask(browser_tab_t *t, browser_view_t *v) {
 
 int browser_asking(void) { return question.open; }
 int browser_ask_event(const gui_event_t *e) {
-    /* A press anywhere else closes the list */
-    if(list.count && e->win == browser_window->id) {
-        gui_rect_t b = gui_widget_window_bounds(&list.widget);
+    /* A press anywhere else closes the list or the calendar */
+    gui_widget_t *over = list.count ? &list.widget : browser_calendar_widget();
+    if(over && e->win == browser_window->id) {
+        gui_rect_t b = gui_widget_window_bounds(over);
         if((e->type == GUI_BUTTON && e->value && (e->x < b.x || e->x >= b.x + b.w || e->y < b.y || e->y >= b.y + b.h)) ||
            e->type == GUI_RESIZE || (e->type == GUI_FOCUS && !e->value)) {
-            list_close(-1);
+            if(list.count)
+                list_close(-1);
+            else
+                browser_calendar_close();
             return e->type == GUI_BUTTON;
         }
     }
@@ -457,6 +462,10 @@ void browser_ask_cancel(const browser_tab_t *t) {
         return;
     if(list.count) {
         list_close(-1);
+        return;
+    }
+    if(browser_calendar_widget()) {
+        browser_calendar_close();
         return;
     }
     gui_prompt_close();

@@ -195,6 +195,7 @@ void web_page_focus(web_page_t *p,web_node_t *n,int by_key){
     }
     p->focus=n;p->focus_visible=(uint8_t)(by_key||(n&&web_field_editable(n)));web_page_dirty(p,WEB_DIRTY_TREE);web_view_changed(p->view);
     if(n){
+        if(by_key&&web_date_kind(n))web_date_focus(p,n,by_key>1);
         if(web_field_editable(n)){web_field_t *f=web_field(n);if(f){free(f->at_focus);f->at_focus=web_field_value(n);f->changed=0;if(by_key&&web_field_kind(n)==CONTROL_TEXT){f->anchor=0;f->caret=(uint32_t)(f->at_focus?strlen(f->at_focus):0);}}}
         if(by_key)web_page_reveal(p,n,0);
         web_event_focus(p,n,"focus",old);web_event_focus(p,n,"focusin",old);
@@ -211,7 +212,7 @@ static void next_focus(web_page_t *p,int back){
         last=n;
     }
     if(back)best=p->focus?(prev?prev:last):last;
-    web_page_focus(p,best?best:first,1);
+    web_page_focus(p,best?best:first,back?2:1);
 }
 void web_input_window_focus(web_page_t *p,int on){
     if(p->window_focus==on)return;
@@ -352,6 +353,7 @@ void web_input_mouse(web_page_t *p,const web_input_event_t *event){
                 if(kind&&b&&web_page_rect(p,n,&r)&&!web_field_disabled(n)){
                     if(web_field_editable(n)||kind==CONTROL_RANGE){web_field_mouse(p,n,b,x-r.x,y-r.y,(e.mods&WEB_MOD_SHIFT)!=0,i->clicks);i->drag=web_field_editable(n)?DRAG_FIELD:DRAG_RANGE;}
                     else if(kind==CONTROL_SELECT)web_control_activate(p,n);
+                    else if(kind==CONTROL_DATE)web_date_mouse(p,n,b,x-r.x);
                 }else if(web_is(n,LXB_TAG_OPTION)){web_node_t *s=n->parent;while(s&&!web_is(s,LXB_TAG_SELECT))s=s->parent;if(s&&!web_field_disabled(s)&&!web_has(n,"disabled"))web_select_choose(p,s,n,(e.mods&WEB_MOD_CTRL)!=0);}
                 else if(selectable(n,&h)){
                     web_point_t q=point_of(&h);

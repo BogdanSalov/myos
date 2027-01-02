@@ -4,7 +4,7 @@
  * web_view_t with a thread of its own; the window never waits for a page.
  * browser.c: the window, tabs, commands, the loop; view.c: the picture of the
  * page and its input; ask.c: what pages ask for (messages, files, lists,
- * menus); fonts.c: the installed fonts. */
+ * menus); calendar.c: the calendar of date fields; fonts.c: the installed fonts. */
 #include <web.h>
 #include <gui.h>
 #include <gui_controls.h>
@@ -50,6 +50,11 @@ void browser_ask(browser_tab_t *, browser_view_t *);    /* answers what the page
 int browser_asking(void);
 int browser_ask_event(const gui_event_t *);             /* events of the question's window */
 void browser_ask_cancel(const browser_tab_t *);         /* the tab goes away; NULL: all */
+
+/* calendar.c */
+int browser_calendar(const web_request_t *, browser_view_t *, void (*done)(int ok, const char *day)); /* -1: it can't be shown */
+gui_widget_t *browser_calendar_widget(void);            /* NULL: closed */
+void browser_calendar_close(void);
 
 /* fonts.c */
 size_t browser_fonts(web_font_file_t **);               /* all fonts of fontd, mapped for the life of the program */

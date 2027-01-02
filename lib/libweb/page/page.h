@@ -40,7 +40,7 @@ typedef struct {
     uint32_t anchor,caret; /* bytes of the value */
     float scroll_x,scroll_y; uint8_t changed,checked_set,checked,mixed,select_set; /* changed: by the user since the focus came, for `change` */
     char *at_focus; char *files; /* paths with '\n' between them */
-    web_edit_t *undo,*redo; uint8_t typing; char *custom_error;
+    web_edit_t *undo,*redo; int *parts; uint8_t part,typed; /* of a date: what is being typed, the chosen part, its digits so far */ uint8_t typing; char *custom_error;
 } web_field_t;
 typedef struct web_extra {
     void *wrapper; /* the object of a script */
@@ -186,6 +186,10 @@ typedef struct { web_rect_t *v; size_t count,capacity; } web_range_rects_t;
 void web_page_text_rects(web_page_t *,const web_node_t *text,uint32_t from,uint32_t to,web_range_rects_t *); /* in the window; update first; free v */
 char *web_selected_text(web_page_t *); char *web_visible_text(web_page_t *,const web_node_t *); /* innerText */
 void web_input_again(web_page_t *); /* the mouse over what has moved under it */
+/* dates.c: fields for dates and times (web_date_kind()); their values are milliseconds since 1970, months for a month */
+double web_date_read(int kind,const char *); /* NAN: not valid */ char *web_date_write(int kind,double); double web_date_unit(int kind); /* of `step` */
+char *web_date_shown(web_page_t *,web_node_t *); int web_date_key(web_page_t *,web_node_t *,const web_input_event_t *); void web_date_focus(web_page_t *,web_node_t *,int back);
+void web_date_mouse(web_page_t *,web_node_t *,const web_box_t *,float x); void web_date_pick(web_page_t *,web_node_t *); void web_field_window(web_page_t *,const web_node_t *,web_request_t *); /* where it is in the picture */
 enum {WEB_FIND_BACK=1,WEB_FIND_ONCE=2,WEB_FIND_EXACT=4}; /* ONCE: not again from the start */
 int web_page_find(web_page_t *,const char *,int how);
 void web_page_state(web_page_t *,web_state_t *);

@@ -210,6 +210,24 @@ uint32_t web_field_in_line(web_fonts_t *f,const web_field_text_t *l,unsigned lin
     return k->start+at;
 }
 uint32_t web_field_at(web_fonts_t *f,const web_field_text_t *l,float x,float y){unsigned i=0;while(i+1<l->count&&y>=l->lines[i+1].y)i++;return web_field_in_line(f,l,i,x);}
+float web_date_width(web_fonts_t *f,const css_style_t *s,const char *t,uint32_t n){
+    float w=0;for(uint32_t i=0,a=0;i<=n;i++)if(i==n||t[i]==1){if(i>a)w+=wide(f,s,t+a,i-a);w+=i<n;a=i+1;}
+    return w;
+}
+static void date(web_paint_t *p,const web_box_t *b,const web_control_t *c){
+    const css_style_t *s=b->style;float a,d,l,xh,x=b->ax+content_x(b),y=b->ay+content_y(b),h=b->h-box_vpad(b),em=s->font_size;web_font_metrics(p->p->fonts,s,&a,&d,&l,&xh);
+    const char *t=b->text?b->text:"";uint32_t ink=ink_of(s);int seen=0;y+=roundf((h-a-d)/2);
+    for(const char *q=t,*e;*q;q=e+1){
+        e=strchrnul(q,1);uint32_t n=(uint32_t)(e-q);float w=n?wide(p->p->fonts,s,q,n):0;int part=seen%2,here=part&&c->focused&&(uint32_t)(seen/2)==c->from;
+        if(here)fill(p,x-1,y,x+w+1,y+a+d,c->selected?0xff1a73e8u:0xffdcdcdcu);
+        if(n)letters(p,s,q,n,x,y+a,NULL,here&&c->selected?0xffffffffu:ink);
+        x+=w+1;seen++;if(!*e)break;
+    }
+    if(c->disabled||css_attr(b->node,"readonly",NULL))return;
+    float k=em/13.3333f,right=b->ax+b->w-b->border[1]-b->padding[1]-2*k,left=right-em,top=b->ay+content_y(b)+(h-em)/2;
+    if(web_date_kind(b->node)==WEB_DATE_TIME){float q=em*0.84f,cx=left+em/2,cy=top+em/2,v[6]={cx,cy-q*0.28f,cx,cy,cx+q*0.2f,cy+q*0.14f};rounded(p,cx-q/2,cy-q/2,q,q,q/2,ink,1.2f*k);stroke(p,v,3,1.2f*k,ink);return;}
+    float w=em*0.76f,lx=left+(em-w)/2,ty=top+em*0.1f,bh=em*0.82f;rounded(p,lx,ty,w,bh,1.2f*k,ink,1.2f*k);fill(p,lx,ty,lx+w,ty+bh*0.24f,ink);fill(p,lx+w*0.22f,ty-1.2f*k,lx+w*0.22f+1.2f*k,ty+1,ink);fill(p,lx+w*0.78f-1.2f*k,ty-1.2f*k,lx+w*0.78f,ty+1,ink);fill(p,lx+w*0.52f,ty+bh*0.53f,lx+w*0.52f+3*k,ty+bh*0.53f+3*k,ink);
+}
 static void field_text(web_paint_t *p,const web_box_t *b,const web_control_t *c){
     web_field_text_t l;web_field_layout(p->p->fonts,b,c,&l);css_style_t st=*l.style;const css_style_t *s=&st;if(!l.count||s->opacity<=0){web_field_text_free(&l);return;}
     if(c->placeholder&&s->opacity<1){uint32_t q=ink_of(s);st.color=(q&0xffffff)|(uint32_t)((float)(q>>24)*s->opacity)<<24;st.text_fill_set=0;}
@@ -237,9 +255,12 @@ void web_draw_control(web_paint_t *p,const web_box_t *b){
     int native=s->native&&s->appearance!=1;
     switch(b->control){
     case CONTROL_TEXT:case CONTROL_TEXTAREA:
-        if(native){rounded(p,x,y,w,h,2,c.disabled?0xfff8f8f8u:s->bg_color,0);rounded(p,x,y,w,h,2,frame,1);}
+        if(native){rounded(p,x,y,w,h,2,s->bg_color,0);rounded(p,x,y,w,h,2,frame,1);}
         field_text(p,b,&c);break;
-    case CONTROL_BUTTON:if(native){rounded(p,x,y,w,h,3,c.disabled?0x4defefefu:s->bg_color,0);rounded(p,x,y,w,h,3,frame,1);}break;
+    case CONTROL_DATE:
+        if(native){rounded(p,x,y,w,h,2,s->bg_color,0);rounded(p,x,y,w,h,2,frame,1);}
+        date(p,b,&c);break;
+    case CONTROL_BUTTON:if(native){rounded(p,x,y,w,h,3,s->bg_color,0);rounded(p,x,y,w,h,3,frame,1);}break;
     case CONTROL_FILE:{
         float a,d,l,xh,bw=w;const char *t=b->text?b->text:"";web_font_metrics(p->p->fonts,s,&a,&d,&l,&xh);bw=part(p,s,t,b->length,0)+16;
         rounded(p,x,y,bw,h,3,0xffefefefu,0);rounded(p,x,y,bw,h,3,frame,1);float base=y+roundf((h-a-d)/2)+a;letters(p,s,t,b->length,x+8,base,NULL,ink_of(s));

@@ -14,14 +14,17 @@ typedef struct {
     int (*natural)(void *,const lxb_dom_node_t *,const char *url,float *w,float *h);
     const struct web_svg *(*drawing)(void *,const char *url); /* another SVG file with parts for <use>; NULL: not there (yet) */
     /* The text a form control shows (malloc), NULL: what its attributes say. */
-    char *(*control_text)(void *,const lxb_dom_node_t *);
+    char *(*control_text)(void *,const lxb_dom_node_t *); /* of a date: \1 around its parts */
     /* The place of an element in the top layer, from 1; 0: it isn't there. */
     unsigned (*top)(void *,const lxb_dom_node_t *);
 } web_host_t;
 
 typedef struct web_box web_box_t;
 enum { BOX_FLOW, BOX_INLINE, BOX_TEXT, BOX_REPLACED, BOX_BREAK, BOX_FLEX, BOX_GRID, BOX_TABLE, BOX_GROUP, BOX_ROW, BOX_CELL, BOX_CAPTION, BOX_COLUMN, BOX_COLUMN_GROUP };
-enum { CONTROL_NONE, CONTROL_TEXT, CONTROL_TEXTAREA, CONTROL_BUTTON, CONTROL_SELECT, CONTROL_LIST, CONTROL_CHECKBOX, CONTROL_RADIO, CONTROL_RANGE, CONTROL_COLOR, CONTROL_FILE, CONTROL_PROGRESS, CONTROL_METER };
+enum { CONTROL_NONE, CONTROL_TEXT, CONTROL_TEXTAREA, CONTROL_BUTTON, CONTROL_SELECT, CONTROL_LIST, CONTROL_CHECKBOX, CONTROL_RADIO, CONTROL_RANGE, CONTROL_COLOR, CONTROL_FILE, CONTROL_DATE, CONTROL_PROGRESS, CONTROL_METER };
+enum { WEB_DATE_NONE, WEB_DATE_DATE, WEB_DATE_MONTH, WEB_DATE_WEEK, WEB_DATE_TIME, WEB_DATE_LOCAL }; /* fields for dates and times */
+int web_date_kind(const lxb_dom_node_t *);
+static inline float web_date_button(const lxb_dom_node_t *n,const css_style_t *s){return s->font_size+(web_date_kind(n)==WEB_DATE_TIME?15.7f:20.7f);} /* the room right of its text */
 /* A piece of a line. TEXT: box->text[start,start+length]; BOX: a slice of an inline box; ATOM: a box of its own. */
 enum { FRAG_TEXT, FRAG_BOX, FRAG_ATOM };
 typedef struct {

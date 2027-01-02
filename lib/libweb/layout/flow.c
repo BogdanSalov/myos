@@ -78,6 +78,10 @@ static void control_size(web_tree_t *t,web_box_t *b,float *w,float *h){ /* of th
     float zero=web_text_width(t,s,"0",1);int mono=web_text_width(t,s,"i",1)==zero;float avg=mono?zero:zero*0.797f; /* close to what fonts say about their average letter */size_t k;const char *v;
     switch(b->control){
     case CONTROL_TEXT:{int n=20;v=css_attr(b->node,"size",&k);if(v&&atoi(v)>0)n=atoi(v);*w=ceilf(avg*(float)(n-1)+zero*(mono?2.84f:5.08f)); /* browsers: the average letters and one of the widest */ *h=ceilf(max_f(line,lh));break;}
+    case CONTROL_DATE:{
+        float room=0;const char *q=b->text?b->text:"",*e;for(;*q;q=e+(*e!=0)){e=strchrnul(q,1);if(e>q)room+=web_text_width(t,s,q,(size_t)(e-q));room+=*e!=0;}
+        *w=room+web_date_button(b->node,s);*h=max_f(line,s->font_size*(web_date_kind(b->node)==WEB_DATE_TIME?1.5f:1.3f));break;
+    }
     case CONTROL_TEXTAREA:{
         int cols=20,rows=2;v=css_attr(b->node,"cols",&k);if(v&&atoi(v)>0)cols=atoi(v);
         v=css_attr(b->node,"rows",&k);if(v&&atoi(v)>0)rows=atoi(v);

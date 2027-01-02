@@ -20,7 +20,7 @@ web_extra_t *web_extra(web_node_t *n){
 }
 static void edits_free(web_edit_t *e){while(e){web_edit_t *n=e->next;free(e->text);free(e);e=n;}}
 static void web_extra_free(web_extra_t *e){ /* the wrapper went with its script */
-    if(e->field){web_field_t *f=e->field;free(f->value);free(f->at_focus);free(f->files);free(f->custom_error);edits_free(f->undo);edits_free(f->redo);free(f);}
+    if(e->field){web_field_t *f=e->field;free(f->value);free(f->at_focus);free(f->files);free(f->custom_error);free(f->parts);edits_free(f->undo);edits_free(f->redo);free(f);}
     if(e->canvas){web_surface_free(e->canvas);free(e->canvas);}
     web_gl_free(e->gl);
     if(e->shown.half){web_image_free(e->shown.half);free(e->shown.half);}
