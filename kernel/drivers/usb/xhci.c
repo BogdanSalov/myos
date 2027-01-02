@@ -1269,6 +1269,8 @@ static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
         }
         xc->dcbaa[0] = arr_phys;
     }
+    // Before the addresses: a write of ERSTBA makes the controller read the table
+    if(pci_enable_busmaster(pci)) return -1;
     wr32(xc->op, OP_CONFIG, (rd32(xc->op, OP_CONFIG) & ~0xFFu) | xc->max_slots);
     wr64(xc->op, OP_DCBAAP, xc->dcbaa_phys);
     wr64(xc->op, OP_CRCR, xc->cmd.phys | CRCR_RCS);
@@ -1296,7 +1298,6 @@ static int setup_controller(pci_dev_t *pci, const pci_id_t *id) {
         irq_set_name(xc->vector, "xHCI");
         wr32(ir0(xc), IR_IMAN, IMAN_IE | IMAN_IP);
     }
-    if(pci_enable_busmaster(pci)) return -1;
     nctrls++;
 
     wr32(xc->op, OP_USBCMD, CMD_RUN | (xc->vector ? CMD_INTE : 0) | CMD_HSEE);
