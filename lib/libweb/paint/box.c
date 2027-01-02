@@ -226,7 +226,7 @@ static void image_layer(web_paint_t *p,const web_box_t *box,const css_style_t *s
     }else{
         float scale=f->straight?1:(float)web_matrix_scale(&f->m);web_image_t *im=p->p->image(p->p->ctx,box->node,g->url,(int)ceilf(w*scale),(int)ceilf(h*scale));
         if(im&&web_matrix_invert(f->m,&inv)){
-            web_brush_t b={.type=WEB_BRUSH_IMAGE,.alpha=1,.image=im};b.to_brush=web_matrix_mul(web_matrix_mul((web_matrix_t){im->width/w,0,0,im->height/h,0,0},(web_matrix_t){1,0,0,1,-x,-y}),inv);
+            web_brush_t b={.type=WEB_BRUSH_IMAGE,.alpha=1,.image=im,.pixelated=box->style->image_rendering==1||box->style->image_rendering==2};b.to_brush=web_matrix_mul(web_matrix_mul((web_matrix_t){im->width/w,0,0,im->height/h,0,0},(web_matrix_t){1,0,0,1,-x,-y}),inv);
             if(once){if(covers)fill_area(p,f,area,text,&b);else if(dest.w>0&&dest.h>0)web_fill_round(p,f,&dest,&b);}
             else if(gx>0||gy>0){
                 web_path_t q={0};if(!text)outline_of(&q,area);p->clip=web_clip_path(p->clip,text?text:&q,text?&p->m:&f->m,0,&own);web_path_free(&q);
@@ -444,7 +444,7 @@ void web_draw_picture(web_paint_t *p,const web_box_t *b){
     web_frame_t f=web_frame_of(p);web_round_t outer=web_round_of(&f,p,s,b->ax,b->ay,b->w,b->h,1,1),box=web_round_inset(outer,content_y(b)*f.k,(b->padding[1]+b->border[1])*f.k,(b->padding[2]+b->border[2])*f.k,content_x(b)*f.k),dest;
     if(f.straight){web_round_t q=place(&f,p,x,y,w,h);box.x=q.x;box.y=q.y;box.w=q.w;box.h=q.h;}
     dest=place(&f,p,x+dx,y+dy,dw,dh);web_matrix_t inv;if(dest.w<=0||dest.h<=0||!web_matrix_invert(f.m,&inv))return;
-    web_brush_t k={.type=WEB_BRUSH_IMAGE,.alpha=1,.image=im};k.to_brush=web_matrix_mul(web_matrix_mul((web_matrix_t){im->width/dest.w,0,0,im->height/dest.h,0,0},(web_matrix_t){1,0,0,1,-dest.x,-dest.y}),inv);
+    web_brush_t k={.type=WEB_BRUSH_IMAGE,.alpha=1,.image=im,.pixelated=s->image_rendering==1||s->image_rendering==2};k.to_brush=web_matrix_mul(web_matrix_mul((web_matrix_t){im->width/dest.w,0,0,im->height/dest.h,0,0},(web_matrix_t){1,0,0,1,-dest.x,-dest.y}),inv);
     if(dest.x<=box.x&&dest.y<=box.y&&dest.x+dest.w>=box.x+box.w&&dest.y+dest.h>=box.y+box.h){web_fill_round(p,&f,&box,&k);return;}
     web_clip_t keep=p->clip;uint8_t *own=NULL;if(has_round(&box)){web_path_t q={0};outline_of(&q,&box);p->clip=web_clip_path(p->clip,&q,&f.m,0,&own);web_path_free(&q);}
     float x0=max_f(dest.x,box.x),y0=max_f(dest.y,box.y),x1=min_f(dest.x+dest.w,box.x+box.w),y1=min_f(dest.y+dest.h,box.y+box.h);web_round_t d={x0,y0,x1-x0,y1-y0,{0}};web_fill_round(p,&f,&d,&k);p->clip=keep;free(own);

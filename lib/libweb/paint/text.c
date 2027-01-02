@@ -244,7 +244,7 @@ static void field_text(web_paint_t *p,const web_box_t *b,const web_control_t *c)
         while(n&&t[n-1]=='\n')n--;
         if(n)letters(p,s,t,n,x+k->x,ly+l.ascent,NULL,ink_of(s));
     }
-    if(c->caret&&a==z){float cx=0,cy=0;if(!c->placeholder)web_field_place(p->p->fonts,&l,c->to,&cx,&cy,NULL);else{cx=l.lines[0].x;cy=l.lines[0].y;}fill(p,x+cx,y+cy,x+cx+1,y+cy+l.ascent+l.descent,b->style->color);}
+    if(c->caret&&a==z){float cx=0,cy=0;if(!c->placeholder)web_field_place(p->p->fonts,&l,c->to,&cx,&cy,NULL);else{cx=l.lines[0].x;cy=l.lines[0].y;}fill(p,x+cx,y+cy,x+cx+1,y+cy+l.ascent+l.descent,b->style->caret_set?b->style->caret_color:b->style->color);}
     web_field_text_free(&l);p->clip=keep;
 }
 int web_option_chosen(web_paint_t *p,const lxb_dom_node_t *n){web_control_t c={.checked=css_attr(n,"selected",NULL)!=NULL};if(p->p->control)p->p->control(p->p->ctx,n,CONTROL_LIST,&c);free(c.text);return c.checked;}

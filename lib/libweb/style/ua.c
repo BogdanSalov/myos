@@ -26,7 +26,7 @@ const char css_ua_sheet[]=
 "img,video,canvas,iframe,embed,object{overflow:clip}svg:not(:root){overflow:hidden}audio[controls]{width:300px;height:54px}"
 "iframe{border:2px inset;width:300px;height:150px}video{width:auto;height:auto;object-fit:contain}"
 "fieldset{margin-inline:2px;border:2px groove #c0c0c0;padding:.35em .75em .625em;min-width:min-content}legend{padding-inline:2px;width:fit-content}"
-"summary{display:list-item;list-style:disclosure-closed inside}details[open]>summary{list-style-type:disclosure-open}details:not([open])>:not(summary:first-of-type){display:none}"
+"summary{display:list-item;list-style:disclosure-closed inside}details[open]>summary{list-style-type:disclosure-open}"
 "input,textarea,select,button{margin:0;font:13.3333px Arial;color:black;letter-spacing:normal;word-spacing:normal;line-height:normal;text-transform:none;text-indent:0;text-shadow:none;text-align:start;display:inline-block;cursor:default}select,button,input:is([type=checkbox i],[type=radio i],[type=search i],[type=submit i],[type=button i],[type=reset i],[type=color i],[type=file i],[type=range i]){box-sizing:border-box}"
 "input,textarea{cursor:text;background:white;border:2px inset #767676;padding:1px 2px}textarea{font-family:monospace;white-space:pre-wrap;overflow-wrap:break-word;resize:both;padding:2px;border-width:1px;border-style:solid;overflow:auto}"
 "input{overflow:clip;white-space:pre}select{background:white;border:1px solid #767676;padding:0;white-space:pre;overflow:clip}select:is([multiple],[size]:not([size='1'])){padding:0;overflow-y:auto;white-space:normal}"
@@ -41,5 +41,5 @@ const char css_ua_sheet[]=
 "::backdrop{display:block;position:fixed;inset:0}:popover-open::backdrop{pointer-events:none!important}dialog::backdrop{background:rgba(0,0,0,.1)}dialog:modal{position:fixed;overflow:auto;inset-block:0;max-width:calc(100% - 6px - 2em);max-height:calc(100% - 6px - 2em)}"
 "[popover]{position:fixed;inset:0;width:fit-content;height:fit-content;margin:auto;border:solid;padding:.25em;overflow:auto;background:white;color:black}"
 "ruby{display:inline}rt{font-size:50%;display:inline}marquee{display:inline-block;overflow:hidden}"
-"slot{display:contents}bdi,output{unicode-bidi:isolate}bdo{unicode-bidi:bidi-override}[dir=rtl i]{unicode-bidi:isolate}"
+"slot{display:contents}bdi,output,address,blockquote,center,dialog,div,dl,dt,dd,fieldset,figure,figcaption,footer,form,h1,h2,h3,h4,h5,h6,header,hgroup,hr,legend,listing,main,nav,ol,optgroup,option,p,plaintext,pre,section,article,aside,search,summary,details,ul,menu,dir,li,xmp,table,caption,colgroup,col,thead,tbody,tfoot,tr,td,th,[dir]{unicode-bidi:isolate}bdo,bdo[dir]{unicode-bidi:bidi-override}"
 ":focus-visible{outline:auto 1px #1a6fd6}html:focus-visible,body:focus-visible{outline:none}";

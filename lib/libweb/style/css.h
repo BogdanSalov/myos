@@ -66,7 +66,9 @@ typedef struct { int line,span; const char *name; } css_grid_line_t; /* line 0 a
 enum { CSS_CONTENT_STRING, CSS_CONTENT_ATTR, CSS_CONTENT_COUNTER, CSS_CONTENT_URL, CSS_CONTENT_OPEN_QUOTE, CSS_CONTENT_CLOSE_QUOTE };
 typedef struct css_content { const struct css_content *next; uint8_t type,style; const char *text,*separator; } css_content_t;
 typedef struct css_counter { const struct css_counter *next; const char *name; int value; } css_counter_t;
-typedef struct css_clip { uint8_t type; /* 1 inset, 2 circle, 3 ellipse, 4 polygon, 5 rect() of the old clip */ css_len_t v[8]; unsigned count; css_len_t *points; } css_clip_t;
+enum { CSS_BOX_UNSET, CSS_BOX_MARGIN, CSS_BOX_BORDER, CSS_BOX_PADDING, CSS_BOX_CONTENT };
+/* type: 0 only the box, 1 inset, 2 circle, 3 ellipse, 4 polygon, 5 rect() of the old clip, 6 path(), 7 url(); text: of the last two. round: v[4..7] are the corners of 1; at: the centre was written */
+typedef struct css_clip { uint8_t type,box,round,at; css_len_t v[8]; unsigned count; css_len_t *points; const char *text; } css_clip_t;
 /* One entry per transition or animation of the element. */
 typedef struct css_timing { uint8_t type; double a,b,c,d; } css_timing_t; /* 0 cubic-bezier, 1 steps */
 typedef struct css_anim {
@@ -100,6 +102,7 @@ X(USER_SELECT,"user-select",1,KW,"auto|none|text|all|contain") X(UNDERLINE_OFFSE
 X(FILL_OPACITY,"fill-opacity",1,ALPHA,0) X(STROKE_OPACITY,"stroke-opacity",1,ALPHA,0) X(FILL_RULE,"fill-rule",1,KW,"nonzero|evenodd") X(CLIP_RULE,"clip-rule",1,KW,"nonzero|evenodd") \
 X(LINECAP,"stroke-linecap",1,KW,"butt|round|square") X(LINEJOIN,"stroke-linejoin",1,KW,"miter|round|bevel|miter-clip|arcs") X(MITER,"stroke-miterlimit",1,NUM,0) X(DASHARRAY,"stroke-dasharray",1,PAINT,0) X(DASHOFFSET,"stroke-dashoffset",1,LEN,0) \
 X(TEXT_ANCHOR,"text-anchor",1,KW,"start|middle|end") X(DOMINANT,"dominant-baseline",1,KW,"auto|middle|central|hanging|text-before-edge|text-after-edge|mathematical|alphabetic|ideographic|text-top|text-bottom") X(MARKER_START,"marker-start",1,PAINT,0) X(MARKER_MID,"marker-mid",1,PAINT,0) X(MARKER_END,"marker-end",1,PAINT,0) \
+X(CARET_COLOR,"caret-color",1,COLOR_AUTO,0) X(ALIGN_LAST,"text-align-last",1,KW,"auto|start|end|left|right|center|justify|match-parent") X(IMAGE_RENDERING,"image-rendering",1,KW,"auto|pixelated|crisp-edges|-webkit-optimize-contrast") X(SCROLLBAR_COLOR,"scrollbar-color",1,PAINT,0) \
 X(COLOR_SCHEME,"color-scheme",1,ANY,0) X(QUOTES,"quotes",1,ANY,0) \
 X(DISPLAY,"display",0,DISPLAY,"inline|block|none|inline-block|flex|inline-flex|grid|inline-grid|table|inline-table|table-row|table-row-group|table-header-group|table-footer-group|table-cell|table-column|table-column-group|table-caption|list-item|flow-root|contents|-webkit-box|-webkit-inline-box") \
 X(POSITION,"position",0,KW,"static|relative|absolute|fixed|sticky|-webkit-sticky") X(FLOAT,"float",0,KW,"none|left|right|inline-start|inline-end") \
@@ -128,11 +131,12 @@ X(TABLE_LAYOUT,"table-layout",0,KW,"auto|fixed") X(VERTICAL_ALIGN,"vertical-alig
 X(DECORATION_LINE,"text-decoration-line",0,DECORATION,0) X(DECORATION_STYLE,"text-decoration-style",0,KW,"solid|double|dotted|dashed|wavy") X(DECORATION_COLOR,"text-decoration-color",0,COLOR,0) X(DECORATION_THICKNESS,"text-decoration-thickness",0,LEN_AUTO,0) \
 X(OBJECT_FIT,"object-fit",0,KW,"fill|contain|cover|none|scale-down") X(OBJECT_POSITION,"object-position",0,POSITIONS,0) X(ASPECT_RATIO,"aspect-ratio",0,RATIO,0) \
 X(CONTENT,"content",0,CONTENT,0) X(COUNTER_RESET,"counter-reset",0,COUNTER,0) X(COUNTER_SET,"counter-set",0,COUNTER,0) X(COUNTER_INCREMENT,"counter-increment",0,COUNTER,0) X(LINE_CLAMP,"-webkit-line-clamp",0,CLAMP,0) X(BOX_ORIENT,"-webkit-box-orient",0,KW,"horizontal|vertical|inline-axis|block-axis") \
-X(BREAK_BEFORE,"break-before",0,KW,"auto|avoid|always|page|left|right|recto|verso") X(BREAK_AFTER,"break-after",0,KW,"auto|avoid|always|page|left|right|recto|verso") X(COLUMN_COUNT,"column-count",0,INT_AUTO,0) X(COLUMN_WIDTH,"column-width",0,LEN_AUTO,0) X(COLUMN_RULE_WIDTH,"column-rule-width",0,LINE_WIDTH,0) X(COLUMN_RULE_STYLE,"column-rule-style",0,KW,CSS_LINE_WORDS) X(COLUMN_RULE_COLOR,"column-rule-color",0,COLOR,0) X(COLUMN_SPAN,"column-span",0,KW,"none|all") X(BREAK_INSIDE,"break-inside",0,KW,"auto|avoid|avoid-column|avoid-page") \
+X(BREAK_BEFORE,"break-before",0,KW,"auto|avoid|always|page|left|right|recto|verso|column|avoid-page|avoid-column") X(BREAK_AFTER,"break-after",0,KW,"auto|avoid|always|page|left|right|recto|verso|column|avoid-page|avoid-column") X(COLUMN_COUNT,"column-count",0,INT_AUTO,0) X(COLUMN_WIDTH,"column-width",0,LEN_AUTO,0) X(COLUMN_RULE_WIDTH,"column-rule-width",0,LINE_WIDTH,0) X(COLUMN_RULE_STYLE,"column-rule-style",0,KW,CSS_LINE_WORDS) X(COLUMN_RULE_COLOR,"column-rule-color",0,COLOR,0) X(COLUMN_SPAN,"column-span",0,KW,"none|all") X(BREAK_INSIDE,"break-inside",0,KW,"auto|avoid|avoid-column|avoid-page") \
 X(TRANSITION,"transition",0,TRANSITION,0) X(ANIMATION,"animation",0,ANIMATION,0) \
 X(APPEARANCE,"appearance",0,KW,"auto|none|button|textfield|searchfield|checkbox|radio|menulist|menulist-button|textarea|listbox|meter|progress-bar") \
 X(STOP_COLOR,"stop-color",0,COLOR,0) X(STOP_OPACITY,"stop-opacity",0,ALPHA,0) X(VECTOR_EFFECT,"vector-effect",0,KW,"none|non-scaling-stroke") \
 X(ISOLATION,"isolation",0,KW,"auto|isolate") X(BLEND,"mix-blend-mode",0,KW,CSS_BLEND_WORDS) X(WILL_CHANGE,"will-change",0,WILL,0) X(CONTAINER_TYPE,"container-type",0,KW,"normal|size|inline-size") X(CONTAINER_NAME,"container-name",0,IDENT,0) X(CONTAIN,"contain",0,CONTAIN,0) \
+X(BOX_BREAK,"box-decoration-break",0,KW,"slice|clone") X(SHAPE_OUTSIDE,"shape-outside",0,CLIP_PATH,0) X(SHAPE_MARGIN,"shape-margin",0,LEN_POS,0) X(SHAPE_THRESHOLD,"shape-image-threshold",0,ALPHA,0) X(CONTENT_VISIBILITY,"content-visibility",0,KW,"visible|auto|hidden") \
 X(SCROLLBAR_WIDTH,"scrollbar-width",0,KW,"auto|thin|none") X(SCROLL_BEHAVIOR,"scroll-behavior",0,KW,"auto|smooth") X(RESIZE,"resize",0,KW,"none|both|horizontal|vertical") X(UNICODE_BIDI,"unicode-bidi",0,KW,"normal|embed|isolate|bidi-override|isolate-override|plaintext") X(WRITING_MODE,"writing-mode",1,KW,"horizontal-tb|vertical-rl|vertical-lr")
 
 typedef enum {
@@ -172,12 +176,12 @@ typedef struct css_style {
     css_len_t text_indent,border_spacing_x,border_spacing_y,stroke_width,underline_offset;
     const css_image_t *list_image; const char *list_string; const css_shadow_t *text_shadow;
     const char *fill,*stroke,*dasharray,*marker_start,*marker_mid,*marker_end; float fill_opacity,stroke_opacity,miter; css_len_t dashoffset; uint8_t fill_rule,clip_rule,linecap,linejoin,text_anchor,dominant_baseline; /* of SVG */
-    css_color_t text_fill,accent,text_stroke; float text_stroke_width; uint8_t text_fill_set,accent_set,font_fixed,font_mono; /* font_fixed: the size was given in px */
+    css_color_t text_fill,accent,caret_color,text_stroke; float text_stroke_width; const char *scrollbar_color; /* NULL: auto, else two colors */ uint8_t text_fill_set,accent_set,caret_set,align_last,image_rendering,font_fixed,font_mono; /* font_fixed: the size was given in px */
     const css_vars_t *vars;
     /* not inherited */
     uint8_t display,position,float_,clear,box_sizing,overflow_x,overflow_y,z_set,order_set;
     uint8_t flex_direction,flex_wrap,justify_content,align_items,align_content,align_self,justify_items,justify_self;
-    uint8_t table_layout,vertical_align,text_overflow,decoration_line,decoration_style,object_fit,grid_flow,appearance,isolation,blend,will_change,box_orient,scrollbar_width,scroll_behavior,resize,unicode_bidi,break_inside,break_before,break_after,column_span,container_type,contain,column_rule_style;
+    uint8_t table_layout,vertical_align,text_overflow,decoration_line,decoration_style,object_fit,grid_flow,appearance,isolation,blend,will_change,box_orient,scrollbar_width,scroll_behavior,resize,unicode_bidi,box_break,content_visibility,break_inside,break_before,break_after,column_span,container_type,contain,column_rule_style;
     uint8_t border_style[4],outline_style;
     int z_index,order,line_clamp,column_count;
     css_len_t inset[4],width,height,min_width,min_height,max_width,max_height,margin[4],padding[4];
@@ -186,7 +190,7 @@ typedef struct css_style {
     css_color_t bg_color; const css_image_list_t *bg_image; const css_pos_list_t *bg_position,*bg_size; const css_kw_list_t *bg_repeat,*bg_attachment,*bg_origin,*bg_clip,*bg_blend;
     css_color_t stop_color; float stop_opacity; uint8_t vector_effect;
     float opacity; const css_transform_t *transform,*translate,*rotate,*scale; css_len_t origin_x,origin_y; float origin_z; uint8_t origin_set,keep_3d,backface; css_len_t perspective; const css_pos_list_t *perspective_origin;
-    const css_border_image_t *border_image; const css_filter_t *filter,*backdrop; const css_clip_t *clip_path,*clip; const css_image_list_t *mask_image; const css_pos_list_t *mask_size,*mask_position; const css_kw_list_t *mask_repeat;
+    const css_border_image_t *border_image; const css_filter_t *filter,*backdrop; const css_clip_t *clip_path,*clip,*shape_outside; css_len_t shape_margin; float shape_threshold; const css_image_list_t *mask_image; const css_pos_list_t *mask_size,*mask_position; const css_kw_list_t *mask_repeat;
     const css_shadow_t *box_shadow;
     float flex_grow,flex_shrink; css_len_t flex_basis,row_gap,column_gap,column_width;
     const css_tracks_t *grid_columns,*grid_rows,*grid_auto_columns,*grid_auto_rows; const css_areas_t *grid_areas; css_grid_line_t grid_line[4]; /* row start, row end, column start, column end */
@@ -222,7 +226,15 @@ typedef struct { uint8_t t,unit,kind; int kw; double n; css_color_t color; const
 typedef struct { uint16_t prop; uint8_t important,logical; css_value_t v; } css_decl_t; /* prop>=CSS_LONGHANDS: custom (p is css_var_t) or shorthand with var() */
 typedef struct { css_decl_t *list; size_t count,capacity; web_arena_t *arena; const char *base; } css_decls_t;
 #define CSS_CUSTOM 0x7fff
-int css_find_property(const char *,size_t);
+#define CSS_KEPT 0x7ffe /* p is a css_var_t, its hash the number for the functions below */
+/* kept.c: properties that change nothing here, see there */
+int css_kept_find(const char *,size_t); /* -1: none */
+const char *css_kept_name(unsigned,int *listed); /* NULL: no more */ const char *css_kept_initial(int); int css_kept_inherited(int); int css_kept_valid(int,const char *,size_t);
+const char *css_kept_piece(const char *whole,size_t,int n); /* the longhands of such a shorthand; NULL: no more */
+char *css_kept_part(int want,const char *name,const char *value); /* what a declaration of `name` says about it; NULL: nothing */
+/* The name a browser writes for other spellings of the same property, and its value where that changes too. */
+void css_canonical(const char **name,size_t *,const char **value,size_t *);
+int css_find_property(const char *,size_t); int css_property_known(const char *,size_t); /* under exactly this name */
 const char *css_property_name(int);
 int css_serialize_name(const css_style_t *,const char *name,size_t,char *,size_t cap); /* the same by name: knows transition-duration and the like; <0: no such property */
 const char *css_known_name(unsigned); /* longhands, shorthands, other names; NULL behind the last one */
@@ -257,6 +269,9 @@ void css_apply_anim_part(css_style_t *,const css_decl_t *,web_arena_t *); /* tra
 float css_line_height(const css_style_t *); /* 0 is `normal` */
 /* Text of a computed property for getComputedStyle(). */
 int css_serialize(const css_style_t *,int prop,char *out,size_t cap);
+/* A value the way browsers write it; free(). env: as a computed one. */
+enum { CSS_TIDY_LOWER=1, CSS_TIDY_LENGTHS=2 /* 0 is 0px */, CSS_TIDY_RAW=4 /* no spaces around "/" */ };
+char *css_tidy(const char *,size_t,int how,const css_env_t *); int css_tidy_how(int prop); /* for values of this property */
 int css_supports(const char *name,size_t,const char *value,size_t);
 /* mix.c: values between two styles, for animations. */
 typedef struct { uint16_t at,size,at2,size2; } css_field_t; /* places in css_style_t */
@@ -329,6 +344,7 @@ int css_supports_condition(const char *,size_t); /* what stands after @supports 
 /* width and height <0: the container has no such size. */
 int css_container_match(const char *,size_t,float width,float height,float em,const css_vars_t *);
 /* Attributes such as bgcolor= as declarations. */
+int css_node_rtl(const lxb_dom_node_t *); /* 1 or 0 from dir="" or, where that asks for it, from the text; -1: says nothing itself */
 void css_hints(css_decls_t *,const lxb_dom_node_t *);
 
 /* ---- the cascade ---- */
@@ -354,6 +370,8 @@ int css_styler_add(css_styler_t *,const css_sheet_t *,const css_cond_t *,const c
 int css_styler_finish(css_styler_t *);
 /* The style of the element or of its pseudo-element (NULL when that has no rules). Lives in the arena. */
 css_style_t *css_styler_style(css_styler_t *,const lxb_dom_node_t *,int pseudo,const css_style_t *parent,const char *inline_style,size_t inline_length,web_arena_t *);
+/* The winning declaration of a property that is only kept (css_kept_find()): its text, NULL without one. free() */
+char *css_styler_kept(css_styler_t *,const lxb_dom_node_t *,int pseudo,int kept,const char *inline_style,size_t inline_length);
 /* Around the children of an element: lets the styler skip rules for other parents early. */
 void css_styler_enter(css_styler_t *,const lxb_dom_node_t *);
 void css_styler_leave(css_styler_t *,const lxb_dom_node_t *);

@@ -221,27 +221,29 @@ void web_input_window_focus(web_page_t *p,int on){
     if(!on){struct web_input *i=p->input;i->buttons=0;i->drag=DRAG_NONE;if(p->active){p->active=NULL;web_page_dirty(p,WEB_DIRTY_TREE);}}
 }
 /* ---- scroll bars ---- */
-typedef struct { float x,y,w,h,from,size; } bar_t; /* the strip, and the thumb in it along the axis; CSS pixels of the window */
+typedef struct { float x,y,w,h,from,size; const css_style_t *style; } bar_t; /* the strip, and the thumb in it along the axis; CSS pixels of the window */
 static int thumb(float room,float content,float at,float *from,float *size){if(content<=room+0.5f||room<20)return 0;*size=max_f(room*room/content,24);*from=(room-*size)*(at/(content-room));return 1;}
 static int root_bar(web_page_t *p,int axis,bar_t *b){
     const web_box_t *r=p->tree?web_tree_box(p->tree,web_page_root(p)):NULL,*y=p->tree?web_tree_box(p->tree,web_page_body(p)):NULL;if(!r)return 0;
     const css_style_t *s=r->style;if(s->overflow_x==CSS_OVERFLOW_VISIBLE&&s->overflow_y==CSS_OVERFLOW_VISIBLE&&y)s=y->style;
     int o=axis?s->overflow_y:s->overflow_x;if(o==CSS_OVERFLOW_HIDDEN||o==CSS_OVERFLOW_CLIP||r->style->scrollbar_width==2)return 0;
-    if(axis){*b=(bar_t){.x=p->width-BAR,.w=BAR,.h=p->height};return thumb(p->height,p->extent_h,p->scroll_y,&b->from,&b->size);}
-    *b=(bar_t){.y=p->height-BAR,.w=p->width,.h=BAR};return thumb(p->width,p->extent_w,p->scroll_x,&b->from,&b->size);
+    if(axis){*b=(bar_t){.x=p->width-BAR,.w=BAR,.h=p->height,.style=r->style};return thumb(p->height,p->extent_h,p->scroll_y,&b->from,&b->size);}
+    *b=(bar_t){.y=p->height-BAR,.w=p->width,.h=BAR,.style=r->style};return thumb(p->width,p->extent_w,p->scroll_x,&b->from,&b->size);
 }
 static int root_scrolls(web_page_t *p,int axis){bar_t b;return root_bar(p,axis,&b);}
 static int box_bar(web_page_t *p,const web_box_t *k,int axis,bar_t *b){
     if(!k->node||!web_box_scrolls(k,axis)||k->style->scrollbar_width==2||k->node==web_page_root(p))return 0;
     web_rect_t r;web_look_t look=web_page_look(p);if(!web_scene_rect(p->scene,&look,k,&r))return 0;
     const web_extra_t *e=web_extra_of(k->node);float x=r.x+k->border[3],y=r.y+k->border[0],w=k->w-k->border[1]-k->border[3],h=k->h-k->border[0]-k->border[2];
-    if(axis){*b=(bar_t){.x=x+w-BAR,.y=y,.w=BAR,.h=h};return thumb(h,k->scroll_h,e?e->scroll_y:0,&b->from,&b->size);}
-    *b=(bar_t){.x=x,.y=y+h-BAR,.w=w,.h=BAR};return thumb(w,k->scroll_w,e?e->scroll_x:0,&b->from,&b->size);
+    if(axis){*b=(bar_t){.x=x+w-BAR,.y=y,.w=BAR,.h=h,.style=k->style};return thumb(h,k->scroll_h,e?e->scroll_y:0,&b->from,&b->size);}
+    *b=(bar_t){.x=x,.y=y+h-BAR,.w=w,.h=BAR,.style=k->style};return thumb(w,k->scroll_w,e?e->scroll_x:0,&b->from,&b->size);
 }
 static void bar_draw(web_page_t *p,web_surface_t *to,const bar_t *b,int axis,int held){
     float z=p->scale,m=2*z,r[8];web_path_t q={0};for(int i=0;i<8;i++)r[i]=BAR*z/2-m/2;
     if(axis)web_path_round_rect(&q,b->x*z+m/2,(b->y+b->from)*z+m/2,b->w*z-m,b->size*z-m,r);else web_path_round_rect(&q,(b->x+b->from)*z+m/2,b->y*z+m/2,b->size*z-m,b->h*z-m,r);
-    web_brush_t c=web_brush_color(held?0xb0606060u:0x80707070u);web_clip_t all={to->x,to->y,to->x+to->width,to->y+to->height,NULL,0};web_matrix_t i=WEB_IDENTITY;web_fill_path(to,&all,&q,&i,0,&c,WEB_OP_OVER);web_path_free(&q);
+    web_clip_t all={to->x,to->y,to->x+to->width,to->y+to->height,NULL,0};web_matrix_t i=WEB_IDENTITY;uint32_t track=web_scrollbar_color(b->style,1,0);
+    if(track>>24){web_path_t t={0};web_brush_t c=web_brush_color(track);web_path_rect(&t,b->x*z,b->y*z,b->w*z,b->h*z);web_fill_path(to,&all,&t,&i,0,&c,WEB_OP_OVER);web_path_free(&t);}
+    web_brush_t c=web_brush_color(web_scrollbar_color(b->style,0,held?0xb0606060u:0x80707070u));web_fill_path(to,&all,&q,&i,0,&c,WEB_OP_OVER);web_path_free(&q);
 }
 static const web_box_t *scroller(web_page_t *p,const web_node_t *n,int axis){for(;n;n=up(n)){const web_box_t *b=web_tree_box(p->tree,n);if(b&&n!=web_page_root(p)&&web_box_scrolls(b,axis))return b;}return NULL;}
 void web_input_bars(web_page_t *p,web_surface_t *to){
@@ -387,12 +389,13 @@ void web_input_wheel(web_page_t *p,const web_input_event_t *event){
         int done=0;
         for(const web_node_t *k=n;k&&!done;k=up(k)){
             const web_box_t *b=web_tree_box(p->tree,k);if(!b||k==web_page_root(p)||!web_box_scrolls(b,a))continue;
-            web_extra_t *q=web_extra((web_node_t *)(uintptr_t)k);if(q&&web_page_scroll_box(p,b,a?q->scroll_x:q->scroll_x+d,a?q->scroll_y+d:q->scroll_y))done=1;
+            web_extra_t *q=web_extra((web_node_t *)(uintptr_t)k);if(!q)continue;
+            float to[2]={a?q->scroll_x:q->scroll_x+d,a?q->scroll_y+d:q->scroll_y};web_snap(p,k,&to[0],&to[1],1);if(web_page_scroll_box(p,b,to[0],to[1])||web_snap_stays(p,k,a))done=1;
             if(web_is(k,LXB_TAG_TEXTAREA)&&!done)done=web_field_scroll(p,(web_node_t *)(uintptr_t)k,d);
         }
         if(!done){
             web_page_t *q=p;while(q->up&&!root_scrolls(q,a))q=q->up;
-            if(root_scrolls(q,a))web_page_scroll(q,a?q->scroll_x:q->scroll_x+d,a?q->scroll_y+d:q->scroll_y);
+            if(root_scrolls(q,a)){float to[2]={a?q->scroll_x:q->scroll_x+d,a?q->scroll_y+d:q->scroll_y};web_snap(q,web_page_root(q),&to[0],&to[1],1);web_page_scroll(q,to[0],to[1]);}
         }
     }
     web_input_event_t m=*event;m.type=WEB_MOUSE_MOVE;if(!p->input->buttons)p->input->moved=1;
@@ -420,8 +423,8 @@ void web_input_key(web_page_t *p,const web_input_event_t *e){
     else if(!strcmp(k,"Home"))ends=-1;else if(!strcmp(k,"End"))ends=1;else return;
     if(ctrl||(e->mods&WEB_MOD_ALT))if(!ends)return;
     web_page_update(p);const web_box_t *b=p->tree?scroller(p,n,dx!=0?0:1):NULL;web_extra_t *x=b?web_extra((web_node_t *)(uintptr_t)b->node):NULL;
-    if(b&&x&&web_page_scroll_box(p,b,x->scroll_x+dx,ends<0?0:ends>0?1e9f:x->scroll_y+dy))return;
-    if(root_scrolls(p,dx!=0?0:1))web_page_scroll(p,p->scroll_x+dx,ends<0?0:ends>0?1e9f:p->scroll_y+dy);
+    if(b&&x){float to[2]={x->scroll_x+dx,ends<0?0:ends>0?1e9f:x->scroll_y+dy};web_snap(p,b->node,&to[0],&to[1],1);if(web_page_scroll_box(p,b,to[0],to[1]))return;}
+    if(root_scrolls(p,dx!=0?0:1)){float to[2]={p->scroll_x+dx,ends<0?0:ends>0?1e9f:p->scroll_y+dy};web_snap(p,web_page_root(p),&to[0],&to[1],1);web_page_scroll(p,to[0],to[1]);}
 }
 void web_input_text(web_page_t *p,const char *text){
     p=focused_page(p);web_node_t *n=p->focus;if(!n)n=web_page_body(p);if(!n)return;

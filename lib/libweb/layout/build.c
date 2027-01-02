@@ -285,6 +285,7 @@ static void element(build_t *b,web_box_t *parent,const lxb_dom_node_t *n,const c
     web_box_append(parent,x);remember(b->t,n,x);
     int kind=replaced(b,x,n);
     for(const css_filter_t *f=s->filter;f;f=f->next)if(f->fn==CSS_F_URL)x->svg_filter=web_svg_filter_find(n,f->url,&b->t->arena);
+    if(s->clip_path&&s->clip_path->type==7)x->svg_clip=web_svg_clip_find(b->s,n,s->clip_path->text,s,&b->t->arena);
     if(kind==1){x->inner=BOX_REPLACED;x->bfc=1;if(n->local_name==LXB_TAG_SVG)x->svg=web_svg_build(b->s,n,s,&b->t->arena,b->t->host);if(n->local_name==LXB_TAG_VIDEO||n->local_name==LXB_TAG_AUDIO){const css_context_t *q=css_styler_context(b->s);if(q->shadow&&q->shadow(n))children(b,x,n,s);}goto out;} /* the buttons of a player */
     if(kind==2){size_t m;const char *alt=css_attr(n,n->local_name==LXB_TAG_IMG?"alt":"value",&m);if(x->is_inline&&s->display==CSS_D_INLINE)x->inner=BOX_INLINE;text_box(b,x,s,NULL,alt,m);x->bfc=(uint8_t)makes_bfc(x);goto out;}
     x->control=(uint8_t)control_of(n);
@@ -304,6 +305,7 @@ static void element(build_t *b,web_box_t *parent,const lxb_dom_node_t *n,const c
         x->colspan=(uint16_t)(c<1?1:c>1000?1000:c);x->rowspan=(uint16_t)(r<0?1:r>1000?1000:r);if(!r)x->rowspan=1000;
     }else if(n->local_name==LXB_TAG_COL||n->local_name==LXB_TAG_COLGROUP){float c=attribute_number(n,"span");x->colspan=(uint16_t)(c<1?1:c>1000?1000:c);}
     x->bfc=(uint8_t)makes_bfc(x);
+    if(s->content_visibility==2&&x->inner!=BOX_INLINE){x->bfc=1;goto out;}
     if(s->display==CSS_D_LIST_ITEM){
         css_style_t *m=css_styler_style(b->s,n,CSS_PE_MARKER,s,NULL,0,&b->t->arena);char number[72]="";const char *text=NULL;
         x->list_item=1;
@@ -339,6 +341,7 @@ static web_box_t *children(build_t *b,web_box_t *x,const lxb_dom_node_t *n,const
         const lxb_dom_node_t *host=q->host(top);
         if(host)for(const lxb_dom_node_t *c=host->first_child;c&&!b->t->failed;c=c->next)if((c->type==LXB_DOM_NODE_TYPE_ELEMENT||c->type==LXB_DOM_NODE_TYPE_TEXT)&&q->slot(c)==n){given=1;child(b,x,c,s);}
     }
+    if(!in&&n->local_name==LXB_TAG_DETAILS&&!css_attr(n,"open",NULL)){for(const lxb_dom_node_t *c=n->first_child;c;c=c->next)if(c->local_name==LXB_TAG_SUMMARY){child(b,x,c,s);break;}return x;} /* closed */
     if(!given)for(const lxb_dom_node_t *c=(in?in:n)->first_child;c&&!b->t->failed;c=c->next)child(b,x,c,s);
     return x;
 }

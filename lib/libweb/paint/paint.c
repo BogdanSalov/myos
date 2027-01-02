@@ -291,6 +291,11 @@ static void outlines(web_paint_t *p,web_box_t *b){
     for(uint32_t i=0;i<b->frag_count;i++){const web_frag_t *f=&b->frags[i];if(f->type==FRAG_BOX&&f->box->style->outline_style>CSS_LINE_HIDDEN&&shown(f->box)){use(p,b->inside);web_draw_outline(p,f->box->style,b->ax+f->x,b->ay+f->y,f->w,f->h);}}
     for(web_box_t *k=b->first;k;k=k->next)if(!k->layer&&k->inner!=BOX_TEXT&&k->inner!=BOX_INLINE&&!atomic(b,k)&&!is_float(k))outlines(p,k);
 }
+uint32_t web_scrollbar_color(const css_style_t *s,int track,uint32_t otherwise){ /* not parsed before, few have any */
+    if(!s->scrollbar_color)return otherwise;
+    css_cur_t c={s->scrollbar_color,s->scrollbar_color+strlen(s->scrollbar_color)};css_env_t e={.em=16,.rem=16,.current=s->color};css_color_t a,b;int now;
+    return css_read_color(&c,&e,&a,&now)&&css_read_color(&c,&e,&b,&now)?track?b:a:otherwise;
+}
 static void scrollbars(web_paint_t *p,const web_box_t *b){ /* thin ones over the content */
     if(b->inside->kind!=SPACE_SCROLL||b->style->scrollbar_width==2)return;
     float x,y;scrolled(p,b->inside,&x,&y);use(p,b->inside->parent);
@@ -298,7 +303,7 @@ static void scrollbars(web_paint_t *p,const web_box_t *b){ /* thin ones over the
         if(!web_box_scrolls(b,i))continue;
         float view=i?b->h-b->border[0]-b->border[2]:b->w-b->border[1]-b->border[3],all=i?b->scroll_h:b->scroll_w,size=max_f(view*view/all,24),at=all>view?(i?y:x)/(all-view)*(view-size-4)+2:2;
         float left=b->ax+b->border[3]+(i?b->w-b->border[1]-b->border[3]-8:at),top=b->ay+b->border[0]+(i?at:b->h-b->border[0]-b->border[2]-8);
-        web_path_t q={0};float r[8]={3,3,3,3,3,3,3,3};web_path_round_rect(&q,left,top,i?6:size,i?size:6,r);web_brush_t c=web_brush_color(0x80808080);web_fill_path(p->to,&p->clip,&q,&p->m,0,&c,WEB_OP_OVER);web_path_free(&q);
+        web_path_t q={0};float r[8]={3,3,3,3,3,3,3,3};web_path_round_rect(&q,left,top,i?6:size,i?size:6,r);web_brush_t c=web_brush_color(web_scrollbar_color(b->style,0,0x80808080));web_fill_path(p->to,&p->clip,&q,&p->m,0,&c,WEB_OP_OVER);web_path_free(&q);
     }
 }
 static void kids(web_paint_t *p,web_layer_t *l,int below){for(uint32_t i=0;i<l->kid_count;i++)if((l->kids[i]->z<0)==below&&!l->kids[i]->apart)draw_layer(p,l->kids[i]);}
@@ -348,10 +353,15 @@ void web_filter(web_surface_t *s,const css_filter_t *f,float k){
     }
 }
 static float reach(const css_filter_t *f,float k){float r=0;for(;f;f=f->next){if(f->fn==CSS_F_BLUR)r+=f->v*3;else if(f->fn==CSS_F_SHADOW)r+=f->shadow.blur*3+max_f(fabsf(f->shadow.x),fabsf(f->shadow.y));}return r*k;}
-static void clip_shape(const css_style_t *s,float x,float y,float w,float h,web_path_t *o){
-    const css_clip_t *c=s->clip_path;
+static void clip_shape(const web_box_t *b,float x,float y,float w,float h,web_path_t *o,int *even){
+    const css_clip_t *c=b->style->clip_path;*even=0;
+    if(c->type==7){web_svg_clip_path(b->svg_clip,x,y,w,h,o,even);return;}
+    for(int i=c->box?c->box:CSS_BOX_BORDER;i!=CSS_BOX_BORDER;i--){ /* inwards, or out to the margins */
+        const float *e=i==CSS_BOX_MARGIN?b->margin:i==CSS_BOX_PADDING?b->border:b->padding;float k=i==CSS_BOX_MARGIN?-1:1;
+        x+=e[3]*k;y+=e[0]*k;w-=(e[1]+e[3])*k;h-=(e[0]+e[2])*k;if(i==CSS_BOX_MARGIN)break;
+    }
     switch(c->type){
-    case 1:{float t=css_len(&c->v[0],h),r=css_len(&c->v[1],w),b=css_len(&c->v[2],h),l=css_len(&c->v[3],w),q[8];for(int i=0;i<8;i++)q[i]=c->count?css_len(&c->v[4],i&1?h:w):0;if(w-l-r>0&&h-t-b>0)web_path_round_rect(o,x+l,y+t,w-l-r,h-t-b,q);break;}
+    case 1:{float t=css_len(&c->v[0],h),r=css_len(&c->v[1],w),b=css_len(&c->v[2],h),l=css_len(&c->v[3],w),q[8];for(int i=0;i<8;i++)q[i]=c->round?css_len(&c->v[4+i/2],i&1?h:w):0;if(w-l-r>0&&h-t-b>0)web_path_round_rect(o,x+l,y+t,w-l-r,h-t-b,q);break;}
     case 2:case 3:{
         float cx=css_len(&c->v[2],w),cy=css_len(&c->v[3],h),rx,ry;
         if(c->type==2){rx=ry=c->v[0].t==CSS_AUTO?min_f(min_f(cx,w-cx),min_f(cy,h-cy)):css_len(&c->v[0],hypotf(w,h)/1.41421356f);}
@@ -360,6 +370,8 @@ static void clip_shape(const css_style_t *s,float x,float y,float w,float h,web_
         web_path_close(o);break;
     }
     case 4:for(unsigned i=0;i<c->count;i++){float a=x+css_len(&c->points[i*2],w),b=y+css_len(&c->points[i*2+1],h);if(i)web_path_line(o,a,b);else web_path_move(o,a,b);}web_path_close(o);break;
+    case 6:{web_path_t p={0};web_path_parse(&p,c->text,strlen(c->text));web_path_add(o,&p,&(web_matrix_t){1,0,0,1,x,y});web_path_free(&p);break;}
+    case 0:web_path_rect(o,x,y,w,h);break;
     default:break;
     }
 }
@@ -395,7 +407,7 @@ static void draw_group(web_paint_t *p,web_layer_t *l,const css_style_t *k){
     }
     p->to=outer.to;web_clip_t c=k->filter?clip:(web_clip_t){x0,y0,x1,y1,NULL,0};uint8_t *own=NULL;
     c=web_clip_rect(c,p->to->x,p->to->y,p->to->x+p->to->width,p->to->y+p->to->height);
-    if(k->clip_path){web_path_t path={0};clip_shape(k,bx,by,bw,bh,&path);c=web_clip_path(c,&path,&m,0,&own);web_path_free(&path);}
+    if(k->clip_path){web_path_t path={0};int even;clip_shape(l->box,bx,by,bw,bh,&path,&even);c=web_clip_path(c,&path,&m,even,&own);web_path_free(&path);}
     if(k->mask_image){
         web_surface_t t;if(web_surface_init(&t,s.width,s.height)){
             t.x=x0;t.y=y0;css_style_t q=*k;q.bg_color=0;q.bg_image=k->mask_image;q.bg_size=k->mask_size;q.bg_position=k->mask_position;q.bg_repeat=k->mask_repeat;q.bg_attachment=NULL;
@@ -579,7 +591,7 @@ static int probe_context(probe_t *h,web_box_t *b,web_layer_t *l){
 }
 static int probe_flat(probe_t *h,web_layer_t *l){
     if(l->box->style->clip_path&&l->effect){
-        float x,y,w,t;place_of(l,&x,&y,&w,&t);web_path_t p={0};clip_shape(l->box->style,x,y,w,t,&p);use(&h->p,l->space);int in=web_path_contains(&p,&h->p.m,(float)h->x,(float)h->y,0);web_path_free(&p);if(!in)return 0;
+        float x,y,w,t;place_of(l,&x,&y,&w,&t);web_path_t p={0};int even;clip_shape(l->box,x,y,w,t,&p,&even);use(&h->p,l->space);int in=web_path_contains(&p,&h->p.m,(float)h->x,(float)h->y,even);web_path_free(&p);if(!in)return 0;
     }
     return probe_context(h,l->box,l);
 }

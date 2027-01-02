@@ -311,7 +311,7 @@ static int pseudo_match(const css_simple_t *s,const lxb_dom_node_t *n,css_state_
     case PC_FULLSCREEN:return control(st,n,CSS_CONTROL_FULLSCREEN)==1;
     case PC_DEFINED:{size_t k;const char *q=(const char *)lxb_dom_element_local_name((lxb_dom_element_t *)(uintptr_t)n,&k);return !memchr(q,'-',k)||control(st,n,-1)==1;}
     case PC_LTR:case PC_RTL:
-        for(const lxb_dom_node_t *k=n;k;k=k->parent)if(element(k)){size_t m;const char *v=css_attr(k,"dir",&m);if(v&&m==3)return !strcasecmp(v,s->pseudo==PC_RTL?"rtl":"ltr");}
+        for(const lxb_dom_node_t *k=n;k;k=k->parent)if(element(k)){int r=css_node_rtl(k);if(r>=0)return r==(s->pseudo==PC_RTL);}
         return s->pseudo==PC_LTR;
     }
     return 0;

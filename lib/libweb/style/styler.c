@@ -243,7 +243,6 @@ void css_style_finish(css_style_t *s,const css_style_t *parent){
     if(s->text_stroke==CSS_CURRENT&&s->text_stroke_width>0)s->text_stroke=c;
     if(s->column_rule_color==CSS_CURRENT)s->column_rule_color=c;
     if(s->decoration_color==CSS_CURRENT)s->decoration_color=s->text_fill_set?s->text_fill:c;
-    if(!s->outline_style)s->outline_width=0;
     if(s->text_align==CSS_TA_MATCH||s->text_align==CSS_TA_HEADER)s->text_align=s->text_align==CSS_TA_HEADER&&parent->text_align==CSS_TA_START?CSS_TA_CENTER:parent->text_align;
     /* visible on one axis only is auto */
     if((s->overflow_x==CSS_OVERFLOW_VISIBLE||s->overflow_x==CSS_OVERFLOW_CLIP)!=(s->overflow_y==CSS_OVERFLOW_VISIBLE||s->overflow_y==CSS_OVERFLOW_CLIP)){
@@ -300,22 +299,37 @@ static void around(collect_t *c,css_styler_t *own,const lxb_dom_node_t *host){
     }
     st->host=NULL;c->origin=NULL;
 }
-css_style_t *css_styler_style(css_styler_t *s,const lxb_dom_node_t *n,int pseudo,const css_style_t *parent,const char *inline_style,size_t inline_length,web_arena_t *a){
-    collect_t c={.s=s,.n=n,.pseudo=pseudo};const css_style_t *up=parent?parent:&s->initial;
-    c.vars=up->vars;c.em=up->font_size;
-    s->hints.count=0;s->inline_.count=0;s->ctx.state.budget=20000;
-    if(!pseudo){
+/* All declarations for the element, the strongest last. NULL from css_styler_style() when a pseudo-element has none. */
+static void gather(collect_t *c,const char *inline_style,size_t inline_length,web_arena_t *a){
+    css_styler_t *s=c->s;const lxb_dom_node_t *n=c->n;s->hints.count=0;s->inline_.count=0;s->ctx.state.budget=20000;
+    if(!c->pseudo){
         s->hints.arena=a;css_hints(&s->hints,n);
         if(inline_style){s->inline_.arena=a;s->inline_.base=s->ctx.base;css_parse_declarations(&s->inline_,inline_style,inline_length);}
     }
     css_state_t *st=&s->ctx.state;const lxb_dom_node_t *host;css_styler_t *own=styler_of(s,n,&host);
-    c.from=s;c.normal=own==s?G_AUTHOR:0;c.important=G_AUTHOR_IMPORTANT;walk_all(&c); /* in a shadow tree only the sheet of the browser comes from here */
-    if(own!=s){st->host=host;c.from=own;c.normal=G_AUTHOR;walk_all(&c);st->host=NULL;}
-    if(s->ctx.inner)around(&c,own,host);
+    c->from=s;c->normal=own==s?G_AUTHOR:0;c->important=G_AUTHOR_IMPORTANT;walk_all(c); /* in a shadow tree only the sheet of the browser comes from here */
+    if(own!=s){st->host=host;c->from=own;c->normal=G_AUTHOR;walk_all(c);st->host=NULL;}
+    if(s->ctx.inner)around(c,own,host);
+    if(c->pseudo&&!c->count)return;
+    if(s->hints.count)add(c,G_HINT,0,0,0,s->hints.list,(unsigned)s->hints.count,0);
+    if(s->inline_.count){add(c,G_INLINE,0,0,0,s->inline_.list,(unsigned)s->inline_.count,0);add(c,G_INLINE_IMPORTANT,0,0,0,s->inline_.list,(unsigned)s->inline_.count,1);}
+    qsort(s->matches,c->count,sizeof(match_t),by_key);
+}
+char *css_styler_kept(css_styler_t *s,const lxb_dom_node_t *n,int pseudo,int kept,const char *inline_style,size_t inline_length){
+    collect_t c={.s=s,.n=n,.pseudo=pseudo};web_arena_t a={0};char *r=NULL;gather(&c,inline_style,inline_length,&a);
+    for(size_t i=0;i<c.count;i++){
+        const match_t *m=&s->matches[i];
+        for(unsigned j=0;j<m->count;j++){
+            const css_decl_t *d=&m->decls[j];if(d->prop!=CSS_KEPT||d->important!=m->important)continue;
+            const css_var_t *v=d->v.p;char *o=css_kept_part(kept,v->name,v->value);if(o){free(r);r=o;}
+        }
+    }
+    web_arena_free(&a);return r;
+}
+css_style_t *css_styler_style(css_styler_t *s,const lxb_dom_node_t *n,int pseudo,const css_style_t *parent,const char *inline_style,size_t inline_length,web_arena_t *a){
+    collect_t c={.s=s,.n=n,.pseudo=pseudo};const css_style_t *up=parent?parent:&s->initial;
+    c.vars=up->vars;c.em=up->font_size;gather(&c,inline_style,inline_length,a);
     if(pseudo&&!c.count)return NULL;
-    if(s->hints.count)add(&c,G_HINT,0,0,0,s->hints.list,(unsigned)s->hints.count,0);
-    if(s->inline_.count){add(&c,G_INLINE,0,0,0,s->inline_.list,(unsigned)s->inline_.count,0);add(&c,G_INLINE_IMPORTANT,0,0,0,s->inline_.list,(unsigned)s->inline_.count,1);}
-    qsort(s->matches,c.count,sizeof(match_t),by_key);
     css_style_t *out=WEB_NEW(a,css_style_t);if(!out)return NULL;
     *out=s->initial;css_style_inherit(out,up);out->pseudo=(uint8_t)pseudo;
     const css_decl_t *win[CSS_LONGHANDS],*ua[CSS_LONGHANDS],*parts[32];unsigned part_count;int direction=up->direction,again=0;
@@ -325,7 +339,7 @@ restart:
         const match_t *m=&s->matches[i];
         if(!author&&!m->ua){author=1;memcpy(ua,win,sizeof(ua));}
         for(unsigned j=0;j<m->count;j++){
-            const css_decl_t *d=&m->decls[j];int p=d->prop;if(d->important!=m->important||p==CSS_CUSTOM)continue;
+            const css_decl_t *d=&m->decls[j];int p=d->prop;if(d->important!=m->important||p>=CSS_KEPT)continue;
             if(p<CSS_LONGHANDS){if(d->logical&&direction)p=mirrored(p);win[p]=d->v.t==CSS_V_REVERT?ua[p]:d;if(p==CSS_P_TRANSITION||p==CSS_P_ANIMATION){unsigned keep=0;for(unsigned q=0;q<part_count;q++)if(css_shorthand_list(parts[q]->prop)[0]!=p)parts[keep++]=parts[q];part_count=keep;}continue;}
             const short *l=css_shorthand_list(p);if(!l)continue;
             if(l[0]==CSS_P_TRANSITION||l[0]==CSS_P_ANIMATION){if(part_count<32)parts[part_count++]=d;continue;}

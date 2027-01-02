@@ -223,7 +223,7 @@ static size_t fits(ifc_t *f,const seg_t *g,uint32_t start,float room,float *w){ 
 static void place_float(ifc_t *f,web_box_t *k,float top){
     web_space_t sp={.avail_w=f->cw,.avail_h=f->ch,.force_w=-1,.force_h=-1,.shrink=1};web_edges(k,f->cw);web_layout_box(f->t,k,sp);
     float x;top=f->fy+top;if(k->style->clear)top=web_floats_clear(f->floats,k->style->clear,top);
-    top=web_floats_place(f->floats,k->style->float_==2,top,k->w+k->margin[1]+k->margin[3],k->h+k->margin[0]+k->margin[2],f->fx,f->fx+f->cw,&x);
+    top=web_floats_place(f->floats,k->style->float_==2,top,k->w+k->margin[1]+k->margin[3],k->h+k->margin[0]+k->margin[2],f->fx,f->fx+f->cw,&x);if(k->style->shape_outside)web_floats_shape(f->t,f->floats,k);
     k->x=content_x(f->b)+x-f->fx+k->margin[3];k->y=content_y(f->b)+top-f->fy+k->margin[0];web_relative(k,f->cw,f->ch);
 }
 static void reorder(web_frag_t *v,uint32_t n,int base){ /* visual order of text and atoms on one line */
@@ -242,6 +242,7 @@ static void reorder(web_frag_t *v,uint32_t n,int base){ /* visual order of text 
         if(a<c){v[i].x=a-v[i].box->padding[3]-v[i].box->border[3];v[i].w=c-a+box_hpad(v[i].box);}
     }
 }
+static float clone_edge(const web_box_t *b,int i){return b->style->box_break?b->padding[i]+b->border[i]:0;} /* what box-decoration-break: clone repeats on every line */
 static float lines(web_tree_t *t,web_box_t *b,float cw,float ch,web_floats_t *floats,float fx,float fy,float limit){ /* limit: narrower lines, still aligned within cw */
     struct web_segments *s=segments(t,b);b->line_count=b->frag_count=0;b->lines=NULL;b->frags=NULL;b->ellipsed=0;if(!s||t->failed)return 0;
     ifc_t *f=WEB_NEW(&t->arena,ifc_t);if(!f){t->failed=1;return 0;}
@@ -255,11 +256,13 @@ static float lines(web_tree_t *t,web_box_t *b,float cw,float ch,web_floats_t *fl
     while(i<s->count){
         /* Which pieces are on this line. */
         float left=fx,right=fx+cw,est=f->stack[f->depth].m.line,x=0,hang=0,indent=first_line?css_len(&bs->text_indent,cw):0;
-        web_floats_room(floats,fy+y,est,&left,&right);x=indent;
+        web_floats_lines(floats,fy+y,est,&left,&right);x=indent;
+        float ends=0,ends_now;for(unsigned d=1;d<=f->depth;d++){x+=clone_edge(f->stack[d].box,3);ends+=clone_edge(f->stack[d].box,1);}
+        ends_now=ends;
         size_t end=i,last=0;float last_x=0,last_hang=0,cut_w=0,soft=0,last_soft=0;uint32_t cut_at=0;int content=0,forced=0,have_last=0,any=0;size_t run=i;float run_x=0,run_hang=0;size_t pending[32];unsigned pending_n=0;float hyphen=0;
         /* Leading white space is gone after a soft break. */
         for(;end<s->count;end++){
-            seg_t *g=&s->list[end];float w=g->w,room=min_f(right-left,limit);
+            seg_t *g=&s->list[end];float w=g->w,room=min_f(right-left,limit)-ends_now;
             if(g->type==SEG_OPEN&&(end==i||s->list[end-1].type!=SEG_OPEN)){run=end;run_x=x;run_hang=hang;}
             if(end>i&&g->brk&&content){ /* an inline box that only opens goes to the next line too */
                 int opened=s->list[end-1].type==SEG_OPEN;if(!have_last||soft==0||x+soft<=room+0.02f){last=opened?run:end;last_x=opened?run_x:x;last_hang=opened?run_hang:hang;last_soft=soft;have_last=1;}
@@ -269,8 +272,8 @@ static float lines(web_tree_t *t,web_box_t *b,float cw,float ch,web_floats_t *fl
             if(g->type==SEG_ATOM){
                 web_space_t sp={.avail_w=cw,.avail_h=ch,.force_w=-1,.force_h=-1,.shrink=1};web_edges(g->box,cw);web_layout_box(t,g->box,sp);control_baseline(t,g->box);
                 g->w=w=g->box->w+g->box->margin[1]+g->box->margin[3];
-            }else if(g->type==SEG_OPEN){web_edges(g->box,cw);w=g->w=g->box->margin[3]+g->box->padding[3]+g->box->border[3];if(w!=0)any=1;}
-            else if(g->type==SEG_CLOSE){w=g->w=g->box->margin[1]+g->box->padding[1]+g->box->border[1];if(w!=0)any=1;}
+            }else if(g->type==SEG_OPEN){web_edges(g->box,cw);w=g->w=g->box->margin[3]+g->box->padding[3]+g->box->border[3];if(w!=0)any=1;ends_now+=clone_edge(g->box,1);}
+            else if(g->type==SEG_CLOSE){w=g->w=g->box->margin[1]+g->box->padding[1]+g->box->border[1];if(w!=0)any=1;room+=clone_edge(g->box,1);ends_now-=clone_edge(g->box,1);}
             else if(g->type==SEG_TAB){
                 float tab=g->box->style->tab_size<0?-g->box->style->tab_size:max_f(g->box->style->tab_size,1)*web_text_width(t,g->box->style," ",1);float at=x+hang-indent;
                 w=g->w=tab>0?(floorf(at/tab+0.001f)+1)*tab-at:0;x+=hang+w;hang=0;content=1;continue;
@@ -278,7 +281,7 @@ static float lines(web_tree_t *t,web_box_t *b,float cw,float ch,web_floats_t *fl
             if(g->type==SEG_OUT)continue;
             if(g->type==SEG_FLOAT){
                 float fw;web_space_t sp={.avail_w=cw,.avail_h=ch,.force_w=-1,.force_h=-1,.shrink=1};web_edges(g->box,cw);web_layout_box(t,g->box,sp);fw=g->box->w+g->box->margin[1]+g->box->margin[3];
-                if((!content&&!any)||x+hang+fw<=room+0.01f){place_float(f,g->box,y);left=fx;right=fx+cw;web_floats_room(floats,fy+y,est,&left,&right);}
+                if((!content&&!any)||x+hang+fw<=room+0.01f){place_float(f,g->box,y);left=fx;right=fx+cw;web_floats_lines(floats,fy+y,est,&left,&right);}
                 else if(pending_n<32)pending[pending_n++]=end;
                 continue;
             }
@@ -292,8 +295,8 @@ static float lines(web_tree_t *t,web_box_t *b,float cw,float ch,web_floats_t *fl
             }
             if(x+hang+w>room+0.02f&&w>0&&g->type!=SEG_OPEN&&(g->type!=SEG_CLOSE||hang==0)){
                 if(!content&&right-left<cw-0.01f){ /* beside a float there is not enough room: go below it */
-                    float next=web_floats_next(floats,fy+y)-fy;
-                    if(next>y){y=next;left=fx;right=fx+cw;web_floats_room(floats,fy+y,est,&left,&right);end--;continue;}
+                    float next=web_floats_next_line(floats,fy+y)-fy;
+                    if(next>y){y=next;left=fx;right=fx+cw;web_floats_lines(floats,fy+y,est,&left,&right);end--;continue;}
                 }
                 if(g->type==SEG_WORD&&g->split&&(!have_last||g->box->style->word_break==1)){
                     uint32_t from=end==i&&word_at>g->start?word_at:g->start;float part;size_t n=fits(f,g,from,room-x-hang,&part);
@@ -311,18 +314,20 @@ static float lines(web_tree_t *t,web_box_t *b,float cw,float ch,web_floats_t *fl
         if(b->line_count==f->lines_cap){size_t n=f->lines_cap?f->lines_cap*2:8;web_line_box_t *k=WEB_NEW_N(&t->arena,web_line_box_t,n);if(!k){t->failed=1;return 0;}if(b->line_count)memcpy(k,b->lines,b->line_count*sizeof(*k));b->lines=k;f->lines_cap=n;}
         web_line_box_t *line=&b->lines[b->line_count];*line=(web_line_box_t){.y=oy+y,.frag=b->frag_count};
         /* Alignment. */
-        float room=right-left,used=x,free=room-used,gap=0;int a=align;
+        for(size_t k=i;k<end;k++)if(s->list[k].type==SEG_OPEN)ends+=clone_edge(s->list[k].box,1);else if(s->list[k].type==SEG_CLOSE)ends-=clone_edge(s->list[k].box,1);
+        float room=right-left,used=x+ends,free=room-used,gap=0;int a=align,final=forced||end>=s->count;
+        if(bs->align_last){static const uint8_t to[]={0,CSS_TA_START,CSS_TA_END,CSS_TA_LEFT,CSS_TA_RIGHT,CSS_TA_CENTER,CSS_TA_JUSTIFY,CSS_TA_START};if(final){a=to[bs->align_last];final=0;}}
         if(a==CSS_TA_START)a=bs->direction?CSS_TA_RIGHT:CSS_TA_LEFT;else if(a==CSS_TA_END)a=bs->direction?CSS_TA_LEFT:CSS_TA_RIGHT;
         if(a==CSS_TA_JUSTIFY){
-            unsigned spaces=0;int done=forced||end>=s->count;
-            if(!done&&free>0){size_t stop=end;while(stop>i&&s->list[stop-1].type!=SEG_WORD&&s->list[stop-1].type!=SEG_ATOM)stop--;int seen=0;for(size_t k=i;k<stop;k++){if(s->list[k].type==SEG_SPACE&&seen)spaces+=s->list[k].length;else if(s->list[k].type==SEG_WORD||s->list[k].type==SEG_ATOM)seen=1;}}
+            unsigned spaces=0;
+            if(!final&&free>0){size_t stop=end;while(stop>i&&s->list[stop-1].type!=SEG_WORD&&s->list[stop-1].type!=SEG_ATOM)stop--;int seen=0;for(size_t k=i;k<stop;k++){if(s->list[k].type==SEG_SPACE&&seen)spaces+=s->list[k].length;else if(s->list[k].type==SEG_WORD||s->list[k].type==SEG_ATOM)seen=1;}}
             if(spaces)gap=free/(float)spaces;
             a=bs->direction?CSS_TA_RIGHT:CSS_TA_LEFT;if(spaces)a=CSS_TA_LEFT;
         }
         float at=left-fx+indent+(free>0?(a==CSS_TA_CENTER?free/2:a==CSS_TA_RIGHT?free:0):a==CSS_TA_RIGHT&&bs->direction?free:0);
         /* Fragments. The boxes open at the start go on. */
         span_t sp={.top=INFINITY,.bottom=-INFINITY};span_level(&sp,&f->stack[0]);
-        for(unsigned d=1;d<=f->depth;d++){level_t *l=&f->stack[d];l->frag=b->frag_count;l->first=0;unsigned keep=f->depth;f->depth=d;web_frag_t *q=frag(f,FRAG_BOX,l->box);f->depth=keep;if(!q)return 0;q->x=at;span_level(&sp,l);}
+        for(unsigned d=1;d<=f->depth;d++){level_t *l=&f->stack[d];l->frag=b->frag_count;l->first=0;unsigned keep=f->depth;f->depth=d;web_frag_t *q=frag(f,FRAG_BOX,l->box);f->depth=keep;if(!q)return 0;q->x=at;if(l->box->style->box_break){q->first=1;at+=clone_edge(l->box,3);}span_level(&sp,l);}
         size_t stop=end,ink=end;while(ink>i&&s->list[ink-1].type!=SEG_WORD&&s->list[ink-1].type!=SEG_ATOM&&s->list[ink-1].type!=SEG_TAB)ink--;
         for(size_t k=i;k<stop&&!t->failed;k++){
             seg_t *g=&s->list[k];level_t *l=&f->stack[f->depth];web_frag_t *q;
@@ -375,7 +380,7 @@ static float lines(web_tree_t *t,web_box_t *b,float cw,float ch,web_floats_t *fl
             for(k=line->frag;k<b->frag_count;k++)if(b->frags[k].type==FRAG_BOX&&b->frags[k].last&&b->frags[k].x<=q->x)b->frags[k].w+=hyphen;
             break;
         }
-        for(unsigned d=f->depth;d>0;d--){level_t *l=&f->stack[d];web_frag_t *q=&b->frags[l->frag];q->w=at-q->x;q->baseline=l->shift;}
+        for(unsigned d=f->depth;d>0;d--){level_t *l=&f->stack[d];web_frag_t *q=&b->frags[l->frag];if(l->box->style->box_break){at+=clone_edge(l->box,1);q->last=1;}q->w=at-q->x;q->baseline=l->shift;}
         /* Heights. */
         float top=sp.top,bottom=sp.bottom;
         if(sp.tall_top>bottom-top)bottom=top+sp.tall_top;

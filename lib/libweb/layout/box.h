@@ -62,7 +62,7 @@ struct web_box {
     uint16_t colspan,rowspan,col,row;
     float *track_x,*track_y; uint16_t track_cols,track_rows; /* sizes for getComputedStyle() and subgrid */
     struct web_svg *svg; /* the drawing of an inline <svg> */
-    struct web_svg_filter *svg_filter; /* filter: url(#id) */
+    struct web_svg_filter *svg_filter; /* filter: url(#id) */ struct web_svg_clip *svg_clip;
     /* filled by paint/: the place in the document, what is drawn in it (x0 y0 x1 y1), its place in the order of drawing */
     float ax,ay,ink[4]; struct web_layer *layer; struct web_space_node *space,*inside; uint32_t order; uint8_t layered; unsigned top; /* its place in the top layer */
 };
@@ -132,6 +132,9 @@ float web_shrink_width(web_tree_t *,web_box_t *,float avail); /* fit-content, bo
 /* floats of one block formatting context; its origin is the content box of the root */
 web_floats_t *web_floats_new(web_tree_t *);
 void web_floats_room(const web_floats_t *,float y,float h,float *left,float *right); /* narrows [left,right] */
+void web_floats_lines(const web_floats_t *,float y,float h,float *left,float *right); /* the same for a line of text, which follows shape-outside */
+void web_floats_shape(web_tree_t *,web_floats_t *,const web_box_t *); /* of the float that was placed last */
+float web_floats_next_line(const web_floats_t *,float y); /* like web_floats_next() */
 float web_floats_place(web_floats_t *,int side,float y,float w,float h,float left,float right,float *x);
 float web_floats_clear(const web_floats_t *,int clear,float y);
 float web_floats_next(const web_floats_t *,float y); /* the nearest lower end of a float, or y */

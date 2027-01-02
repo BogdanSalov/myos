@@ -27,7 +27,7 @@ static const css_field_t fields[CSS_LONGHANDS]={
     [CSS_P_LIST_TYPE]={F(list_type),G(list_string)},[CSS_P_LIST_POSITION]={F(list_position)},[CSS_P_LIST_IMAGE]={F(list_image)},[CSS_P_CURSOR]={F(cursor)},[CSS_P_POINTER_EVENTS]={F(pointer_events)},[CSS_P_DIRECTION]={F(direction)},
     [CSS_P_BORDER_COLLAPSE]={F(border_collapse)},[CSS_P_BORDER_SPACING]={F(border_spacing_x),G(border_spacing_y)},[CSS_P_CAPTION_SIDE]={F(caption_side)},[CSS_P_EMPTY_CELLS]={F(empty_cells)},[CSS_P_TAB_SIZE]={F(tab_size)},[CSS_P_TEXT_SHADOW]={F(text_shadow)},
     [CSS_P_FILL]={F(fill)},[CSS_P_STROKE]={F(stroke)},[CSS_P_STROKE_WIDTH]={F(stroke_width)},[CSS_P_FILL_OPACITY]={F(fill_opacity)},[CSS_P_STROKE_OPACITY]={F(stroke_opacity)},[CSS_P_FILL_RULE]={F(fill_rule)},[CSS_P_CLIP_RULE]={F(clip_rule)},[CSS_P_LINECAP]={F(linecap)},[CSS_P_LINEJOIN]={F(linejoin)},[CSS_P_MITER]={F(miter)},[CSS_P_DASHARRAY]={F(dasharray)},[CSS_P_DASHOFFSET]={F(dashoffset)},[CSS_P_TEXT_ANCHOR]={F(text_anchor)},[CSS_P_DOMINANT]={F(dominant_baseline)},[CSS_P_MARKER_START]={F(marker_start)},[CSS_P_MARKER_MID]={F(marker_mid)},[CSS_P_MARKER_END]={F(marker_end)},[CSS_P_STOP_COLOR]={F(stop_color)},[CSS_P_STOP_OPACITY]={F(stop_opacity)},[CSS_P_VECTOR_EFFECT]={F(vector_effect)},
-    [CSS_P_TEXT_FILL]={F(text_fill),G(text_fill_set)},[CSS_P_TEXT_STROKE_COLOR]={F(text_stroke)},[CSS_P_TEXT_STROKE_WIDTH]={F(text_stroke_width)},[CSS_P_BORDER_IMAGE]={F(border_image)},[CSS_P_USER_SELECT]={F(user_select)},[CSS_P_UNDERLINE_OFFSET]={F(underline_offset)},[CSS_P_ACCENT]={F(accent),G(accent_set)},[CSS_P_WRITING_MODE]={F(writing_mode)},
+    [CSS_P_TEXT_FILL]={F(text_fill),G(text_fill_set)},[CSS_P_TEXT_STROKE_COLOR]={F(text_stroke)},[CSS_P_TEXT_STROKE_WIDTH]={F(text_stroke_width)},[CSS_P_BORDER_IMAGE]={F(border_image)},[CSS_P_USER_SELECT]={F(user_select)},[CSS_P_UNDERLINE_OFFSET]={F(underline_offset)},[CSS_P_ACCENT]={F(accent),G(accent_set)},[CSS_P_WRITING_MODE]={F(writing_mode)},[CSS_P_CARET_COLOR]={F(caret_color),G(caret_set)},[CSS_P_ALIGN_LAST]={F(align_last)},[CSS_P_IMAGE_RENDERING]={F(image_rendering)},[CSS_P_SCROLLBAR_COLOR]={F(scrollbar_color)},
     [CSS_P_DISPLAY]={F(display)},[CSS_P_POSITION]={F(position)},[CSS_P_FLOAT]={F(float_)},[CSS_P_CLEAR]={F(clear)},[CSS_P_TOP]={F(inset[0])},[CSS_P_RIGHT]={F(inset[1])},[CSS_P_BOTTOM]={F(inset[2])},[CSS_P_LEFT]={F(inset[3])},[CSS_P_Z_INDEX]={F(z_index),G(z_set)},
     [CSS_P_WIDTH]={F(width)},[CSS_P_HEIGHT]={F(height)},[CSS_P_MIN_WIDTH]={F(min_width)},[CSS_P_MIN_HEIGHT]={F(min_height)},[CSS_P_MAX_WIDTH]={F(max_width)},[CSS_P_MAX_HEIGHT]={F(max_height)},
     [CSS_P_MARGIN_TOP]={F(margin[0])},[CSS_P_MARGIN_RIGHT]={F(margin[1])},[CSS_P_MARGIN_BOTTOM]={F(margin[2])},[CSS_P_MARGIN_LEFT]={F(margin[3])},[CSS_P_PADDING_TOP]={F(padding[0])},[CSS_P_PADDING_RIGHT]={F(padding[1])},[CSS_P_PADDING_BOTTOM]={F(padding[2])},[CSS_P_PADDING_LEFT]={F(padding[3])},
@@ -47,7 +47,7 @@ static const css_field_t fields[CSS_LONGHANDS]={
     [CSS_P_OBJECT_FIT]={F(object_fit)},[CSS_P_OBJECT_POSITION]={F(object_position)},[CSS_P_ASPECT_RATIO]={F(ratio),G(ratio_auto)},[CSS_P_CONTENT]={F(content),G(content_kind)},[CSS_P_COUNTER_RESET]={F(counter_reset)},[CSS_P_COUNTER_SET]={F(counter_set)},[CSS_P_COUNTER_INCREMENT]={F(counter_increment)},[CSS_P_LINE_CLAMP]={F(line_clamp)},[CSS_P_BOX_ORIENT]={F(box_orient)},
     [CSS_P_BREAK_BEFORE]={F(break_before)},[CSS_P_BREAK_AFTER]={F(break_after)},[CSS_P_COLUMN_COUNT]={F(column_count)},[CSS_P_COLUMN_WIDTH]={F(column_width)},[CSS_P_COLUMN_RULE_WIDTH]={F(column_rule_width)},[CSS_P_COLUMN_RULE_STYLE]={F(column_rule_style)},[CSS_P_COLUMN_RULE_COLOR]={F(column_rule_color)},[CSS_P_COLUMN_SPAN]={F(column_span)},[CSS_P_BREAK_INSIDE]={F(break_inside)},
     [CSS_P_TRANSITION]={F(transition)},[CSS_P_ANIMATION]={F(animation)},[CSS_P_APPEARANCE]={F(appearance)},[CSS_P_ISOLATION]={F(isolation)},[CSS_P_BLEND]={F(blend)},[CSS_P_WILL_CHANGE]={F(will_change)},[CSS_P_CONTAINER_TYPE]={F(container_type)},[CSS_P_CONTAINER_NAME]={F(container_name)},[CSS_P_CONTAIN]={F(contain)},
-    [CSS_P_SCROLLBAR_WIDTH]={F(scrollbar_width)},[CSS_P_SCROLL_BEHAVIOR]={F(scroll_behavior)},[CSS_P_RESIZE]={F(resize)},[CSS_P_UNICODE_BIDI]={F(unicode_bidi)},
+    [CSS_P_SCROLLBAR_WIDTH]={F(scrollbar_width)},[CSS_P_SCROLL_BEHAVIOR]={F(scroll_behavior)},[CSS_P_RESIZE]={F(resize)},[CSS_P_UNICODE_BIDI]={F(unicode_bidi)},[CSS_P_BOX_BREAK]={F(box_break)},[CSS_P_SHAPE_OUTSIDE]={F(shape_outside)},[CSS_P_SHAPE_MARGIN]={F(shape_margin)},[CSS_P_SHAPE_THRESHOLD]={F(shape_threshold)},[CSS_P_CONTENT_VISIBILITY]={F(content_visibility)},
 };
 #undef G
 #undef F
@@ -98,11 +98,18 @@ static const struct {const char *name;short prop;uint8_t swap;} aliases[]={
     {"border-block-start",SH_BORDER_TOP,0},{"border-block-end",SH_BORDER_BOTTOM,0},{"border-inline-start",SH_BORDER_LEFT,1},{"border-inline-end",SH_BORDER_RIGHT,1},
     {"border-start-start-radius",P(RADIUS_TL),1},{"border-start-end-radius",P(RADIUS_TR),1},{"border-end-end-radius",P(RADIUS_BR),1},{"border-end-start-radius",P(RADIUS_BL),1},
     {"word-wrap",P(OVERFLOW_WRAP),0},{"-webkit-border-image",P(BORDER_IMAGE),0},{"grid-row-gap",P(ROW_GAP),0},{"grid-column-gap",P(COLUMN_GAP),0},{"line-clamp",P(LINE_CLAMP),0},{"text-wrap-mode",P(TEXT_WRAP),0},{"text-wrap-style",P(TEXT_WRAP),0},
-    {"page-break-inside",P(BREAK_INSIDE),0},{"page-break-before",P(BREAK_BEFORE),0},{"page-break-after",P(BREAK_AFTER),0},{"text-decoration-skip",-1,0},{"column-fill",-1,0},
+    {"page-break-inside",P(BREAK_INSIDE),0},{"page-break-before",P(BREAK_BEFORE),0},{"page-break-after",P(BREAK_AFTER),0},{"overflow-block",P(OVERFLOW_Y),0},{"overflow-inline",P(OVERFLOW_X),0},{"white-space-collapse",P(WHITE_SPACE),0},
+    {"-webkit-column-break-before",P(BREAK_BEFORE),0},{"-webkit-column-break-after",P(BREAK_AFTER),0},{"-webkit-column-break-inside",P(BREAK_INSIDE),0},
+    {"-webkit-margin-before",P(MARGIN_TOP),0},{"-webkit-margin-after",P(MARGIN_BOTTOM),0},{"-webkit-padding-before",P(PADDING_TOP),0},{"-webkit-padding-after",P(PADDING_BOTTOM),0},
+    {"-webkit-logical-width",P(WIDTH),0},{"-webkit-logical-height",P(HEIGHT),0},{"-webkit-min-logical-width",P(MIN_WIDTH),0},{"-webkit-min-logical-height",P(MIN_HEIGHT),0},{"-webkit-max-logical-width",P(MAX_WIDTH),0},{"-webkit-max-logical-height",P(MAX_HEIGHT),0},
+    {"-webkit-border-before",SH_BORDER_TOP,0},{"-webkit-border-after",SH_BORDER_BOTTOM,0},{"-webkit-border-start",SH_BORDER_LEFT,1},{"-webkit-border-end",SH_BORDER_RIGHT,1},
+    {"-webkit-border-before-width",P(BORDER_TOP_WIDTH),0},{"-webkit-border-after-width",P(BORDER_BOTTOM_WIDTH),0},{"-webkit-border-start-width",P(BORDER_LEFT_WIDTH),1},{"-webkit-border-end-width",P(BORDER_RIGHT_WIDTH),1},
+    {"-webkit-border-before-style",P(BORDER_TOP_STYLE),0},{"-webkit-border-after-style",P(BORDER_BOTTOM_STYLE),0},{"-webkit-border-start-style",P(BORDER_LEFT_STYLE),1},{"-webkit-border-end-style",P(BORDER_RIGHT_STYLE),1},
+    {"-webkit-border-before-color",P(BORDER_TOP_COLOR),0},{"-webkit-border-after-color",P(BORDER_BOTTOM_COLOR),0},{"-webkit-border-start-color",P(BORDER_LEFT_COLOR),1},{"-webkit-border-end-color",P(BORDER_RIGHT_COLOR),1},
     {"transition-property",SH_TRANSITION_PART,0},{"transition-duration",SH_TRANSITION_PART,0},{"transition-delay",SH_TRANSITION_PART,0},{"transition-timing-function",SH_TRANSITION_PART,0},
     {"animation-name",SH_ANIMATION_PART,0},{"animation-duration",SH_ANIMATION_PART,0},{"animation-delay",SH_ANIMATION_PART,0},{"animation-timing-function",SH_ANIMATION_PART,0},{"animation-iteration-count",SH_ANIMATION_PART,0},{"animation-direction",SH_ANIMATION_PART,0},{"animation-fill-mode",SH_ANIMATION_PART,0},{"animation-play-state",SH_ANIMATION_PART,0},
 };
-static short hash_heads[512],hash_next[CSS_LONGHANDS+128];static uint8_t hash_ready; /* value: index+1 of entry */
+static short hash_heads[512],hash_next[CSS_LONGHANDS+192];static uint8_t hash_ready; /* value: index+1 of entry */
 #define ENTRIES_SHORT (sizeof(shorthands)/sizeof(*shorthands))
 #define ENTRIES_ALIAS (sizeof(aliases)/sizeof(*aliases))
 static const char *entry_name(unsigned i){
@@ -145,6 +152,34 @@ static int find(const char *s,size_t n,int *swap,const shorthand_t **sh,int *ali
     return p;
 }
 int css_find_property(const char *s,size_t n){int swap,alias;const shorthand_t *sh;return find(s,n,&swap,&sh,&alias);}
+int css_property_known(const char *s,size_t n){int swap,alias;const shorthand_t *sh;return lookup(s,n,&swap,&sh,&alias)>=0;}
+void css_canonical(const char **name,size_t *n,const char **v,size_t *z){
+    static const struct {const char *from,*to,*always;} other[]={
+        {"page-break-before","break-before","page"},{"page-break-after","break-after","page"},{"page-break-inside","break-inside",NULL},{"-webkit-column-break-before","break-before","column"},{"-webkit-column-break-after","break-after","column"},{"-webkit-column-break-inside","break-inside",NULL},
+        {"word-wrap","overflow-wrap",NULL},{"grid-gap","gap",NULL},{"grid-row-gap","row-gap",NULL},{"grid-column-gap","column-gap",NULL},{"line-clamp","-webkit-line-clamp",NULL}};
+    for(size_t i=0;i<sizeof(other)/sizeof(*other);i++)if(css_word(*name,*n,other[i].from)){
+        *name=other[i].to;*n=strlen(*name);if(v&&other[i].always&&css_word(*v,*z,"always")){*v=other[i].always;*z=strlen(*v);}
+        return;
+    }
+    if(*n>8&&!strncasecmp(*name,"-webkit-",8)&&!css_property_known(*name,*n)){
+        int k=css_kept_find(*name,*n);if(k<0?css_property_known(*name+8,*n-8):strncmp(css_kept_name((unsigned)k,NULL),"-webkit-",8)!=0){*name+=8;*n-=8;}
+    }
+}
+int css_tidy_how(int p){
+    if(p>=CSS_LONGHANDS)switch(p){
+        case SH_FONT:case SH_GRID_ROW:case SH_GRID_COLUMN:case SH_GRID_AREA:case SH_ANIMATION_PART:case SH_CONTAINER:return 0;
+        case SH_GRID_TEMPLATE:case SH_GRID:case SH_BACKGROUND:case SH_MASK:case SH_LIST_STYLE:return CSS_TIDY_LENGTHS;
+        case SH_FLEX:case SH_TRANSITION_PART:case SH_FLOW:return CSS_TIDY_LOWER;
+        default:return CSS_TIDY_LOWER|CSS_TIDY_LENGTHS;
+    }
+    if(p<0)return CSS_TIDY_LOWER;
+    switch(props[p].type){
+    case CSS_TYPE_FAMILY:case CSS_TYPE_GRID_LINE:case CSS_TYPE_AREAS:case CSS_TYPE_ANIMATION:case CSS_TYPE_COUNTER:case CSS_TYPE_CONTENT:case CSS_TYPE_IDENT:case CSS_TYPE_PAINT:case CSS_TYPE_ANY:return 0;
+    case CSS_TYPE_TRACKS:return CSS_TIDY_LENGTHS;
+    case CSS_TYPE_LEN:case CSS_TYPE_LEN_AUTO:case CSS_TYPE_LEN_POS:case CSS_TYPE_SIZE:case CSS_TYPE_MAX_SIZE:case CSS_TYPE_LINE_WIDTH:case CSS_TYPE_GAP:case CSS_TYPE_RADIUS:case CSS_TYPE_PAIR:case CSS_TYPE_POSITIONS:case CSS_TYPE_BG_SIZES:case CSS_TYPE_SHADOW:case CSS_TYPE_ORIGIN:case CSS_TYPE_TRANSLATE:case CSS_TYPE_SPACING:case CSS_TYPE_CLIP:return CSS_TIDY_LOWER|CSS_TIDY_LENGTHS;
+    default:return CSS_TIDY_LOWER;
+    }
+}
 const short *css_shorthand_list(int id){
     if(id==SH_TRANSITION_PART){static const short l[]={P(TRANSITION),-1};return l;}
     if(id==SH_ANIMATION_PART){static const short l[]={P(ANIMATION),-1};return l;}
@@ -295,6 +330,7 @@ static int parse_value(int p,css_cur_t *c,web_arena_t *a,const char *base,css_va
         return any?kw(v,bits):0;
     }
     case CSS_TYPE_PAINT:{
+        if(p==P(SCROLLBAR_COLOR)){if(css_take(c,"auto")){*v=(css_value_t){.t=CSS_V_PTR};return 1;}css_cur_t k=*c;css_color_t q;int now;if(!css_read_color(&k,NULL,&q,&now)||!css_read_color(&k,NULL,&q,&now)||!css_end(k))return 0;}
         css_skip_ws(c);css_cur_t at=*c;css_tok_t t=css_next_solid(c);if(t.t==CSS_T_END)return 0;
         if(t.t==CSS_T_FUNC)css_block(c,')');
         while(!css_end(*c)){css_tok_t n=css_next_solid(c);if(n.t==CSS_T_FUNC)css_block(c,')');}
@@ -382,7 +418,7 @@ static int background(sh_t *s,int mask){
     char *images=web_arena_alloc(s->d->arena,(size_t)(c.end-c.p)+256);size_t used=0;
     if(!j||!images)return 0;
     enum {POS,SIZE,REPEAT,ATTACH,ORIGIN,CLIP};
-    static const struct {int type,prop;const char *initial;} part[]={{POS,P(BG_POSITION),"0 0"},{SIZE,P(BG_SIZE),"auto"},{REPEAT,P(BG_REPEAT),"repeat"},{ATTACH,P(BG_ATTACHMENT),"scroll"},{ORIGIN,P(BG_ORIGIN),"padding-box"},{CLIP,P(BG_CLIP),"border-box"}};
+    static const struct {int type,prop;const char *initial;} part[]={{POS,P(BG_POSITION),"0% 0%"},{SIZE,P(BG_SIZE),"auto"},{REPEAT,P(BG_REPEAT),"repeat"},{ATTACH,P(BG_ATTACHMENT),"scroll"},{ORIGIN,P(BG_ORIGIN),"padding-box"},{CLIP,P(BG_CLIP),"border-box"}};
     for(;;layer++){
         unsigned seen=0;int image=0,boxes=0,last=1;
         while(!css_end(c)){
@@ -605,7 +641,20 @@ int css_parse_declaration(css_decls_t *d,const char *name,size_t n,const char *t
         return emit(d,CSS_CUSTOM,(css_value_t){.t=(uint8_t)(wide>CSS_V_INITIAL||wide==CSS_V_INHERIT?CSS_V_INHERIT:CSS_V_PTR),.p=v},important,0);
     }
     int swap,alias;const shorthand_t *sh;int p=find(name,n,&swap,&sh,&alias);
-    if(p<0||css_end(c))return 0;
+    if(css_end(c))return 0;
+    if(p<0){
+        int k=css_kept_find(name,n),whole=k<0?0:wide_keyword(c);if(k<0)return 0;
+        if(!whole&&!memmem(c.p,(size_t)(c.end-c.p),"var(",4)&&!css_kept_valid(k,c.p,(size_t)(c.end-c.p)))return 0;
+        css_var_t *v=WEB_NEW(d->arena,css_var_t);if(!v)return 0;
+        v->name=css_kept_name((unsigned)k,NULL);v->hash=(uint32_t)k;v->length=(uint32_t)(c.end-c.p);v->value=web_arena_strndup(d->arena,c.p,v->length);
+        return emit(d,CSS_KEPT,(css_value_t){.t=CSS_V_PTR,.p=v},important,0);
+    }
+    if(alias>=0&&p>=0&&p<CSS_LONGHANDS){ /* the same property with other words */
+        const char *s=c.p;size_t z=(size_t)(c.end-c.p);
+        if(p==P(BREAK_BEFORE)||p==P(BREAK_AFTER)){const char *k=name;size_t q=n;css_canonical(&k,&q,&s,&z);}
+        else if(p==P(WHITE_SPACE)){static const char *const to[]={"collapse","normal","preserve","pre-wrap","preserve-breaks","pre-line"};for(int i=0;i<6;i+=2)if(css_word(s,z,to[i])){s=to[i+1];z=strlen(s);break;}}
+        c=(css_cur_t){s,s+z};
+    }
     size_t before=d->count;int wide=wide_keyword(c);
     if(wide){
         css_value_t v={.t=(uint8_t)wide};
@@ -750,9 +799,9 @@ void css_apply(css_style_t *s,int p,const css_value_t *v,const css_style_t *pare
     case CSS_TYPE_DISPLAY:case CSS_TYPE_ALIGN:case CSS_TYPE_CURSOR:case CSS_TYPE_DECORATION:case CSS_TYPE_FLOW:case CSS_TYPE_WILL:case CSS_TYPE_CONTAIN:*byte=(uint8_t)v->kw;return;
     case CSS_TYPE_COLOR:case CSS_TYPE_COLOR_AUTO:{
         css_color_t c=v->color;int current;
-        if(t==CSS_V_KW){s->accent_set=0;return;}
+        if(t==CSS_V_KW){*(p==P(CARET_COLOR)?&s->caret_set:&s->accent_set)=0;return;}
         if(t==CSS_V_TEXT){css_cur_t k={v->p,(const char *)v->p+v->len};if(!css_read_color(&k,e,&c,&current))return;}
-        *(css_color_t *)at=c;if(p==P(TEXT_FILL))s->text_fill_set=1;else if(p==P(ACCENT))s->accent_set=1;
+        *(css_color_t *)at=c;if(p==P(TEXT_FILL))s->text_fill_set=1;else if(p==P(ACCENT))s->accent_set=1;else if(p==P(CARET_COLOR))s->caret_set=1;
         return;
     }
     case CSS_TYPE_LEN:case CSS_TYPE_LEN_AUTO:case CSS_TYPE_LEN_POS:case CSS_TYPE_SIZE:case CSS_TYPE_MAX_SIZE:case CSS_TYPE_GAP:case CSS_TYPE_SPACING:
@@ -842,6 +891,7 @@ static void out_len(out_t *o,const css_len_t *l){
     else if(l->pct!=0){out_number(o,l->pct);out(o,"%%");}
     else out_px(o,l->px);
 }
+static int same_length(const css_len_t *a,const css_len_t *b){return a->t==b->t&&a->px==b->px&&a->pct==b->pct&&a->calc==b->calc;}
 static void out_word(out_t *o,const char *words,int k){
     while(k-->0&&words)if((words=strchr(words,'|')))words++;
     if(words)out(o,"%.*s",(int)strcspn(words,"|"),words);
@@ -945,9 +995,10 @@ int css_serialize(const css_style_t *s,int p,char *buffer,size_t cap){
     case CSS_TYPE_CONTAIN:out(o,"%s",byte==0?"none":byte==3?"content":byte==1?"layout":"paint");break;
     case CSS_TYPE_COLOR:case CSS_TYPE_COLOR_AUTO:
         if(p==P(ACCENT)&&!s->accent_set){out(o,"auto");break;}
+        if(p==P(CARET_COLOR)&&!s->caret_set){out_color(o,s->color);break;}
         {css_color_t c=*(const css_color_t *)at;if(c==CSS_CURRENT||(p==P(TEXT_FILL)&&!s->text_fill_set))c=s->color;out_color(o,c);}break;
     case CSS_TYPE_LINE_WIDTH:{
-        int none_=p==P(OUTLINE_WIDTH)?!s->outline_style:p==P(COLUMN_RULE_WIDTH)?s->column_rule_style<2:s->border_style[p-P(BORDER_TOP_WIDTH)]<2;
+        int none_=p!=P(OUTLINE_WIDTH)&&p!=P(COLUMN_RULE_WIDTH)&&s->border_style[p-P(BORDER_TOP_WIDTH)]<2;
         out_px(o,none_?0:number);break;
     }
     case CSS_TYPE_SPACING:if(number==0){out(o,p==P(LETTER_SPACING)?"normal":"0px");break;}out_px(o,number);break;
@@ -966,7 +1017,9 @@ int css_serialize(const css_style_t *s,int p,char *buffer,size_t cap){
         while(*c){size_t n=strcspn(c,",");int quote=memchr(c,' ',n)!=NULL;out(o,quote?"\"%.*s\"":"%.*s",(int)n,c);c+=n;if(*c){c++;out(o,", ");}}
         break;
     }
-    case CSS_TYPE_PAINT:out(o,"%s",ptr?(const char *)ptr:p==P(FILL)?"rgb(0, 0, 0)":"none");break;
+    case CSS_TYPE_PAINT:
+        if(p==P(SCROLLBAR_COLOR)){css_env_t e={.em=16,.rem=16,.current=s->color};char *k=ptr?css_tidy(ptr,strlen(ptr),CSS_TIDY_LOWER,&e):NULL;out(o,"%s",k?k:"auto");free(k);break;}
+        out(o,"%s",ptr?(const char *)ptr:p==P(FILL)?"rgb(0, 0, 0)":"none");break;
     case CSS_TYPE_IDENT:out(o,"%s",ptr?(const char *)ptr:"none");break;
     case CSS_TYPE_VALIGN:if(s->vertical_align==CSS_VA_LEN)out_len(o,&s->vertical_offset);else out_word(o,"baseline|sub|super|top|text-top|middle|bottom|text-bottom",s->vertical_align);break;
     case CSS_TYPE_RATIO:if(s->ratio_auto)out(o,s->ratio>0?"auto ":"auto");if(s->ratio>0){out_number(o,s->ratio);out(o," / 1");}break;
@@ -1033,15 +1086,19 @@ int css_serialize(const css_style_t *s,int p,char *buffer,size_t cap){
     case CSS_TYPE_COUNTER:if(!ptr)out(o,"none");for(const css_counter_t *i=ptr;i;i=i->next)out(o,"%s %d%s",i->name,i->value,i->next?" ":"");break;
     case CSS_TYPE_CLIP_PATH:{
         const css_clip_t *k=ptr;if(!k){out(o,"none");break;}
-        if(k->type==1){out(o,"inset(");for(int i=0;i<4;i++){if(i)out(o," ");out_len(o,&k->v[i]);}}
+        static const char boxes[]="|margin-box|border-box|padding-box|content-box";
+        if(k->text){if(k->type==6)out(o,"path(\"%s\")",k->text);else out(o,"%s",k->text);}
+        if(!k->type||k->text){if(k->box)out_word(o,boxes,k->box);break;}
+        if(k->type==1){out(o,"inset(");int n=!same_length(&k->v[3],&k->v[1])?4:!same_length(&k->v[2],&k->v[0])?3:!same_length(&k->v[1],&k->v[0])?2:1;for(int i=0;i<n;i++){if(i)out(o," ");out_len(o,&k->v[i]);}
+            if(k->round){out(o," round");n=!same_length(&k->v[7],&k->v[5])?4:!same_length(&k->v[6],&k->v[4])?3:!same_length(&k->v[5],&k->v[4])?2:1;for(int i=0;i<n;i++){out(o," ");out_len(o,&k->v[4+i]);}}}
         else if(k->type==4){out(o,"polygon(");for(unsigned i=0;i<k->count;i++){if(i)out(o,", ");out_len(o,&k->points[i*2]);out(o," ");out_len(o,&k->points[i*2+1]);}}
-        else{out(o,k->type==2?"circle(":"ellipse(");for(int i=0;i<k->type-1;i++){out_len(o,&k->v[i]);out(o," ");}out(o,"at ");out_len(o,&k->v[2]);out(o," ");out_len(o,&k->v[3]);}
-        out(o,")");break;
+        else{const char *gap="";out(o,k->type==2?"circle(":"ellipse(");for(int i=0;i<k->type-1;i++)if(k->v[i].t!=CSS_AUTO){out(o,"%s",gap);out_len(o,&k->v[i]);gap=" ";}if(k->at){out(o,"%sat ",gap);out_len(o,&k->v[2]);out(o," ");out_len(o,&k->v[3]);}}
+        out(o,")");if(k->box){out(o," ");out_word(o,boxes,k->box);}break;
     }
     case CSS_TYPE_CLIP:{const css_clip_t *k=ptr;if(!k){out(o,"auto");break;}out(o,"rect(");for(int i=0;i<4;i++){if(i)out(o,", ");out_len(o,&k->v[i]);}out(o,")");break;}
     case CSS_TYPE_TRANSITION:{
         const css_anim_t *k=ptr;if(!k){out(o,"all");break;}
-        for(;k;k=k->next){out(o,"%s ",k->prop==-1?"all":k->prop<0?"none":css_property_name(k->prop)?css_property_name(k->prop):"all");out_time(o,k->duration);if(!eases(&k->timing)){out(o," ");out_timing(o,&k->timing);}if(k->delay!=0){out(o," ");out_time(o,k->delay);}if(k->next)out(o,", ");}break;
+        for(;k;k=k->next){const char *of=k->prop==-1?NULL:k->prop<0?"none":css_property_name(k->prop);if(of)out(o,"%s ",of);out_time(o,k->duration);if(!eases(&k->timing)){out(o," ");out_timing(o,&k->timing);}if(k->delay!=0){out(o," ");out_time(o,k->delay);}if(k->next)out(o,", ");}break;
     }
     case CSS_TYPE_ANIMATION:{
         const css_anim_t *k=ptr;if(!k){out(o,"none");break;}

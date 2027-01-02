@@ -265,7 +265,7 @@ int web_field_key(web_page_t *p,web_node_t *n,const web_input_event_t *e){
     else if(!strcmp(k,"Delete")){if(!lock)web_field_edit(p,n,a,a<z?z:right(v,at,ctrl),"","deleteContentForward");}
     else if(enter){
         if(area){if(!lock)web_field_edit(p,n,a,z,"\n","insertLineBreak");}
-        else{if(f->changed){char *now=web_field_value(n);int differs=!f->at_focus||strcmp(f->at_focus,now);free(f->at_focus);f->at_focus=now;f->changed=0;if(differs)web_event(p,n,"change",WEB_EVENT_BUBBLES);}web_node_t *form=web_form_of(p,n);if(form)web_form_submit(p,form,NULL,2);}
+        else{if(f->changed){char *now=web_field_value(n);int differs=!f->at_focus||strcmp(f->at_focus,now);free(f->at_focus);f->at_focus=now;f->changed=0;if(differs)web_event(p,n,"change",WEB_EVENT_BUBBLES);}if(web_attr_is(n,"type","search"))web_event(p,n,"search",WEB_EVENT_BUBBLES);web_node_t *form=web_form_of(p,n);if(form)web_form_submit(p,form,NULL,2);}
     }
     else if(!strcmp(k,"Home")||!strcmp(k,"End")||(area&&(up||down||!strcmp(k,"PageUp")||!strcmp(k,"PageDown")))){
         lay_t o;if(lay(p,n,&o)){

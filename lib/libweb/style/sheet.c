@@ -1,6 +1,7 @@
 /* A style sheet: rules, nesting, at-rules, and the media and container
  * queries their conditions ask. Interface: css.h. */
 #include "values.h"
+#include <lexbor/dom/interfaces/character_data.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -408,10 +409,32 @@ static void svg_hints(css_decls_t *d,const lxb_dom_node_t *n){ /* presentation a
         }
     }
 }
+static int text_rtl(const lxb_dom_node_t *n,const lxb_dom_node_t *top){ /* of the first letter; -1: there is none */
+    if(n->type==LXB_DOM_NODE_TYPE_TEXT){
+        size_t k=0;const lxb_dom_character_data_t *t=lxb_dom_interface_character_data((lxb_dom_node_t *)(uintptr_t)n);const unsigned char *s=t->data.data;k=t->data.length;
+        for(size_t i=0;i<k;){
+            unsigned c=s[i];int m=c<0x80?1:c<0xe0?2:c<0xf0?3:4;if(i+(size_t)m>k)break;
+            if(m>1){c&=0xffu>>(m+1);for(int j=1;j<m;j++)c=c<<6|(s[i+(size_t)j]&63);}
+            i+=(size_t)m;
+            if((c>=0x5be&&c<0x660)||(c>=0x66d&&c<0x6f0)||(c>=0x6fa&&c<0x900)||(c>=0xfb1d&&c<0xfe00)||(c>=0xfe70&&c<0xfeff)||(c>=0x10800&&c<0x11000)||(c>=0x1e800&&c<0x1f000))return 1;
+            if((c|32)-'a'<26||c==0xaa||c==0xb5||c==0xba||(c>=0xc0&&c<0x2b9&&c!=0xd7&&c!=0xf7)||(c>=0x370&&c<0x590)||(c>=0x900&&c<0x2000)||(c>=0x3041&&c<0xfb1d)||c>=0x10000)return 0;
+        }
+        return -1;
+    }
+    if(n->type==LXB_DOM_NODE_TYPE_ELEMENT&&n!=top&&(n->local_name==LXB_TAG_BDI||n->local_name==LXB_TAG_SCRIPT||n->local_name==LXB_TAG_STYLE||n->local_name==LXB_TAG_TEXTAREA||css_attr(n,"dir",NULL)))return -1;
+    for(const lxb_dom_node_t *k=n->first_child;k;k=k->next){int r=text_rtl(k,top);if(r>=0)return r;}
+    return -1;
+}
+int css_node_rtl(const lxb_dom_node_t *n){
+    size_t k=0;const char *v=css_attr(n,"dir",&k);if(v&&css_word(v,k,"rtl"))return 1;
+    if(v&&css_word(v,k,"ltr"))return 0;
+    if(v?!css_word(v,k,"auto"):n->local_name!=LXB_TAG_BDI)return -1;
+    return text_rtl(n,n)==1;
+}
 void css_hints(css_decls_t *d,const lxb_dom_node_t *n){
     size_t k=0;const char *v;uintptr_t tag=n->local_name;
     if(n->ns==LXB_NS_SVG)svg_hints(d,n);
-    if((v=css_attr(n,"dir",&k))&&(css_word(v,k,"rtl")||css_word(v,k,"ltr")))hint(d,"direction",v,k);
+    int rtl=css_node_rtl(n);if(rtl>=0)hint(d,"direction",rtl?"rtl":"ltr",3);
     if(css_attr(n,"hidden",NULL)&&!((v=css_attr(n,"hidden",&k))&&css_word(v,k,"until-found")))hint(d,"display","none",4);
     switch(tag){
     case LXB_TAG_IMG:case LXB_TAG_VIDEO:case LXB_TAG_IFRAME:case LXB_TAG_CANVAS:case LXB_TAG_EMBED:case LXB_TAG_OBJECT:case LXB_TAG_INPUT:case LXB_TAG_SVG:{

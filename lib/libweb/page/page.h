@@ -129,6 +129,10 @@ void web_page_check_load(web_page_t *); /* the load event when everything is the
 web_look_t web_page_look(web_page_t *);
 void web_page_scroll(web_page_t *,float x,float y); /* of the window; limited to what there is */
 int web_page_scroll_box(web_page_t *,const web_box_t *,float x,float y); /* of an element, the same; 1: it moved */
+/* snap.c: where scrolling of an element or of the window (its root) really ends */
+void web_snap(web_page_t *,const web_node_t *,float *x,float *y,int step); /* step: by wheel or key, always gets to the next place */
+int web_snap_stays(web_page_t *,const web_node_t *,int axis); /* overscroll-behavior: what is around doesn't scroll with it */
+void web_snap_edges(web_page_t *,const web_node_t *,int padding,float w,float h,float edge[4]); /* scroll-margin or scroll-padding */
 void web_page_reveal(web_page_t *,const web_node_t *,int block); /* scrollIntoView: 0 nearest, 1 start, 2 center, 3 end */
 int web_page_fragment(web_page_t *,const char *hash); /* goes to #id; 0: not there */
 int web_page_rect(web_page_t *,const web_node_t *,web_rect_t *); /* in the window, CSS pixels; update first */

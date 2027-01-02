@@ -451,13 +451,20 @@ static float into(float at,float size,float room,int how){ /* how far to move so
 }
 void web_page_reveal(web_page_t *p,const web_node_t *n,int how){
     web_page_update(p);web_rect_t r,o;if(!web_page_rect(p,n,&r))return;
+    float m[4]={0},e4[4]={0};if(p->script){web_snap_edges(p,n,0,0,0,m);}
+    #define WIDER(r) (r.x-=m[3],r.y-=m[0],r.w+=m[1]+m[3],r.h+=m[0]+m[2])
+    WIDER(r);
     for(const web_node_t *up=n->parent;up;up=up->parent){
         const web_box_t *b=web_tree_box(p->tree,up);if(!b||(!web_box_scrolls(b,0)&&!web_box_scrolls(b,1))||!web_page_rect(p,up,&o))continue;
         web_extra_t *e=web_extra((web_node_t *)(uintptr_t)up);if(!e)continue;
-        float x=e->scroll_x+into(r.x-o.x-b->border[3],r.w,b->w-b->border[1]-b->border[3],0),y=e->scroll_y+into(r.y-o.y-b->border[0],r.h,b->h-b->border[0]-b->border[2],how);
+        float vw=b->w-b->border[1]-b->border[3],vh=b->h-b->border[0]-b->border[2];if(p->script)web_snap_edges(p,up,1,vw,vh,e4);
+        float x=e->scroll_x+into(r.x-o.x-b->border[3]-e4[3],r.w,vw-e4[1]-e4[3],0),y=e->scroll_y+into(r.y-o.y-b->border[0]-e4[0],r.h,vh-e4[0]-e4[2],how);
         web_page_scroll_box(p,b,x,y);if(!web_page_rect(p,n,&r))return;
+        WIDER(r);
     }
-    web_page_scroll(p,p->scroll_x+into(r.x,r.w,p->width,0),p->scroll_y+into(r.y,r.h,p->height,how));
+    #undef WIDER
+    memset(e4,0,sizeof(e4));if(p->script&&web_page_root(p))web_snap_edges(p,web_page_root(p),1,p->width,p->height,e4);
+    web_page_scroll(p,p->scroll_x+into(r.x-e4[3],r.w,p->width-e4[1]-e4[3],0),p->scroll_y+into(r.y-e4[0],r.h,p->height-e4[0]-e4[2],how));
 }
 int web_page_fragment(web_page_t *p,const char *hash){
     if(*hash=='#')hash++;

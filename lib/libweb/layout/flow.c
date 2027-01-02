@@ -6,13 +6,78 @@
 #include <string.h>
 
 /* ---- floats ---- */
-typedef struct {float x0,x1,y0,y1;uint8_t right;} float_t_;
+typedef struct {unsigned count;float margin;const float *at;} shape_t; /* corners as x y pairs */
+typedef struct {float x0,x1,y0,y1;uint8_t right;const shape_t *shape;} float_t_;
 struct web_floats {web_arena_t *arena;float_t_ *list;unsigned count,capacity;float last_y;};
 web_floats_t *web_floats_new(web_tree_t *t){web_floats_t *f=WEB_NEW(&t->arena,web_floats_t);if(f)f->arena=&t->arena;else t->failed=1;return f;}
 int web_floats_any(const web_floats_t *f){return f&&f->count>0;}
 void web_floats_room(const web_floats_t *f,float y,float h,float *left,float *right){
     if(h<=0)h=0.01f;
     for(unsigned i=0;f&&i<f->count;i++){const float_t_ *k=&f->list[i];if(k->y1<=y+0.01f||k->y0>=y+h-0.005f)continue;if(k->right)*right=min_f(*right,k->x0);else *left=max_f(*left,k->x1);}
+}
+/* How far the shape reaches to one side between two heights. */
+static int reaches(const shape_t *s,float y0,float y1,int right,float *x){
+    int any=0;float best=right?INFINITY:-INFINITY,m=s->margin;
+    for(unsigned i=0;i<s->count;i++){
+        const float *a=&s->at[i*2],*b=&s->at[(i+1)%s->count*2];int parts=m>0?(int)min_f(hypotf(b[0]-a[0],b[1]-a[1])/2+1,64):1;
+        for(int k=0;k<parts;k++){
+            float t0=(float)k/(float)parts,t1=(float)(k+1)/(float)parts,ax=a[0]+(b[0]-a[0])*t0,ay=a[1]+(b[1]-a[1])*t0,bx=a[0]+(b[0]-a[0])*t1,by=a[1]+(b[1]-a[1])*t1;
+            if(ay>by){float q=ax;ax=bx;bx=q;q=ay;ay=by;by=q;}
+            if(by<=y0-m||ay>=y1+m)continue;
+            float lo=max_f(ay,y0-m),hi=min_f(by,y1+m),h=by-ay;
+            for(int q=0;q<2;q++){
+                float y=q?hi:lo,x0=h>0?ax+(bx-ax)*(y-ay)/h:q?bx:ax,d=y<y0?y0-y:y>y1?y-y1:0,out=m>0?sqrtf(max_f(m*m-d*d,0)):0;
+                best=right?min_f(best,x0-out):max_f(best,x0+out);any=1;
+            }
+        }
+    }
+    *x=best;return any;
+}
+void web_floats_lines(const web_floats_t *f,float y,float h,float *left,float *right){
+    if(h<=0)h=0.01f;
+    for(unsigned i=0;f&&i<f->count;i++){
+        const float_t_ *k=&f->list[i];float x=k->right?k->x0:k->x1;if(k->y1<=y+0.01f||k->y0>=y+h-0.005f)continue;
+        if(k->shape){if(!reaches(k->shape,y,y+h,k->right,&x))continue;x=max_f(k->x0,min_f(k->x1,x));}
+        if(k->right)*right=min_f(*right,x);else *left=max_f(*left,x);
+    }
+}
+float web_floats_next_line(const web_floats_t *f,float y){
+    for(unsigned i=0;f&&i<f->count;i++)if(f->list[i].shape&&f->list[i].y0<=y+0.01f&&f->list[i].y1>y+1)return y+1;
+    return web_floats_next(f,y);
+}
+void web_floats_shape(web_tree_t *t,web_floats_t *f,const web_box_t *b){
+    const css_clip_t *c=b->style->shape_outside;if(!c||!f->count||(c->type>4))return;
+    float_t_ *k=&f->list[f->count-1];float x=k->x0,y=k->y0,w=k->x1-k->x0,h=k->y1-k->y0,r[8]={0};int box=c->box?c->box:CSS_BOX_MARGIN;
+    for(int i=0;i<box;i++){const float zero[4]={0},*e=i==1?b->margin:i==2?b->border:i==3?b->padding:zero;x+=e[3];y+=e[0];w-=e[1]+e[3];h-=e[0]+e[2];}
+    if(w<0)w=0;
+    if(h<0)h=0;
+    shape_t *o=WEB_NEW(&t->arena,shape_t);float *p=WEB_NEW_N(&t->arena,float,2*(c->type==4?c->count:68));if(!o||!p){t->failed=1;return;}
+    o->at=p;o->margin=css_len(&b->style->shape_margin,t->width);
+    if(c->type==4){for(unsigned i=0;i<c->count;i++){p[i*2]=x+css_len(&c->points[i*2],w);p[i*2+1]=y+css_len(&c->points[i*2+1],h);}o->count=c->count;k->shape=o;return;}
+    if(c->type==2||c->type==3){
+        float cx=css_len(&c->v[2],w),cy=css_len(&c->v[3],h),rx,ry;
+        if(c->type==2)rx=ry=c->v[0].t==CSS_AUTO?min_f(min_f(fabsf(cx),fabsf(w-cx)),min_f(fabsf(cy),fabsf(h-cy))):css_len(&c->v[0],hypotf(w,h)/1.41421356f);
+        else{rx=c->v[0].t==CSS_AUTO?min_f(fabsf(cx),fabsf(w-cx)):css_len(&c->v[0],w);ry=c->v[1].t==CSS_AUTO?min_f(fabsf(cy),fabsf(h-cy)):css_len(&c->v[1],h);}
+        for(int i=0;i<64;i++){float a=(float)i*6.2831853f/64;p[i*2]=x+cx+rx*cosf(a);p[i*2+1]=y+cy+ry*sinf(a);}
+        o->count=64;k->shape=o;return;
+    }
+    if(c->type==1){
+        float e[4];for(int i=0;i<4;i++)e[i]=css_len(&c->v[i],i&1?w:h);
+        for(int i=0;c->round&&i<8;i++)r[i]=css_len(&c->v[4+i/2],i&1?h:w);
+        x+=e[3];y+=e[0];w=max_f(w-e[1]-e[3],0);h=max_f(h-e[0]-e[2],0);
+    }else for(int i=0;i<8;i++){ /* the corners of the border, moved to that box */
+        float q=css_len(&b->style->radius[i/2][i&1],i&1?b->h:b->w);int side=i&1?(i<4?0:2):(i==0||i==6?3:1);
+        if(box==CSS_BOX_MARGIN&&q>0)q+=b->margin[side];
+        if(box>=CSS_BOX_PADDING)q-=b->border[side];
+        if(box==CSS_BOX_CONTENT)q-=b->padding[side];
+        r[i]=max_f(q,0);
+    }
+    float fit=1;for(int i=0;i<4;i++){float all=i&1?h:w,sum=i==0?r[0]+r[2]:i==1?r[3]+r[5]:i==2?r[4]+r[6]:r[1]+r[7];if(sum>all)fit=min_f(fit,all/sum);}
+    for(int i=0;i<68;i++){ /* 17 points for each corner */
+        int q=i/17;float rx=r[q*2]*fit,ry=r[q*2+1]*fit,a=((float)q-2+(float)(i%17)/16)*1.5707963f;
+        float cx=q==0||q==3?x+rx:x+w-rx,cy=q<2?y+ry:y+h-ry;p[i*2]=cx+rx*cosf(a);p[i*2+1]=cy+ry*sinf(a);
+    }
+    o->count=68;k->shape=o;
 }
 float web_floats_next(const web_floats_t *f,float y){
     float best=INFINITY;for(unsigned i=0;f&&i<f->count;i++)if(f->list[i].y1>y+0.01f&&f->list[i].y1<best)best=f->list[i].y1;
@@ -33,7 +98,7 @@ float web_floats_place(web_floats_t *f,int right,float y,float w,float h,float l
         y=next;
     }
     if(f->count==f->capacity){unsigned n=f->capacity?f->capacity*2:8;float_t_ *k=WEB_NEW_N(f->arena,float_t_,n);if(!k)return y;if(f->count)memcpy(k,f->list,f->count*sizeof(*k));f->list=k;f->capacity=n;}
-    f->list[f->count++]=(float_t_){*x,*x+w,y,y+max_f(h,0),(uint8_t)right};f->last_y=y;return y;
+    f->list[f->count++]=(float_t_){*x,*x+w,y,y+max_f(h,0),(uint8_t)right,NULL};f->last_y=y;return y;
 }
 /* ---- sizes ---- */
 void web_edges(web_box_t *b,float base){
@@ -313,7 +378,7 @@ static float flow(web_tree_t *t,web_box_t *b,float cw,float ch,web_floats_t *f,f
             sp.shrink=1;web_edges(k,cw);web_layout_box(t,k,sp);
             float top=fy+y+gap,x,w=k->w+k->margin[1]+k->margin[3],h=k->h+k->margin[0]+k->margin[2];
             if(k->style->clear)top=web_floats_clear(f,k->style->clear,top);
-            top=web_floats_place(f,k->style->float_==2,top,w,h,fx,fx+cw,&x);
+            top=web_floats_place(f,k->style->float_==2,top,w,h,fx,fx+cw,&x);if(k->style->shape_outside)web_floats_shape(t,f,k);
             k->x=ox+x-fx+k->margin[3];k->y=oy+top-fy+k->margin[0];web_relative(k,cw,ch);continue;
         }
         strut(t,k,cw);web_edges(k,cw);

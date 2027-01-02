@@ -517,35 +517,53 @@ static int content(css_cur_t *c,web_arena_t *a,const char *base,const char *list
     }
     *out=head;return head!=NULL;
 }
-static int clip_path(css_cur_t *c,const css_env_t *e,web_arena_t *a,const void **out){
-    *out=NULL;if(css_take(c,"none"))return 1;
-    css_tok_t t=css_next_solid(c);
-    if(t.t==CSS_T_URL||t.t==CSS_T_IDENT)return 1;
+static int shape_box(css_cur_t *c,css_clip_t *r){
+    static const struct {const char *name;int box;} boxes[]={{"margin-box",CSS_BOX_MARGIN},{"border-box",CSS_BOX_BORDER},{"padding-box",CSS_BOX_PADDING},{"content-box",CSS_BOX_CONTENT},{"fill-box",CSS_BOX_CONTENT},{"stroke-box",CSS_BOX_BORDER},{"view-box",CSS_BOX_BORDER}};
+    for(size_t i=0;i<sizeof(boxes)/sizeof(*boxes);i++)if(css_take(c,boxes[i].name)){r->box=(uint8_t)boxes[i].box;return 1;}
+    return 0;
+}
+static int shape(css_cur_t *c,const css_env_t *e,web_arena_t *a,css_clip_t *r){
+    css_skip_ws(c);css_cur_t at=*c;css_tok_t t=css_next_solid(c);
+    if(t.t==CSS_T_URL){r->type=7;r->text=css_dup(a,at.p,(size_t)(c->p-at.p));return 1;}
     if(t.t!=CSS_T_FUNC)return 0;
-    css_cur_t in=css_block(c,')');css_clip_t *r=WEB_NEW(a,css_clip_t);if(!r)return 0;
-    if(css_is(&t,"url")||css_is(&t,"path"))return 1;
-    *out=r;
-    if(css_is(&t,"inset")){
-        int n=0;r->type=1;while(n<4&&css_read_len(&in,e,&r->v[n]))n++;
-        if(!n)return 0;
-        if(n<2)r->v[1]=r->v[0];
-        if(n<3)r->v[2]=r->v[0];
-        if(n<4)r->v[3]=r->v[1];
-        if(css_take(&in,"round")&&css_read_len(&in,e,&r->v[4]))r->count=1;
+    css_cur_t in=css_block(c,')');
+    if(css_is(&t,"url")){r->type=7;r->text=css_dup(a,at.p,(size_t)(c->p-at.p));return 1;}
+    if(css_is(&t,"path")){if(css_take(&in,"evenodd")||css_take(&in,"nonzero"))css_delim(&in,',');t=css_next_solid(&in);if(t.t!=CSS_T_STRING)return 0;r->type=6;r->text=css_dup(a,t.s,t.n);return 1;}
+    if(css_is(&t,"inset")||css_is(&t,"rect")||css_is(&t,"xywh")){
+        int n=0,plain=css_is(&t,"inset");r->type=1;
+        while(n<4){if(!plain&&css_take(&in,"auto"))r->v[n]=(css_len_t){.pct=n==1||n==2?100:0};else if(!css_read_len(&in,e,&r->v[n]))break;n++;}
+        if(!n||(!plain&&n<4))return 0;
+        #define REST(at,n) do{if(n<2)r->v[at+1]=r->v[at];if(n<3)r->v[at+2]=r->v[at];if(n<4)r->v[at+3]=r->v[at+1];}while(0)
+        REST(0,n);
+        if(css_take(&in,"round")){for(n=0;n<4&&css_read_len(&in,e,&r->v[4+n]);)n++;if(!n)return 0;REST(4,n);r->round=1;}
+        #undef REST
+        #define FROM_END(l) l=(css_len_t){.px=-l.px,.pct=100-l.pct}
+        if(!plain){ /* rect() counts from the top left corner, xywh() has a size */
+            if(css_is(&t,"xywh")){css_len_t x=r->v[0],y=r->v[1],w=r->v[2],h=r->v[3];r->v[0]=y;r->v[3]=x;r->v[1]=(css_len_t){.px=x.px+w.px,.pct=x.pct+w.pct};r->v[2]=(css_len_t){.px=y.px+h.px,.pct=y.pct+h.pct};}
+            FROM_END(r->v[1]);FROM_END(r->v[2]);
+        }
         return 1;
     }
     if(css_is(&t,"circle")||css_is(&t,"ellipse")){
         r->type=css_is(&t,"circle")?2:3;r->v[2]=r->v[3]=(css_len_t){.pct=50};
         for(int i=0;i<r->type-1;i++)if(css_take(&in,"closest-side")||css_take(&in,"farthest-side")||!css_read_len(&in,e,&r->v[i]))r->v[i].t=CSS_AUTO;
-        return !css_take(&in,"at")||css_read_position(&in,e,&r->v[2],&r->v[3]);
+        if(!css_take(&in,"at"))return css_end(in);
+        r->at=1;return css_read_position(&in,e,&r->v[2],&r->v[3]);
     }
     if(css_is(&t,"polygon")){
-        r->type=4;css_take(&in,"evenodd");css_take(&in,"nonzero");css_delim(&in,',');
-        r->points=WEB_NEW_N(a,css_len_t,128);if(!r->points)return 0;
-        do{if(r->count==64||!css_read_len(&in,e,&r->points[r->count*2])||!css_read_len(&in,e,&r->points[r->count*2+1]))return 0;r->count++;}while(css_delim(&in,','));
-        return r->count>=3;
+        r->type=4;if(css_take(&in,"evenodd")||css_take(&in,"nonzero"))css_delim(&in,',');
+        r->points=WEB_NEW_N(a,css_len_t,512);if(!r->points)return 0;
+        do{if(r->count==256||!css_read_len(&in,e,&r->points[r->count*2])||!css_read_len(&in,e,&r->points[r->count*2+1]))return 0;r->count++;}while(css_delim(&in,','));
+        return 1;
     }
     return 0;
+}
+static int clip_path(css_cur_t *c,const css_env_t *e,web_arena_t *a,const void **out){
+    *out=NULL;if(css_take(c,"none"))return 1;
+    css_clip_t *r=WEB_NEW(a,css_clip_t);if(!r)return 0;
+    int box=shape_box(c,r),any=0;if(!css_end(*c)){if(!shape(c,e,a,r))return 0;any=1;}
+    if(!box)box=shape_box(c,r);
+    *out=r;return box||any;
 }
 static int old_clip(css_cur_t *c,const css_env_t *e,web_arena_t *a,const void **out){
     *out=NULL;if(css_take(c,"auto"))return 1;

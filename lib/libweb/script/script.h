@@ -26,6 +26,7 @@ enum { WEB_EVENT_BUBBLES=1, WEB_EVENT_CANCELABLE=2 };
 /* They return 1 when a listener called preventDefault(). target NULL: the window; the document is its node. */
 int web_event(web_page_t *,web_node_t *target,const char *type,unsigned flags);
 int web_event_mouse(web_page_t *,web_node_t *target,const char *type,const web_input_event_t *,int detail,web_node_t *related); /* click, mouse*, pointer*, wheel, contextmenu... with what bubbles of each */
+char *web_kept(web_page_t *,web_node_t *,const char *name); /* a property without effect on the layout (style/kept.c), computed; NULL without scripts; free() */
 int web_event_key(web_page_t *,web_node_t *target,const char *type,const web_input_event_t *);
 int web_event_input(web_page_t *,web_node_t *target,const char *type,const char *kind,const char *data); /* beforeinput, input */
 int web_event_named(web_page_t *,web_node_t *target,const char *type,const char *name,const char *value,const char *other); /* hashchange (old, new), popstate (state), animation* and transition* (name, seconds, pseudo), error (message, url), focus* (-) */

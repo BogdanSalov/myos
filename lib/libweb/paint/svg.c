@@ -259,7 +259,8 @@ static node_t *element(make_t *c,const lxb_dom_node_t *n,const css_style_t *up,i
         if(s->marker_start||s->marker_mid||s->marker_end){marker(c,o,0,s->marker_start,s);marker(c,o,1,s->marker_mid,s);marker(c,o,2,s->marker_end,s);}
     }
     const lxb_dom_node_t *found;
-    if((v=attr(n,"clip-path",&k))&&(o->clip=reference(c,v,k,"clippath",s,&found))){const char *u=attr(found,"clippathunits",&k);if(!u)u=attr(found,"clipPathUnits",&k);o->clip_user=(uint8_t)!(u&&css_word(u,k,"objectboundingbox"));}
+    if(s->clip_path&&s->clip_path->type==7){v=s->clip_path->text;k=strlen(v);}else v=attr(n,"clip-path",&k);
+    if(v&&(o->clip=reference(c,v,k,"clippath",s,&found))){const char *u=attr(found,"clippathunits",&k);if(!u)u=attr(found,"clipPathUnits",&k);o->clip_user=(uint8_t)!(u&&css_word(u,k,"objectboundingbox"));}
     if((v=attr(n,"filter",&k))&&k>5&&!strncasecmp(v,"url(",4)){char *u=web_arena_strndup(c->a,v+4,k-5);if(u){size_t z=strcspn(u,"\"')");if(z==0){u++;z=strcspn(u,"\"')");}u[z]=0;o->filter=web_svg_filter_find(c->top,u,c->a);}}
     else for(const css_filter_t *q=s->filter;q;q=q->next)if(q->fn==CSS_F_URL)o->filter=web_svg_filter_find(c->top,q->url,c->a);
     if((v=attr(n,"mask",&k)))o->mask=reference(c,v,k,"mask",s,&found);
@@ -391,7 +392,7 @@ static void image(web_paint_t *p,const node_t *n,web_matrix_t m){
     if(!p->p||!p->p->image||!n->href||n->w<=0||n->h<=0)return;
     double s=web_matrix_scale(&m);web_image_t *im=p->p->image(p->p->ctx,n->dom,n->href,(int)ceil(n->w*s),(int)ceil(n->h*s));if(!im)return;
     float view[4]={0,0,(float)im->width,(float)im->height};web_matrix_t k=web_matrix_mul(web_matrix_mul(m,(web_matrix_t){1,0,0,1,n->x,n->y}),fit(view,n->align,n->slice,n->w,n->h)),inv;if(!web_matrix_invert(k,&inv))return;
-    web_brush_t b={.type=WEB_BRUSH_IMAGE,.alpha=1,.image=im,.to_brush=inv,.tile_x=WEB_TILE_NONE,.tile_y=WEB_TILE_NONE};web_path_t q={0};web_path_rect(&q,n->x,n->y,n->w,n->h);web_fill_path(p->to,&p->clip,&q,&m,0,&b,WEB_OP_OVER);web_path_free(&q);
+    web_brush_t b={.type=WEB_BRUSH_IMAGE,.alpha=1,.image=im,.to_brush=inv,.tile_x=WEB_TILE_NONE,.tile_y=WEB_TILE_NONE,.pixelated=n->style->image_rendering==1||n->style->image_rendering==2};web_path_t q={0};web_path_rect(&q,n->x,n->y,n->w,n->h);web_fill_path(p->to,&p->clip,&q,&m,0,&b,WEB_OP_OVER);web_path_free(&q);
 }
 static void clip_into(const node_t *n,const web_matrix_t *m,web_path_t *o,int *even){
     web_matrix_t k=web_matrix_mul(*m,n->m);if(n->type==NODE_SHAPE){web_path_add(o,&n->path,&k);if(n->clip_even)*even=1;}
@@ -406,6 +407,18 @@ static void plain(web_paint_t *p,const node_t *n,web_matrix_t m,float alpha){
     if(n->fill.type)fill_with(p,&n->path,&m,n->even,&n->fill,alpha*n->style->fill_opacity,box);
     if(n->stroke.type)stroke_with(p,&n->path,&m,n->style,&n->stroke,alpha*n->style->stroke_opacity,box,0);
     if(n->marker[0]||n->marker[1]||n->marker[2])markers(p,n,m);
+}
+struct web_svg_clip { const node_t *clip; uint8_t user; };
+web_svg_clip_t *web_svg_clip_find(css_styler_t *s,const lxb_dom_node_t *n,const char *url,const css_style_t *style,web_arena_t *a){
+    web_svg_clip_t *o=WEB_NEW(a,web_svg_clip_t);if(!o)return NULL;
+    const lxb_dom_node_t *top=n,*found;while(top->parent)top=top->parent;
+    make_t c={.s=s,.a=a,.top=top,.vw=300,.vh=150};o->clip=reference(&c,url,strlen(url),"clippath",style,&found);if(!o->clip)return NULL;
+    size_t k;const char *u=attr(found,"clippathunits",&k);if(!u)u=attr(found,"clipPathUnits",&k);o->user=(uint8_t)!(u&&css_word(u,k,"objectboundingbox"));return o;
+}
+void web_svg_clip_path(const web_svg_clip_t *c,float x,float y,float w,float h,web_path_t *o,int *even){
+    if(!c){web_path_rect(o,-1e6f,-1e6f,2e6f,2e6f);return;} /* no such element: nothing is cut */
+    web_matrix_t m={1,0,0,1,x,y};if(!c->user)m=web_matrix_mul(m,(web_matrix_t){w,0,0,h,0,0});
+    m=web_matrix_mul(m,c->clip->m);for(const node_t *k=c->clip->first;k;k=k->next)clip_into(k,&m,o,even);
 }
 static void draw(web_paint_t *p,const node_t *n,web_matrix_t m){
     m=web_matrix_mul(m,n->m);const css_style_t *s=n->style;float alpha=s->opacity;if(alpha<=0||web_clip_empty(&p->clip))return;

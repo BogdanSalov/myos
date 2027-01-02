@@ -83,6 +83,10 @@ web_brush_t web_gradient(const css_image_t *,float x,float y,float w,float h,flo
 typedef struct web_svg web_svg_t;
 web_svg_t *web_svg_build(css_styler_t *,const lxb_dom_node_t *,const css_style_t *,web_arena_t *,const web_host_t *); /* for an element of the page; the children of it are styled here; host: NULL for a file, it takes nothing from others */
 /* A <filter> of the document of `n`, for url(#id). box: of the element, in the units that the matrix turns into pixels. */
+uint32_t web_scrollbar_color(const css_style_t *,int track,uint32_t otherwise);
+typedef struct web_svg_clip web_svg_clip_t; /* clip-path: url(#id) of a box */
+web_svg_clip_t *web_svg_clip_find(css_styler_t *,const lxb_dom_node_t *,const char *url,const css_style_t *,web_arena_t *);
+void web_svg_clip_path(const web_svg_clip_t *,float x,float y,float w,float h,web_path_t *,int *even_odd); /* NULL clips everything */
 typedef struct web_svg_filter web_svg_filter_t;
 web_svg_filter_t *web_svg_filter_find(const lxb_dom_node_t *n,const char *url,web_arena_t *);
 int web_svg_filter_region(const web_svg_filter_t *,const float box[4],const web_matrix_t *,web_clip_t *); /* narrows the clip to what has to be drawn; 0: nothing */

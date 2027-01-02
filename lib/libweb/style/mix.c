@@ -157,7 +157,7 @@ static int mix_places(const css_pos_list_t *a,const css_pos_list_t *b,double t,w
 }
 static int same_places(const css_pos_list_t *a,const css_pos_list_t *b){for(;a&&b;a=a->next,b=b->next)if(a->kind!=b->kind||!same_len(&a->x,&b->x)||!same_len(&a->y,&b->y))return 0;return !a&&!b;}
 static int mix_clip(const css_clip_t *a,const css_clip_t *b,double t,web_arena_t *m,const css_clip_t **out){
-    if(!a||!b||a->type!=b->type||a->count!=b->count)return 0;
+    if(!a||!b||a->type!=b->type||a->count!=b->count||a->box!=b->box||a->round!=b->round||a->text||b->text)return 0;
     css_clip_t *o=WEB_NEW(m,css_clip_t);if(!o)return 0;
     *o=*a;unsigned n=a->count*2;if(n&&!(o->points=WEB_NEW_N(m,css_len_t,n)))return 0;
     for(int i=0;i<8;i++)if(!mix_len(&o->v[i],&a->v[i],&b->v[i],t)&&!same_len(&a->v[i],&b->v[i]))return 0;
@@ -166,7 +166,7 @@ static int mix_clip(const css_clip_t *a,const css_clip_t *b,double t,web_arena_t
 }
 static int same_clip(const css_clip_t *a,const css_clip_t *b){
     if(!a||!b)return a==b;
-    if(a->type!=b->type||a->count!=b->count)return 0;
+    if(a->type!=b->type||a->count!=b->count||a->box!=b->box||a->round!=b->round||!a->text!=!b->text||(a->text&&strcmp(a->text,b->text)))return 0;
     for(int i=0;i<8;i++)if(!same_len(&a->v[i],&b->v[i]))return 0;
     for(unsigned i=0;i<a->count*2;i++)if(!same_len(&a->points[i],&b->points[i]))return 0;
     return 1;
@@ -206,7 +206,7 @@ static int between(css_style_t *o,int p,const css_style_t *a,const css_style_t *
 #define LIST(type) *AT(const type *,a,f.at),*AT(const type *,b,f.at)
     switch(type){
     case CSS_TYPE_COLOR:case CSS_TYPE_COLOR_AUTO:
-        if(p==CSS_P_ACCENT&&(!a->accent_set||!b->accent_set))return 0;
+        if((p==CSS_P_ACCENT&&(!a->accent_set||!b->accent_set))||(p==CSS_P_CARET_COLOR&&(!a->caret_set||!b->caret_set)))return 0;
         if(p==CSS_P_TEXT_FILL&&(a->text_fill_set||b->text_fill_set)){o->text_fill=mix_color(a->text_fill_set?current(a,a->text_fill):a->color,b->text_fill_set?current(b,b->text_fill):b->color,t);o->text_fill_set=1;return 1;}
         *AT(css_color_t,o,f.at)=mix_color(current(a,*AT(css_color_t,a,f.at)),current(b,*AT(css_color_t,b,f.at)),t);return 1;
     case CSS_TYPE_SHADOW:*AT(const css_shadow_t *,o,f.at)=mix_shadow(a,*AT(const css_shadow_t *,a,f.at),b,*AT(const css_shadow_t *,b,f.at),t,m);return 1;

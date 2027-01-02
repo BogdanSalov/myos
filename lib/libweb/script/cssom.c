@@ -11,29 +11,44 @@
 
 #define FN(name) static WEB_FN(name)
 #define PUSH(v) JS_SetPropertyUint32(c,r,u++,(v))
-/* A value as a browser writes it back: single spaces, colors as rgb(), 0 with its unit. */
-static char *tidy(const char *v,size_t k,const css_decl_t *one){
-    if(one&&one->v.t==CSS_V_COLOR&&one->v.color!=CSS_CURRENT&&!(k==11&&!strncasecmp(v,"transparent",11))){
-        int word=1;for(size_t i=0;i<k;i++)if(!((v[i]>='a'&&v[i]<='z')||(v[i]>='A'&&v[i]<='Z')))word=0;
-        if(!word){css_style_t *s=calloc(1,sizeof(*s));char *b=malloc(80);if(s&&b){s->color=one->v.color;css_serialize(s,CSS_P_COLOR,b,80);}free(s);return b;}
-    }
-    if(one&&one->v.t==CSS_V_LEN&&k==1&&*v=='0'&&one->v.len==0)return strdup("0px");
-    char *o=malloc(k+1);if(!o)return NULL;
-    size_t u=0;char quote=0;int low=one&&(one->v.t==CSS_V_KW||one->v.t==CSS_V_LEN||one->v.t==CSS_V_COLOR);
-    for(size_t i=0;i<k;i++){char x=v[i];if(quote){if(x==quote)quote=0;o[u++]=x;continue;}if(x=='"'||x=='\'')quote=x;if(x==' '||x=='\n'||x=='\t'||x=='\r'||x=='\f'){if(u&&o[u-1]!=' ')o[u++]=' ';continue;}o[u++]=(char)(low&&x>='A'&&x<='Z'?x+32:x);}
-    while(u&&o[u-1]==' ')u--;
-    o[u]=0;return o;
+/* The same value on several sides is written once. */
+static void fold(char *v){
+    char *at[4];int n=0,depth=0;if(strchr(v,'/')||strchr(v,','))return;
+    for(char *q=v;*q;q++){if((q==v||q[-1]==' ')&&!depth){if(n==4)return;at[n++]=q;}if(*q=='(')depth++;if(*q==')')depth--;}
+    #define SAME(x,y) (strcspn(at[x]," ")==strcspn(at[y]," ")&&!strncmp(at[x],at[y],strcspn(at[x]," ")))
+    if(n==4&&SAME(3,1)){at[3][-1]=0;n=3;}
+    if(n==3&&SAME(2,0)){at[2][-1]=0;n=2;}
+    if(n==2&&SAME(1,0))at[1][-1]=0;
+    #undef SAME
 }
-/* The normal form of `name: value`; NULL: not valid. */
-static char *normal(const char *name,size_t k,const char *v,size_t z){
+/* A word that says what is so anyway, unless it stands alone. */
+static void drop_word(char *v,const char *w){
+    size_t n=strlen(w);int depth=0;
+    for(char *q=v;*q;q++){
+        if(*q=='(')depth++;
+        if(*q==')')depth--;
+        if(depth||(q!=v&&q[-1]!=' ')||strncmp(q,w,n)||(q[n]&&q[n]!=' '&&q[n]!=','))continue;
+        if(q[n]==' ')memmove(q,q+n+1,strlen(q+n));else if(q!=v&&q>v+1&&q[-2]!=',')memmove(q-1,q+n,strlen(q+n)+1);
+    }
+}
+/* The normal form of `name: value`; NULL: not valid. The name may change too. */
+static char *normal(const char **name,size_t *k,const char *v,size_t z){
     while(z&&(unsigned char)*v<=' '){v++;z--;}
     while(z&&(unsigned char)v[z-1]<=' ')z--;
-    if(k>2&&name[0]=='-'&&name[1]=='-')return strndup(v,z);
+    if(*k>2&&**name=='-'&&(*name)[1]=='-')return strndup(v,z);
     if(!z)return NULL;
-    web_arena_t a={0};css_decls_t d={.arena=&a};char *o=NULL;if(css_parse_declaration(&d,name,k,v,z,0)&&d.count)o=tidy(v,z,d.count==1?&d.list[0]:NULL);
+    web_arena_t a={0};css_decls_t d={.arena=&a};char *o=NULL;int id=css_find_property(*name,*k);
+    if(css_parse_declaration(&d,*name,*k,v,z,0)&&d.count){
+        css_canonical(name,k,&v,&z);char *e;int flex=css_word(*name,*k,"flex");
+        if(flex&&css_word(v,z,"none"))o=strdup("0 0 auto");else if(flex&&css_word(v,z,"auto"))o=strdup("1 1 auto");
+        else if(flex&&strtod(v,&e)>=0&&e==v+z){if(asprintf(&o,"%.6g 1 0%%",strtod(v,NULL))<0)o=NULL;}
+        else o=css_tidy(v,z,css_tidy_how(id),NULL);
+        if(o&&css_word(*name,*k,"transition")){static const char *const plain[]={"all","ease","normal"};for(int i=0;i<3;i++)drop_word(o,plain[i]);}
+        if(o&&id>=CSS_LONGHANDS&&d.count>1&&!css_word(*name,*k,"background")&&!css_word(*name,*k,"mask")&&!css_word(*name,*k,"list-style")&&(css_tidy_how(id)&CSS_TIDY_LENGTHS||(*k>7&&!memcmp(*name,"border-",7))||css_word(*name,*k,"overflow")))fold(o);
+    }
     free(d.list);web_arena_free(&a);return o;
 }
-FN(decls){ /* text -> [name, value, "important" or "", ...] */
+FN(decls){ /* text -> [name, value, "important" or "", ...]; with a second argument: descriptors of an @-rule, whatever they are */
     (void)self;size_t k;const char *t=web_str(c,ARG(0),&k);if(!t)return JS_EXCEPTION;
     JSValue r=JS_NewArray(c);uint32_t u=0;css_cur_t cur={t,t+k};
     while(cur.p<cur.end){
@@ -41,19 +56,22 @@ FN(decls){ /* text -> [name, value, "important" or "", ...] */
         const char *before=cur.p;if(!css_read_declaration(&cur,&name,&v,&important)){if(cur.p<=before)cur.p=before+1;while(cur.p<cur.end&&*cur.p!=';')cur.p++;if(cur.p<cur.end)cur.p++;continue;}
         char low[80];if(name.n>=sizeof(low))continue;
         int custom=name.n>2&&name.s[0]=='-'&&name.s[1]=='-';for(size_t i=0;i<name.n;i++)low[i]=(char)(!custom&&name.s[i]>='A'&&name.s[i]<='Z'?name.s[i]+32:name.s[i]);
-        char *o=normal(low,name.n,v.p,(size_t)(v.end-v.p));if(!o)continue;
-        PUSH(JS_NewStringLen(c,low,name.n));PUSH(JS_NewString(c,o));PUSH(JS_NewString(c,important?"important":""));free(o);
+        const char *as=low;size_t z=name.n;char *o=n>1?css_word(low,z,"unicode-range")?strndup(v.p,(size_t)(v.end-v.p)):css_tidy(v.p,(size_t)(v.end-v.p),0,NULL):normal(&as,&z,v.p,(size_t)(v.end-v.p));if(!o)continue;
+        PUSH(JS_NewStringLen(c,as,z));PUSH(JS_NewString(c,o));PUSH(JS_NewString(c,important?"important":""));free(o);
     }
     JS_FreeCString(c,t);return r;
 }
 FN(decl){ /* (name, value) -> the normal form or null */
     (void)self;size_t k,z;const char *t=web_str(c,ARG(0),&k),*v=t?web_str(c,ARG(1),&z):NULL;if(!v){JS_FreeCString(c,t);return JS_EXCEPTION;}
-    char *o=normal(t,k,v,z);JS_FreeCString(c,t);JS_FreeCString(c,v);return web_take_str(c,o);
+    const char *as=t;char *o=normal(&as,&k,v,z);JS_FreeCString(c,t);JS_FreeCString(c,v);return web_take_str(c,o);
 }
+FN(canonical){(void)self;size_t k;const char *t=web_str(c,ARG(0),&k),*q=t;if(!t)return JS_EXCEPTION;css_canonical(&q,&k,NULL,NULL);JSValue r=JS_NewStringLen(c,q,k);JS_FreeCString(c,t);return r;} /* the name of a property that other names mean too */
 FN(longhands){ /* of a shorthand; null: it is none */
     (void)self;size_t k;const char *t=web_str(c,ARG(0),&k);if(!t)return JS_EXCEPTION;
-    int id=css_find_property(t,k);JS_FreeCString(c,t);const short *l=id<0?NULL:css_shorthand_list(id);if(!l)return JS_NULL;
-    JSValue r=JS_NewArray(c);uint32_t u=0;for(;*l>=0;l++)PUSH(JS_NewString(c,css_property_name(*l)));
+    int id=css_find_property(t,k);JSValue r=JS_NewArray(c);uint32_t u=0;const char *piece;if(id<0)while((piece=css_kept_piece(t,k,(int)u)))PUSH(JS_NewString(c,piece));
+    JS_FreeCString(c,t);if(u)return r;
+    const short *l=id<0?NULL:css_shorthand_list(id);if(!l){JS_FreeValue(c,r);return JS_NULL;}
+    for(;*l>=0;l++)PUSH(JS_NewString(c,css_property_name(*l)));
     return r;
 }
 static css_style_t *from_text(const char *t,size_t k,web_arena_t *a){ /* what these declarations make of an element without a parent */
@@ -64,9 +82,16 @@ static css_style_t *from_text(const char *t,size_t k,web_arena_t *a){ /* what th
 }
 FN(decl_value){ /* (declarations, name): what the property is when only a longer or shorter one was written */
     (void)self;size_t k,z;const char *t=web_str(c,ARG(0),&k),*v=t?web_str(c,ARG(1),&z):NULL;if(!v){JS_FreeCString(c,t);return JS_EXCEPTION;}
-    web_arena_t m={0};char b[1024]="";css_style_t *s=from_text(t,k,&m);if(s)css_serialize(s,css_find_property(v,z),b,sizeof(b));
+    web_arena_t m={0};char b[1024]="";int kept=css_find_property(v,z)<0?css_kept_find(v,z):-1;
+    if(kept>=0){ /* the last declaration that says something about it */
+        css_decls_t d={.arena=&m};css_parse_declarations(&d,t,k);
+        for(size_t i=0;i<d.count;i++)if(d.list[i].prop==CSS_KEPT){const css_var_t *q=d.list[i].v.p;char *o=css_kept_part(kept,q->name,q->value),*y=o?css_tidy(o,strlen(o),CSS_TIDY_LOWER|CSS_TIDY_LENGTHS,NULL):NULL;if(y)snprintf(b,sizeof(b),"%s",y);free(o);free(y);}
+        free(d.list);web_arena_free(&m);JS_FreeCString(c,t);JS_FreeCString(c,v);return JS_NewString(c,b);
+    }
+    css_style_t *s=from_text(t,k,&m);if(s)css_serialize(s,css_find_property(v,z),b,sizeof(b));
     web_arena_free(&m);JS_FreeCString(c,t);JS_FreeCString(c,v);return JS_NewString(c,b);
 }
+FN(kept_names){(void)self;JSValue r=JS_NewArray(c);uint32_t u=0;int listed;const char *t;for(unsigned i=0;(t=css_kept_name(i,&listed));i++){PUSH(JS_NewString(c,t));PUSH(JS_NewBool(c,listed));}return r;} /* [name, among the computed ones, ...] */
 FN(property_names){(void)self;JSValue r=JS_NewArray(c);uint32_t u=0;int all=n>0&&JS_ToBool(c,a[0])>0;for(unsigned i=all?CSS_LONGHANDS:0;all||i<CSS_LONGHANDS;i++){const char *t=css_known_name(i);if(!t)break;PUSH(JS_NewString(c,t));}return r;} /* (false) the longhands, (true) the shorthands and other names */
 FN(supports){
     (void)self;size_t k,z=0;const char *t=web_str(c,ARG(0),&k),*v=n>1?web_str(c,a[1],&z):NULL;if(!t||(n>1&&!v)){JS_FreeCString(c,t);return JS_EXCEPTION;}
@@ -93,12 +118,32 @@ static const css_style_t *style_of(web_script_t *s,web_page_t *p,web_node_t *n,i
     return o;
 }
 static JSValue pixels(JSContext *c,float v){char b[40];double x=round((double)v*10000)/10000;snprintf(b,sizeof(b),"%.6gpx",x==0?0:x);return JS_NewString(c,b);}
+/* A property that is only kept, as a computed value; free(). */
+static char *kept_value(web_script_t *s,web_page_t *p,web_node_t *n,int pseudo,int id){
+    const css_style_t *y=style_of(s,p,n,pseudo);char *v=NULL;if(!y)return NULL;
+    web_node_t *chain[256];int k=0;for(web_node_t *q=n->parent;q&&q->type==LXB_DOM_NODE_TYPE_ELEMENT&&k<256;q=q->parent)chain[k++]=q;
+    for(int i=k;i--;)css_styler_enter(p->styler,chain[i]);
+    size_t z=0;const char *in=css_attr(n,"style",&z);v=css_styler_kept(p->styler,n,pseudo,id,in,z);
+    for(int i=0;i<k;i++)css_styler_leave(p->styler,chain[i]);
+    if(v&&strstr(v,"var(")){web_arena_t a={0};size_t m=0;char *r=css_resolve_vars(y->vars,v,strlen(v),&a,&m);free(v);v=r&&css_kept_valid(id,r,m)?strndup(r,m):NULL;web_arena_free(&a);}
+    int up=!v?css_kept_inherited(id):!strcasecmp(v,"inherit")||(css_kept_inherited(id)&&(!strcasecmp(v,"unset")||!strcasecmp(v,"revert")));
+    if(up||!v||!strcasecmp(v,"initial")||!strcasecmp(v,"unset")||!strcasecmp(v,"revert")||!strcasecmp(v,"revert-layer")){
+        free(v);web_node_t *q=pseudo?n:n->parent;web_extra_t *x=q?web_extra_of(q):NULL;if(x&&x->host&&!q->parent)q=x->host;
+        if(up&&q&&q->type==LXB_DOM_NODE_TYPE_ELEMENT)return kept_value(s,p,q,0,id);
+        return strdup(css_kept_initial(id));
+    }
+    css_media_t m=web_page_media(p);css_env_t e={.em=y->font_size,.rem=css_styler_initial(p->styler)->em_parent,.vw=m.width,.vh=m.height,.line_height=css_line_height(y),.dark=m.dark,.current=y->color};if(e.rem<=0)e.rem=16;
+    static const struct {const char *name,*from,*to;} same[]={{"font-stretch","normal","100%"},{"font-stretch","ultra-condensed","50%"},{"font-stretch","extra-condensed","62.5%"},{"font-stretch","condensed","75%"},{"font-stretch","semi-condensed","87.5%"},{"font-stretch","semi-expanded","112.5%"},{"font-stretch","expanded","125%"},{"font-stretch","extra-expanded","150%"},{"font-stretch","ultra-expanded","200%"},{"text-size-adjust","none","100%"}};
+    for(size_t i=0;i<sizeof(same)/sizeof(*same);i++)if(!strcmp(same[i].name,css_kept_name((unsigned)id,NULL))&&!strcasecmp(v,same[i].from)){free(v);return strdup(same[i].to);}
+    char *o=css_tidy(v,strlen(v),CSS_TIDY_LOWER|(css_kept_initial(id)[0]=='0'&&strstr(css_kept_initial(id),"px")?CSS_TIDY_LENGTHS:0),&e);free(v);return o;
+}
+char *web_kept(web_page_t *p,web_node_t *n,const char *name){int k=css_kept_find(name,strlen(name));return p->script&&k>=0&&web_connected(p,n)?kept_value(p->script,p,n,0,k):NULL;}
 FN(computed){ /* (element, pseudo number, name) */
     WEB_SCRIPT(c);web_node_t *me=web_node_of(ARG(0));int pseudo=0;JS_ToInt32(c,&pseudo,ARG(1));size_t k;const char *t=web_str(c,ARG(2),&k);if(!me||!t){JS_FreeCString(c,t);return JS_NewString(c,"");}
     p=me->owner_document->user;if(p->script)s=p->script;
     web_page_update(p);const css_style_t *y=web_connected(p,me)?style_of(s,p,me,pseudo):NULL;JSValue r=JS_NewString(c,"");if(!y)goto out;
     if(k>2&&t[0]=='-'&&t[1]=='-'){const css_var_t *v=css_var_find(y->vars,t,k);if(v){JS_FreeValue(c,r);const char *q=v->value;size_t z=v->length;while(z&&(unsigned char)*q<=' '){q++;z--;}while(z&&(unsigned char)q[z-1]<=' ')z--;r=JS_NewStringLen(c,q,z);}goto out;}
-    int id=css_find_property(t,k);if(id<0)goto out;
+    int id=css_find_property(t,k);if(id<0){int q=css_kept_find(t,k);char *v=q<0?NULL:kept_value(s,p,me,pseudo,q);if(v){JS_FreeValue(c,r);r=JS_NewString(c,v);free(v);}goto out;}
     const web_box_t *b=pseudo?NULL:web_tree_box(p->tree,me);
     if(b&&b->inner!=BOX_INLINE){ /* what the layout made of it */
         float pad=y->box_sizing?0:1,v=NAN;int pos=y->position==CSS_ABSOLUTE||y->position==CSS_FIXED;
@@ -252,7 +297,7 @@ FN(font_add){
 FN(font_check){WEB_SCRIPT(c);return JS_NewInt32(c,p->fonts_loading);}
 static void ids(void){JS_NewClassID(&sheet_class);}
 static const JSCFunctionListEntry own[]={
-    JS_CFUNC_DEF("decls",1,decls),JS_CFUNC_DEF("decl",2,decl),JS_CFUNC_DEF("longhands",1,longhands),JS_CFUNC_DEF("declValue",2,decl_value),JS_CFUNC_DEF("properties",0,property_names),JS_CFUNC_DEF("supports",1,supports),JS_CFUNC_DEF("computed",3,computed),
+    JS_CFUNC_DEF("decls",1,decls),JS_CFUNC_DEF("decl",2,decl),JS_CFUNC_DEF("longhands",1,longhands),JS_CFUNC_DEF("canonical",1,canonical),JS_CFUNC_DEF("kept",0,kept_names),JS_CFUNC_DEF("declValue",2,decl_value),JS_CFUNC_DEF("properties",0,property_names),JS_CFUNC_DEF("supports",1,supports),JS_CFUNC_DEF("computed",3,computed),
     JS_CFUNC_DEF("rules",1,rules),JS_CFUNC_DEF("sheetNew",0,sheet_new),JS_CFUNC_DEF("sheetInfo",1,sheet_info),JS_CFUNC_DEF("sheetWrite",4,sheet_write),JS_CFUNC_DEF("sheetAdd",2,sheet_add),JS_CFUNC_DEF("selectorOk",1,selector_ok),JS_CFUNC_DEF("ease",2,ease),JS_CFUNC_DEF("mix",4,mix),JS_CFUNC_DEF("override",3,override),JS_CFUNC_DEF("sheetNodes",0,sheet_nodes),JS_CFUNC_DEF("adopt",1,adopt),
     JS_CFUNC_DEF("media",1,media),JS_CFUNC_DEF("color",1,color),JS_CFUNC_DEF("cssEscape",1,escape),JS_CFUNC_DEF("fontAdd",5,font_add),JS_CFUNC_DEF("fontsLoading",0,font_check)};
 void web_add_cssom(JSContext *c,JSValue to){static pthread_once_t once=PTHREAD_ONCE_INIT;pthread_once(&once,ids);WEB_LIST(c,to,own);}
