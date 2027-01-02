@@ -15,6 +15,8 @@
 <i style="width:min(300px,20vw + 1000px);height:max(10px,1em);margin-top:5px" data-r="0 403 300 16"></i>
 <div style="display:inline-flex;vertical-align:top;height:20px"><i style="width:30px;order:2" data-r="40 419 30 20"></i><i style="width:40px" data-r="0 419 40 20"></i></div>
 <div style="direction:rtl"><i style="width:50px;height:10px" data-r="550 439 50 10"></i></div>
+<div style="columns:2;column-gap:20px;height:20px;margin-bottom:0"><i style="height:10px" data-r="0 449 290 10"></i><i style="height:10px" data-r="310 449 290 10"></i></div>
+<div style="perspective:100px;perspective-origin:0 0;height:20px"><i style="width:40px;height:20px;transform-origin:0 0;transform:translateZ(50px)" data-r="0 469 80 40"></i></div>
 <script>
 const bad=[];for(const e of document.querySelectorAll('[data-r]')){const r=e.getBoundingClientRect(),is=[r.x,r.y,r.width,r.height],want=e.dataset.r.split(' ').map(Number);if(is.some((v,i)=>Math.abs(v-want[i])>.01))bad.push(`${e.outerHTML.slice(0,90)}: ${is.map(v=>+v.toFixed(2)).join(' ')}`)}
 window.R=bad.join('\n')||'OK';

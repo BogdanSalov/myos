@@ -72,7 +72,14 @@ static int page(const char *html) {
 }
 static int script(void) { return page(page_script); }
 static int shadow(void) { return page(page_shadow); }
-static int layout(void) { return page(page_layout); }
+static int layout(void) {
+    if(page(page_layout))
+        return 1;
+    /* Without a doctype: pixels without a unit, tables with a font of their own, names in any case. */
+    CHECK(load("<style>body{font-size:30px}.Ab{width:70;color:ff0000}</style><p class=aB id=p>x</p><table><tr><td id=t>x</table>"));
+    CHECK(has("[p.offsetWidth,getComputedStyle(p).color,getComputedStyle(t).fontSize]+''", "70,rgb(255, 0, 0),16px"));
+    return 0;
+}
 
 static uint32_t pixel(int x, int y) {
     int w, h, stride;
